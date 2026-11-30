@@ -39,6 +39,12 @@ def compile_node(policy, node, view=None, service=None):
         required.update(policy.get('field_outputs', []))
         measure=(policy.get('calculation') or {}).get('field')
         if measure:required.add(measure)
+        calculation=policy.get('calculation') or {}
+        if calculation.get('kind')=='analysis':
+            if view['group_by']!=calculation['groups']:
+                raise DomainError('视图分组与已确认规格不一致',403)
+            required.update(calculation['groups'])
+            required.update(item['field'] for item in calculation['measures'])
         if not required <= set(view['field_versions']):
             raise DomainError('视图缺少规格要求的范围字段或时间字段，不能执行', 409)
         return {'filters': policy['scope']['filters'], 'time_field': policy.get('time_field'),

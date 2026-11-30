@@ -12,7 +12,8 @@ from platform_core.access import (require_action, require_resource, can_read_man
 from management.intake.flow import IntakeFlow
 from management.catalog.field_library import FieldLibrary
 from management.intake.professional import professional_shape, workbench_policy
-from management.intake.calculations import CALCULATION_LABELS, DIABETES_COUNTS, DIAGNOSIS, DIABETES_AGE
+from management.intake.calculations import CALCULATION_LABELS
+from management.intake.diagnosis_statistics import diagnosis_fields
 from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools
 from management.catalog.cohort_coverage import COVERAGE_SERVICE
 from management.catalog.openalex import SEARCH as OPENALEX_SEARCH, STATS as OPENALEX_STATS
@@ -22,7 +23,9 @@ from execution.security.output_policy import field_classification
 
 def plan_preview(shape, plan):
     calculation=shape.get('calculation')
-    columns=['count'] if calculation else [field['name'] for field in shape['output_fields']]
+    analysis=shape.get('analysis_columns')
+    columns=([item['name'] for item in analysis] if analysis else
+             ['count'] if calculation else [field['name'] for field in shape['output_fields']])
     return {'output_columns':columns,
             'output_description':CALCULATION_LABELS[calculation['kind']] if calculation else '、'.join(columns),
             'table':' + '.join(table['name'] for table in shape['tables']),
@@ -67,7 +70,6 @@ def create_router(runtime, identity):
         builtins=[
             {'id':'fn.age','name':'年龄计算','category':'常用函数','description':'根据出生日期和指定日期计算周岁','status':'可直接使用','input':'出生日期、计算日期'},
             {'id':'fn.date_range','name':'日期范围','category':'常用函数','description':'把自然语言时间范围转换为可执行的起止日期','status':'可直接使用','input':'时间表达'},
-            {'id':'fn.stats','name':'统计汇总','category':'常用函数','description':'计算数量、均值、最大值、最小值和分布','status':'可直接使用','input':'数值字段'},
             {'id':'fn.abnormal','name':'异常值判断','category':'常用函数','description':'结合参考范围或规则标记异常记录','status':'可直接使用','input':'结果值、参考范围'},
             {'id':'model.summary','name':'病历摘要','category':'医疗小模型','description':'从现病史、主诉和治疗计划生成带来源摘要','status':'适配器已就绪，等待真实模型','input':'病历文本'},
             {'id':'model.lab','name':'检验结果解释','category':'医疗小模型','description':'结合项目、结果值、单位和参考范围解释异常','status':'适配器已就绪，等待真实模型','input':'检验结果'},
@@ -102,28 +104,19 @@ def create_router(runtime, identity):
                     registered.append({'id':item['id'],'name':item.get('name',item['id']),'category':'已发布数据服务','description':item.get('description',''),'status':'已发布','input':'按服务规格'})
         level=level_for(principal)
         doris=runtime.management.catalog.doris
-        from management.intake.semantic_query import supported_diabetes_services, people_count_options, supports_diabetes_details
+        from management.intake.semantic_query import people_count_options, supported_diabetes_services
         available=catalog(principal)
-        if supports_diabetes_details(available):
-            registered.append({'id':'fn.diabetes_age_details','name':'糖尿病患者年龄明细（模拟 HIS）',
-                'category':'实时统计','description':'按诊断范围列出患者编号、年龄和年龄计算口径。',
-                'status':'可调用','input':'选择 ICD‑10 诊断范围','query_text':'模拟糖尿病患者年龄和编号'})
+        diagnosis_tables=[table for table in available if any(diagnosis_fields(table))]
+        if diagnosis_tables or supported_diabetes_services(available):
+            registered.append({'id':'fn.stats','name':'统计服务','category':'实时统计',
+                'description':'按诊断名称或 ICD‑10 编码统计去重患者人数和诊断记录数。也可按可用字段发起分组统计。',
+                'status':'可调用' if any(table['connected'] for table in diagnosis_tables) else '请核对数据范围',
+                'input':'统计指标、诊断名称或编码、筛选条件',
+                'query_text':'统计普通感冒患者人数' if diagnosis_tables else '糖尿病患者人数'})
         if people_count_options(available):
             registered.append({'id':'fn.people_count','name':'数据集人数统计','category':'实时统计',
                 'description':'选择数据集，在医疗数据中统计去重患者，在 OpenAlex 中统计去重作者。',
                 'status':'可调用','input':'选择数据集和人员口径','query_text':'统计人数'})
-        if level==4:
-            supported=supported_diabetes_services(available)
-            for table,service_id,name,description,question in (
-                (DIABETES_COUNTS,'fn.diabetes_people','糖尿病去重人数','在数据源按患者去重，返回具体人数。','糖尿病有多少人'),
-                (DIAGNOSIS,'fn.diabetes_records','糖尿病诊断记录数','按所选诊断编码范围统计实际记录条数。','糖尿病诊断记录数'),
-                (DIABETES_AGE,'fn.diabetes_age','糖尿病患者年龄统计','按患者编号关联诊断与出生日期，查看关联覆盖和平均周岁。','糖尿病患者平均年龄'),
-            ):
-                if table in supported:
-                    connected=any(t['name']==table and t['connected'] for t in available)
-                    registered.append({'id':service_id,'name':name,'category':'实时统计',
-                        'description':description,
-                        'status':'可调用' if connected else '待连接','input':'选择 ICD‑10 诊断范围','query_text':question})
         if level==4 and doris:
             for source,alias,service_id in doris.services():
                 _, table=source.tables[alias]
@@ -131,7 +124,7 @@ def create_router(runtime, identity):
                     'category':'实时统计','description':'实时统计记录数。',
                     'status':'可调用' if doris.status(source.id)=='connected' else '待连接',
                     'input':'无参数','live_call':True})
-        minimum={'fn.age':3,'fn.date_range':1,'fn.stats':1,'fn.abnormal':1,
+        minimum={'fn.age':3,'fn.date_range':1,'fn.abnormal':1,
                  'model.summary':3,'model.lab':1,'model.risk':3}
         builtins=[item for item in builtins if level>=minimum[item['id']]]
         connected_ids={table['id'] for table in available if table.get('connected')}
@@ -391,6 +384,8 @@ def create_router(runtime, identity):
         outputs=([{'name':'count','label':CALCULATION_LABELS[calculation['kind']],'classification':'aggregate'}]
                  if calculation else [{'name':f['name'],'label':definitions[f['id']]['label'],
                     'classification':field_classification(f)} for f in shape['output_fields']])
+        if shape.get('analysis_columns'):
+            outputs=shape['analysis_columns']
         return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,
             'filters':shape['filters'],'max_rows':shape['max_rows'],'tables':[t['name'] for t in shape['tables']],
             'order_by':shape['order_by']}
@@ -442,7 +437,7 @@ def create_router(runtime, identity):
         scope=title if calculation else '按已确认 SQL 的条件筛选，最多返回 '+str(shape['max_rows'])+' 条'
         draft={'title':title,'entry':'goal','object_scope':scope,
                'time_start':today.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
-               'purpose':'自主数据查询','quality':'完整率' if allow_missing else '完整',
+               'purpose':'自主数据查询','quality':'完整率' if allow_missing or shape.get('analysis_columns') else '完整',
                'delivery':'汇总' if calculation else '对象级','execution_constraints':policy,
                'cost':'','attachments':[],'service_ids':[],'query_draft':shape['sql']}
         demand=runtime.management.intake.save({**draft,'portal_mode':'professional'},principal['id'])
@@ -547,6 +542,8 @@ def create_router(runtime, identity):
         classification = {field['id']: field['classification'] for table in available for field in table['fields']}
         filters = {item['field'] for item in shape.get('filters', [])}
         if shape.get('calculation'):
+            if shape.get('analysis_columns'):
+                return False
             return all(classification.get(oid) in ('public', 'internal', 'health') for oid in filters)
         columns = {field['id'] for field in shape.get('output_fields', [])}
         ordering = {item['field'] for item in shape.get('order_by', [])}

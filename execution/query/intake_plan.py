@@ -262,8 +262,11 @@ def create_field_plan(runtime,flow,specification,actor):
     view_body={'id':view_id,'expected_version':old_view['version'] if old_view else 0,
         'name':shape['table'].get('name','目录字段查询')+' · '+'、'.join(field.get('name','') for field in shape['output_fields']),
         'fields':shape['fields'],'output_fields':[field['id'] for field in shape['output_fields']],
-        'joins':shape.get('joins',[]),'filters':[],'group_by':[],'output_mode':mode}
-    if calculation:view_body['calculation']=calculation
+        'joins':shape.get('joins',[]),'filters':[],'group_by':(calculation or {}).get('groups',[]),'output_mode':mode}
+    if calculation:
+        view_body['calculation']=calculation
+        if calculation['kind']=='analysis':
+            view_body['row_limit']=shape['row_limit']
     elif flow.get('query_mode') in ('professional','semantic'):
         view_body.update(order_by=shape['order_by'],row_limit=shape['row_limit'])
     if shape.get('joins') and flow.get('query_mode') in ('professional','semantic'):
@@ -275,7 +278,7 @@ def create_field_plan(runtime,flow,specification,actor):
     view_matches=bool(old_view and old_view.get('fields')==view_body['fields']
         and old_view.get('output_fields')==view_body['output_fields']
         and old_view.get('field_versions')==versions and old_view.get('filters')==[]
-        and old_view.get('group_by')==[] and old_view.get('joins')==shape.get('joins',[])
+        and old_view.get('group_by')==view_body['group_by'] and old_view.get('joins')==shape.get('joins',[])
         and old_view.get('projections')=={} and old_view.get('output_mode')==mode
         and old_view.get('calculation')==calculation
         and old_view.get('join_validation')==view_body.get('join_validation')
@@ -286,7 +289,10 @@ def create_field_plan(runtime,flow,specification,actor):
     plan_id='PLAN-'+flow['id']+'-FIELD';old_plan=runtime.execution.store.get('plan',plan_id)
     from contracts.execution.constraints import normalize,fingerprint
     policy_digest=fingerprint(normalize(spec_body));old_nodes=(old_plan or {}).get('nodes',[])
-    output_names={'count'} if calculation else {field['name'] for field in shape['output_fields']}
+    if shape.get('analysis_columns'):
+        output_names={item['name'] for item in shape['analysis_columns']}
+    else:
+        output_names={'count'} if calculation else {field['name'] for field in shape['output_fields']}
     plan_matches=bool(old_plan and old_plan.get('spec_id')==specification['id']
         and old_plan.get('spec_version')==specification['version']
         and old_plan.get('view_versions',{}).get(view['id'])==view['version']

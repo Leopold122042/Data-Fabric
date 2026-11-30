@@ -44,7 +44,8 @@ _DESCRIPTIONS = {
 }
 _PARAMETER_DETAILS = {
     'keyword': {'description': '原文标题或摘要中的关键词'},
-    'publication_year': {'description': '公历发表年份', 'minimum': 1000, 'maximum': 9999},
+    'publication_year': {'description': '只筛选指定的一个公历发表年份。按各年统计时省略。',
+                         'minimum': 1000, 'maximum': 9999, 'x-unit': 'calendar_year'},
     'author': {'description': '作者姓名'},
     'institution': {'description': '作者机构名称'},
     'topic': {'description': '主题名称'},
@@ -83,8 +84,8 @@ def coverage_descriptor():
             'properties': {
                 'diagnosis_prefix': {'type': 'string', 'description': '诊断编码前缀，例如 2 型糖尿病为 E11。'},
                 'lab_code': {'type': 'string', 'description': '登记的单个检验项目编码，例如糖化血红蛋白为 HBA1C。'},
-                'start_date': {'type': 'string', 'description': '可选，就诊起始日 YYYY-MM-DD，含当日。'},
-                'end_date': {'type': 'string', 'description': '可选，就诊结束日 YYYY-MM-DD，含当日。'},
+                'start_date': {'type': 'string', 'format': 'date', 'description': '可选，就诊起始日 YYYY-MM-DD，含当日。'},
+                'end_date': {'type': 'string', 'format': 'date', 'description': '可选，就诊结束日 YYYY-MM-DD，含当日。'},
                 'department': {'type': 'string', 'description': '可选，按所给就诊科室名称精确筛选。'},
             },
         },
@@ -108,8 +109,8 @@ def operations_descriptor(service_id):
         'parameters': {
             'type': 'object', 'additionalProperties': False, 'required': [],
             'properties': {
-                'start_date': {'type': 'string', 'description': f'可选，{recipe["date_field"]}起始日 YYYY-MM-DD，含当日。'},
-                'end_date': {'type': 'string', 'description': f'可选，{recipe["date_field"]}结束日 YYYY-MM-DD，含当日。'},
+                'start_date': {'type': 'string', 'format': 'date', 'description': f'可选，{recipe["date_field"]}起始日 YYYY-MM-DD，含当日。'},
+                'end_date': {'type': 'string', 'format': 'date', 'description': f'可选，{recipe["date_field"]}结束日 YYYY-MM-DD，含当日。'},
                 recipe['filter_param']: {'type': 'string', 'description': f'可选，按{field}名称或编码精确筛选。',
                     **({'enum': list(recipe['filter_values'])} if recipe['filter_values'] else {})},
             },

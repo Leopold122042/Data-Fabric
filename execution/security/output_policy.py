@@ -180,6 +180,16 @@ def view_output_policy(view, fields_by_id):
         }
     if view['output_mode'] == 'aggregate':
         columns['count'] = {'type': 'integer', 'classification': 'aggregate', 'transform': 'count', 'source_fields': []}
+        calculation = view.get('calculation') or {}
+        if calculation.get('kind') == 'analysis':
+            for index,item in enumerate(calculation['measures'],1):
+                field = fields_by_id[item['field']]
+                columns[f'metric_{index}'] = {
+                    'type': 'integer' if item['op']=='count_distinct' else 'number',
+                    'classification': 'aggregate', 'transform': 'analysis_'+item['op'],
+                    'source_fields': [{'id':field['id'], 'name':field['name'],
+                                       'classification':field_classification(field)}],
+                }
     return {'version': 1, 'origin': 'catalog', 'columns': columns}
 
 
@@ -277,6 +287,12 @@ def _safe_column(name, rule, origin, authorized_health_fields=(), authorized_ide
         transform = rule.get('transform')
         if transform == 'count':
             return name == 'count' and rule.get('type') == 'integer'
+        if origin == 'catalog' and re.fullmatch(r'metric_[1-6]',name) and len(sources)==1:
+            source = field_classification(sources[0])
+            if transform == 'analysis_count_distinct':
+                return source in ('public','internal','health','identifier') and rule.get('type')=='integer'
+            if transform in ('analysis_avg','analysis_sum','analysis_min','analysis_max'):
+                return source in ('public','internal','health') and rule.get('type')=='number'
         return (origin == 'builtin:medical' and transform in ('age_band', 'category_bucket')
                 and bool(rule.get('allowed_values')) and rule.get('type') == 'string')
     if classification == 'health':

@@ -52,11 +52,39 @@ def has_cost_constraint(value):
     return True
 
 
+ANALYSIS_MEASURES = {
+    'count_distinct': '去重数', 'avg': '平均值', 'sum': '合计', 'min': '最小值', 'max': '最大值',
+}
+
+
+def validate_analysis(value):
+    groups, measures = value['groups'], value['measures']
+    if (value['field'] is not None or not isinstance(groups, list) or len(groups) > 4
+            or any(not isinstance(field, str) or not field for field in groups)
+            or len(set(groups)) != len(groups)):
+        raise DomainError('统计最多支持四个明确且不重复的分组字段')
+    if (not isinstance(measures, list) or len(measures) > 6
+            or any(not isinstance(item, dict) or set(item) != {'op', 'field'}
+                   or not isinstance(item['op'], str) or item['op'] not in ANALYSIS_MEASURES
+                   or not isinstance(item['field'], str) or not item['field'] for item in measures)):
+        raise DomainError('请为每个统计量选择一个登记字段和受支持的计算方式')
+    if not groups and not measures:
+        raise DomainError('请选择分组或统计量')
+    if len({(item['op'], item['field']) for item in measures}) != len(measures):
+        raise DomainError('请移除重复的统计量')
+    return {**value, 'groups': list(groups), 'measures': [dict(item) for item in measures]}
+
+
 def validate_calculation(value):
-    if (not isinstance(value,dict) or set(value)!={'kind','table','field'}
+    expected = {'kind','table','field'}
+    if isinstance(value, dict) and value.get('kind') == 'analysis':
+        expected |= {'groups', 'measures'}
+    if (not isinstance(value,dict) or set(value)!=expected
             or not isinstance(value['table'],str) or not value['table']):
         raise DomainError('统计方案缺少明确的计算类型、逻辑表或字段')
     kind,field=value['kind'],value['field']
+    if kind == 'analysis':
+        return validate_analysis(value)
     if kind not in ('row_count','person_count','diabetes_count','doris_people_count'):
         raise DomainError('当前支持记录数和患者去重人数统计')
     if kind=='row_count':

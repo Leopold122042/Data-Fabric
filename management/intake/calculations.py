@@ -19,6 +19,7 @@ DIABETES_SCOPES = (
     ('diabetes_type1', '1 型糖尿病（ICD‑10 E10）', 'E10', 'E11'),
 )
 CALCULATION_LABELS = {
+    'analysis': '组合统计',
     'row_count': '记录数',
     'person_count': '去重人数',
     'diabetes_count': '去重人数',

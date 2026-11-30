@@ -78,6 +78,8 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
                             calculation=plan.get('execution_policy', {}).get('calculation'))
     labels = {column['name']: column.get('label') for step in (flow.get('assistant_plan') or {}).get('steps', [])
               for column in step.get('outputs', [])}
+    labels.update({column['name']:column['label']
+                   for column in (flow.get('professional_preview') or {}).get('analysis_columns', [])})
     return delivery, result, labels
 
 

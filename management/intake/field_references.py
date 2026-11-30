@@ -1,0 +1,127 @@
+"""Resolve proposed field references within the active, permission-scoped catalog."""
+from management.catalog.query_links import shortest_paths
+from platform_core.storage import DomainError
+
+
+class FieldReferenceChoice(DomainError):
+    def __init__(self, reference, candidates):
+        reason = (f'有多个可用字段对应「{reference}」' if len(candidates)>1 else
+                  f'请确认「{reference}」应使用的目录字段')
+        super().__init__(reason+'。请选择下方口径。',409)
+        self.reference = reference
+        self.candidates = candidates
+
+
+def map_field_references(intent, transform):
+    """Transform field references without changing filters, operators or values."""
+    updated = dict(intent)
+    if isinstance(updated.get('outputs'),list):
+        updated['outputs'] = [transform(ref) for ref in updated['outputs']]
+    for key in ('filters','order_by'):
+        if isinstance(updated.get(key),list):
+            updated[key] = [map_field(item,transform) for item in updated[key]]
+    if isinstance(updated.get('analysis'),dict):
+        analysis = dict(updated['analysis'])
+        if isinstance(analysis.get('groups'),list):
+            analysis['groups'] = [transform(ref) for ref in analysis['groups']]
+        if isinstance(analysis.get('measures'),list):
+            analysis['measures'] = [map_field(item,transform) for item in analysis['measures']]
+        updated['analysis'] = analysis
+    return updated
+
+
+def map_field(item, transform):
+    if isinstance(item,dict) and 'field' in item:
+        return {**item,'field':transform(item['field'])}
+    return item
+
+
+def table_name(table):
+    return table.get('table') or table['name']
+
+
+def field_ref(table, field):
+    return f"{table_name(table)}.{field['name']}"
+
+
+class FieldReferences:
+    def __init__(self, intent, tables, fields, confirmed, graph):
+        by_parent = {table['id']:table for table in tables}
+        self.confirmed = confirmed
+        self.qualified = {}
+        self.bare = {}
+        for field in fields:
+            table = by_parent.get(field.get('parent_id'))
+            if not table:
+                continue
+            pair = (table,field)
+            self.qualified.setdefault(field_ref(*pair).casefold(),[]).append(pair)
+            if field['id'] in confirmed:
+                self.bare.setdefault(field['name'].casefold(),[]).append(pair)
+        self.context = {table['id'] for table in tables
+                        if table_name(table).casefold()==str(intent.get('entity')).casefold()}
+        self.base = next(iter(self.context)) if len(self.context)==1 else None
+        self.graph = graph
+
+        def mark(ref):
+            matches = self.qualified.get(ref.strip().casefold(),[]) if isinstance(ref,str) else []
+            if len(matches)==1:
+                self.context.add(matches[0][0]['id'])
+            return ref
+
+        map_field_references(intent,mark)
+
+    def resolve(self, ref):
+        if not isinstance(ref,str) or not ref.strip():
+            raise DomainError('请指定目录字段')
+        key = ref.strip().casefold()
+        exact = self.qualified.get(key,[])
+        if len(exact)==1:
+            return exact[0]
+        bare = '.' not in key
+        candidates = [pair for pair in self.bare.get(key.rsplit('.',1)[-1],[])
+                      if len(self.qualified[field_ref(*pair).casefold()])==1]
+        if self.base and len(candidates)>1:
+            _,linked,edges = self.graph()
+            candidates = [pair for pair in candidates
+                          if shortest_paths(self.base,self.context|{pair[0]['id']},linked,edges)]
+            contextual = [pair for pair in candidates if pair[0]['id'] in self.context]
+            if bare and len(contextual)==1 and same_registered_key(contextual[0],candidates,edges):
+                return contextual[0]
+        if len(candidates)==1 and bare:
+            return candidates[0]
+        if candidates:
+            raise FieldReferenceChoice(ref,candidates)
+        raise DomainError(f'当前可用目录缺少可匹配的字段「{ref}」。请核对表和字段，或调整查询范围。',409)
+
+
+def same_registered_key(contextual, candidates, edges):
+    """A shared name only identifies one key when confirmed equality connects all candidates."""
+    ids = {field['id'] for _,field in candidates}
+    reached = {contextual[1]['id']}
+    for _ in ids:
+        reached.update(right if left in reached else left for left,right in edges
+                       if left in ids and right in ids and (left in reached or right in reached))
+    return reached==ids
+
+
+def field_choices(error, intent, catalog):
+    tables = {table['id']:table for table in catalog}
+    ranked = sorted(error.candidates,key=lambda pair:(
+        table_name(pair[0]).casefold()!=str(intent.get('entity')).casefold(),
+        not tables.get(pair[0]['id'],{}).get('connected'),
+        table_name(pair[0]).casefold()))
+    options = []
+    key = error.reference.strip().casefold()
+    ready = {**intent,'questions':[]}
+    # Keep the next step bounded. The user changes exactly one ambiguous reference.
+    for table, field in ranked[:8]:
+        name = field_ref(table,field)
+        metadata = tables.get(table['id'],{})
+        description = next((item for item in metadata.get('fields',[]) if item['id']==field['id']),{})
+        candidate = map_field_references(ready,lambda ref: name
+            if isinstance(ref,str) and ref.strip().casefold()==key else ref)
+        options.append({'id':f'field-{len(options)}','recommended':not options,'intent':candidate,
+            'label':f"{metadata.get('label') or table_name(table)} · {description.get('label') or field['name']}",
+            'detail':name})
+    return {**intent,'questions':[str(error)],'guidance':'请选择要使用的字段。已有筛选条件和返回条数会保留。'},options

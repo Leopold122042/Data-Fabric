@@ -93,7 +93,7 @@ function ask(initial='',initialService=''){
     <div id="voice-candidate-list" class="voice-candidate-list"></div>
    </details>`:''}
   </form>
-  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','统计符合糖尿病诊断条件的去重患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">科研与医疗运营统计会先展示流程和口径，等你确认后执行。</p><div id="ask-error" role="alert"></div></section>`;
+  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">科研与医疗运营统计会先展示流程和口径，等你确认后执行。</p><div id="ask-error" role="alert"></div></section>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
@@ -191,11 +191,16 @@ function ask(initial='',initialService=''){
  };
  api('/api/portal/ai/providers').then(config=>{if(generation!==routeGeneration)return;const select=$('#ai-provider'),status=$('#ai-provider-status'),submit=$('#ask-submit'),providers=config.providers||[],available=providers.filter(item=>item.configured);select.innerHTML=providers.map(item=>`<option value="${esc(item.id)}" ${item.configured?'':'disabled'}>${esc(item.name)}${item.model?' · '+esc(item.model):''}${item.configured?'':'（未配置）'}</option>`).join('');let stored='';try{stored=localStorage.getItem('mf.ai.provider')||'';}catch{}const selected=available.find(item=>item.id===stored)||available.find(item=>item.id===config.default)||available[0];if(selected){select.value=selected.id;select.disabled=!enabled;submit.disabled=!enabled;status.textContent='本次使用 '+selected.name+'；仅向模型发送需求文字和当前可见目录元数据。';}else{select.disabled=true;submit.disabled=true;status.textContent='当前没有已配置的 AI 接口，请联系平台管理员。';}select.onchange=()=>{try{localStorage.setItem('mf.ai.provider',select.value);}catch{}const item=available.find(value=>value.id===select.value);if(item)status.textContent='本次使用 '+item.name+'；仅向模型发送需求文字和当前可见目录元数据。';};}).catch(error=>{if(generation!==routeGeneration)return;$('#ai-provider-status').textContent=error.message||'读取 AI 接口失败';$('#ask-error').innerHTML=errorBox(error);});
 }
-const calculationLabels={row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
+const calculationLabels={analysis:'组合统计',row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
 const calculationLabel=f=>calculationLabels[f.professional_preview?.calculation?.kind];
 const cohortLabels={diabetes_all:'糖尿病（ICD‑10 E10–E14）',diabetes_type2:'2 型糖尿病（ICD‑10 E11）',diabetes_type1:'1 型糖尿病（ICD‑10 E10）',
  diagnosis:'Doris 诊断数据集',lab:'Doris 检验数据集'};
-function outputFields(f){if(calculationLabel(f))return [{field_name:'count',label:calculationLabel(f)}];return f.professional_preview?.output_fields?.map(x=>({field_name:x.name,classification:x.classification}))||f.field_lookup?.output_fields||[];}
+function outputFields(f){
+ const shape=f.professional_preview;
+ if(shape?.analysis_columns)return shape.analysis_columns.map(item=>({field_name:item.name,label:item.label}));
+ if(calculationLabel(f))return [{field_name:'count',label:calculationLabel(f)}];
+ return shape?.output_fields?.map(x=>({field_name:x.name,classification:x.classification}))||f.field_lookup?.output_fields||[];
+}
 function operationSummary(f){
  const shape=f.professional_preview;if(!shape)return '';
  const label=id=>catalog.flatMap(t=>t.fields).find(x=>x.id===id)?.label||id;
@@ -205,6 +210,15 @@ function operationSummary(f){
  const path=links.length?`<div class="notice operation-summary"><strong>关联路径</strong><ol>${links.map(edge=>
   `<li>${esc(edge.from_table+'.'+edge.from_field)} → ${esc(edge.to_table+'.'+edge.to_field)} <small>${esc(edge.basis)}</small></li>`).join('')}</ol></div>`:'';
  const calculation=calculationLabel(f);
+ if(shape.analysis_columns){
+  const groups=shape.calculation.groups.map(label);
+  const metrics=shape.analysis_columns.filter(item=>item.name.startsWith('metric_')).map(item=>item.label);
+  const base=shape.tables.find(table=>table.id===shape.calculation.table);
+  return path+`<div class="notice operation-summary"><strong>组合统计计划</strong>
+   <ol><li>从 ${esc(base?.name||'基础表')} 取数，${esc(conditions||'使用可访问的整表范围')}。</li>
+    <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。</li>
+    <li>交付基础记录数${metrics.length?'、'+esc(metrics.join('、')):''}。${groups.length?'最多返回 '+shape.max_rows+' 组。':''}</li></ol></div>`;
+ }
  if(calculation){
   const scope=['diabetes_count','doris_people_count'].includes(shape.calculation.kind)?cohortLabels[shape.filters[0]?.value]:conditions;
   const minimum=f.draft?.execution_constraints?.min_group_size ?? 5;
@@ -309,7 +323,10 @@ function assistantTechnical(f){
 function technical(f){
  if(isAssistantService(f))return assistantTechnical(f);
  const sql=f.query_validation?.normalized_sql||f.query_draft||f.draft?.query_draft;
- return `<details class="details"><summary>查看查询详情</summary>${sql?`<pre>${esc(sql)}</pre>`:'<p>查询草案尚未生成。</p>'}<ul>${(f.steps||[]).map(s=>`<li>${esc(s.label||s.capability)}：${esc(s.detail||states[s.status]||s.status)}</li>`).join('')}</ul><p>查询编号：${esc(f.id)}</p></details>`;
+ const analytic=f.professional_preview?.analysis_columns;
+ const detail=analytic?'<p>确认执行时按实际目录和关联绑定。每组先去除关联重复，再计算统计量。</p>'
+  :sql?`<pre>${esc(sql)}</pre>`:'<p>查询草案尚未生成。</p>';
+ return `<details class="details"><summary>查看查询详情</summary>${detail}<ul>${(f.steps||[]).map(s=>`<li>${esc(s.label||s.capability)}：${esc(s.detail||states[s.status]||s.status)}</li>`).join('')}</ul><p>查询编号：${esc(f.id)}</p></details>`;
 }
 async function loadFlow(id,gen){
  await loadCatalog();
@@ -441,7 +458,7 @@ function renderClarifications(host,bindings){
  host.innerHTML=bindings.map((binding,index)=>{
   const choices=binding.options||[];
   const fields=binding.candidates||[];
-  const content=choices.length?choices.map(choice=>`<label class="choice"><input type="radio" name="option-${index}" value="${esc(choice.id)}" ${choice.recommended?'checked':''}><span>${esc(choice.label)}${choice.recommended?'<small>推荐口径</small>':''}</span></label>`).join(''):
+  const content=choices.length?choices.map(choice=>`<label class="choice"><input type="radio" name="option-${index}" value="${esc(choice.id)}" ${choice.recommended?'checked':''}><span>${esc(choice.label)}${choice.detail?`<small>${esc(choice.detail)}</small>`:''}${choice.recommended?'<small>推荐口径</small>':''}</span></label>`).join(''):
    fields.map(field=>`<label class="choice"><input type="checkbox" value="${esc(field.field_id)}" ${((binding.selected_field_ids||[]).includes(field.field_id)||binding.suggested_field_id===field.field_id)?'checked':''}><span>${esc(field.field_label||field.field_name)}<small>${esc(field.table_name||field.table)} · ${esc(field.definition||'')}</small></span></label>`).join('');
   const needsText=!choices.length&&(!fields.length||['sql_missing','model_missing','missing','combination_unresolved'].includes(binding.status));
   return `<fieldset class="clarify" data-binding="${index}"><legend>${esc(binding.phrase||'查询口径')}</legend><p>${esc(binding.question||'请选择本次需要的字段。')}</p>${content}${needsText?`<textarea class="field-input" rows="2" aria-label="${esc(binding.phrase)}的补充说明" placeholder="请补充这项口径…"></textarea>`:''}</fieldset>`;
@@ -571,8 +588,9 @@ function renderResult(){
  const aggregateService=isAggregateService(flow);
  const aggregateUnit=columns.includes('campus')&&columns.includes('count')?'组':'项统计';
  const sectionIndex=service?columns.indexOf('result_section'):-1;
- const resultLabel=name=>name==='count'&&calculation?calculation
-  :service?serviceColumnLabel(name,flow):fieldLabel(name);
+ const analysisColumnLabels=new Map((flow.professional_preview?.analysis_columns||[]).map(item=>[item.name,item.label]));
+ const resultLabel=name=>analysisColumnLabels.get(name)??(name==='count'&&calculation?calculation
+  :service?serviceColumnLabel(name,flow):fieldLabel(name));
  const indices=columns.map((_,index)=>index);
  const sectionKeys=sectionIndex<0?[]:[...new Set(original.map(row=>row[sectionIndex]))];
  const grouped=sectionKeys.length>0;
@@ -590,12 +608,26 @@ function renderResult(){
  }):[{key:null,title:'',indices}];
  const snapshotLines=service?snapshots(flow).map(({scope,syncedAt})=>
   [scope,syncedAt?'同步于 '+date(syncedAt):''].filter(Boolean).join(' · ')):[];
+ const checkedTables=(flow.professional_preview?.tables||[]).map(table=>{
+  const entry=catalog.find(item=>item.id===table.id);
+  return entry?.source_label?[entry.source_label,entry.label||entry.name].join(' / '):entry?.label||table.name;
+ }).filter(Boolean);
+ const checkedScope=checkedTables.length?[...new Set(checkedTables)].join('、')
+  :[...new Set(snapshots(flow).map(item=>item.scope).filter(Boolean))].join('、');
+ const emptyScope=checkedScope?`已查询「${checkedScope}」。`:'已完成查询。';
+ const restrictedGroups=(aggregateService||result.calculation==='analysis')&&
+  Number(flow.draft?.execution_constraints?.min_group_size||0)>0;
  const skipped=service&&original.length&&!result.suppressed
   ?assistantEvidence(flow).filter(step=>step.status==='skipped')
    .map(step=>assistantStepLabel(flow,step.step_id||step.id)).filter(Boolean):[];
  let filtered=original.slice(),sortIndex=-1,ascending=true;
  const displayValue=value=>service&&typeof value==='boolean'?(value?'是':'否'):value;
  function resultStatus(query){
+  if(!original.length&&!result.suppressed&&!result.message)return restrictedGroups?'返回 0 个可交付分组':'返回 0 条';
+  if(result.calculation==='analysis'){
+   if(result.suppressed)return '结果受当前权限保护';
+   return query?`显示 ${filtered.length} / ${original.length} 组`:`汇总交付 · ${original.length} 组`;
+  }
   if(result.suppressed)return calculation||aggregateService?'低于最小交付门槛':'结果受当前权限保护';
   if(calculation)return '汇总交付';
   if(aggregateService){
@@ -642,9 +674,8 @@ function renderResult(){
   $('#result-count').textContent=resultStatus(query);
   const empty=$('#empty-result');
   empty.hidden=filtered.length>0;
-  const noRecords=result.suppressed?'本次统计受最小交付门槛保护。'
-   :aggregateService?'当前范围内没有可交付的汇总统计。'
-    :service?'查询已完成，工具没有返回符合条件的记录。':'查询已执行，当前数据源没有满足本次筛选与关联条件的记录。';
+  const noRecords=result.suppressed?'本次结果按交付规则保护。'
+   :emptyScope+(restrictedGroups?'本次没有达到交付条件的分组。':'按本次查询条件，返回 0 条匹配记录。');
   empty.textContent=result.message||(original.length?'当前筛选没有匹配记录，试试其他关键词。':noRecords);
  }
  $('#result-search').oninput=paint;

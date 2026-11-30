@@ -141,6 +141,16 @@ def project_result(result, user, min_group_size=5, *, calculation=None):
         return {'columns': [], 'rows': [], 'message': '查询可能已执行，但当前权限不允许展示该结果结构；请联系管理员核对结果查看范围。'}
     rows = result['rows']
     columns = result.get('columns', [])
+    if (calculation or {}).get('kind')=='analysis':
+        if level==1:
+            counts_allowed=['count',*(f'metric_{i}' for i,item in enumerate(calculation['measures'],1)
+                                      if item['op']=='count_distinct')]
+            selected=[column for column in counts_allowed if column in columns]
+            indexes=[columns.index(column) for column in selected]
+            counts=[[row[index] for index in indexes] for row in rows] if not calculation['groups'] and indexes else []
+            return {'columns':selected,'rows':counts,'calculation':'analysis','suppressed':not counts,
+                    'message':'' if counts else '当前账户可查看单值计数。请缩小范围或取消分组后重新统计。'}
+        return {**result,'calculation':'analysis'}
     if calculation:
         visible=(columns==['count'] and len(rows)==1 and isinstance(rows[0],list) and len(rows[0])==1
                  and type(rows[0][0]) is int and rows[0][0]>=min_group_size)

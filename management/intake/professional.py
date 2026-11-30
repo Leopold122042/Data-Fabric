@@ -20,7 +20,7 @@ def professional_shape(sql, store):
     if len(statements) != 1 or not isinstance(statements[0], exp.Select):
         raise DomainError('专业查询只接受一条只读 SELECT')
     tree = statements[0]
-    allowed = {'expressions', 'from_', 'joins', 'where', 'order', 'limit', 'distinct'}
+    allowed = {'expressions', 'from_', 'joins', 'where', 'order', 'limit', 'distinct', 'group'}
     if any(value and key not in allowed for key, value in tree.args.items()):
         raise DomainError('当前支持明细查询与单表计数；请移除未支持的 SQL 子句')
     if list(tree.find_all(exp.Subquery)) or len(list(tree.find_all(exp.Select))) != 1:
@@ -82,10 +82,20 @@ def professional_shape(sql, store):
         reached.add(target)
     definitions = FieldLibrary(store).confirmed()
     calculation = None
+    analysis_columns = None
     measure_field = None
     expression = tree.expressions[0] if len(tree.expressions) == 1 else None
     aggregate = expression.this if isinstance(expression, exp.Alias) else expression
-    if isinstance(aggregate, (exp.Count, exp.Max)):
+    if tree.args.get('group') or any(isinstance(item, exp.Alias) and item.alias.startswith('metric_')
+                                    for item in tree.expressions):
+        from management.intake.analysis import analysis_projection
+        from management.intake.calculations import SUMMARY_TABLES
+
+        if any(table['table'] in SUMMARY_TABLES for table in tables):
+            raise DomainError('已汇总的数据请按登记口径使用。组合统计需要明细逻辑表。')
+        calculation, analysis_columns = analysis_projection(
+            tree, resolve, aliases[base.this.alias_or_name.casefold()], definitions)
+    elif isinstance(aggregate, (exp.Count, exp.Max)):
         if tree.args.get('order'):
             raise DomainError('单值统计不接受排序条件')
         if any(value and key not in ('this','big_int') for key,value in aggregate.args.items()):
@@ -187,12 +197,14 @@ def professional_shape(sql, store):
     if limit and (not isinstance(limit.expression, exp.Literal) or limit.expression.is_string):
         raise DomainError('返回条数必须是整数')
     if not 1 <= count <= 200: raise DomainError('每次查询可返回 1 至 200 条')
-    if calculation:
+    if calculation and not calculation.get('groups'):
         count=1
     tree = tree.limit(count)
     required = list(dict.fromkeys([x['id'] for x in outputs] + [x['field'] for x in filters]
                     + [x['field'] for x in ordering] + [x for pair in joins for x in pair]
-                    + ([measure_field['id']] if measure_field else [])))
+                    + ([measure_field['id']] if measure_field else [])
+                    + ((calculation or {}).get('groups') or [])
+                    + [item['field'] for item in (calculation or {}).get('measures',[])]))
     if calculation and not required:
         anchor = next((f['id'] for f in fields if f['id'] in definitions),None)
         if not anchor:raise DomainError('此表缺少已确认的目录字段')
@@ -204,7 +216,9 @@ def professional_shape(sql, store):
             **({'distinct':True} if distinct else {}),
             'output_field': outputs[0] if outputs else None, 'output_fields': outputs, 'filters': filters, 'fields': required,
             'filter_names': [store.require('object', x['field'])['name'] for x in filters],
-            'max_rows': count, 'order_by': ordering, 'row_limit': count, **({'calculation':calculation} if calculation else {})}
+            'max_rows': count, 'order_by': ordering, 'row_limit': count,
+            **({'calculation':calculation} if calculation else {}),
+            **({'analysis_columns':analysis_columns} if analysis_columns else {})}
 
 
 def workbench_policy(shape, allow_missing=False):
@@ -213,8 +227,12 @@ def workbench_policy(shape, allow_missing=False):
 
     file_allowed=bool(calculation) or all(field_classification(field) in ('public','internal')
                                         for field in shape['output_fields'])
+    if shape.get('analysis_columns'):
+        file_allowed=all(item['classification'] in ('public','internal','aggregate')
+                         and (item.get('source_classification')!='health' or item.get('operation')=='count_distinct')
+                         for item in shape['analysis_columns'])
     common={'time_field':None,'circulation_modes':['download' if file_allowed else 'controlled_compute'],
-            'quality_min_complete':0 if allow_missing else 1,'max_rows':shape['max_rows'],
+            'quality_min_complete':0 if allow_missing or shape.get('analysis_columns') else 1,'max_rows':shape['max_rows'],
             'min_group_size':0}
     if calculation:
         return {**common,'scope':{'kind':'aggregate_lookup','filters':shape['filters'],'all_rows':not shape['filters']},

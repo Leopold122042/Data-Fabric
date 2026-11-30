@@ -14,6 +14,42 @@ from contracts.execution.filters import bind_filter, filter_values
 def quote(value):return '"'+str(value).replace('"','""')+'"'
 
 
+def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit):
+    """Choose a fact row once per group, even when the join produces several matches."""
+    base_field = next(fid for fid,field in fields.items() if field['parent_id']==calculation['table'])
+    base_alias = locations[base_field].split('.')[0]
+    groups = calculation['groups']
+    measures = calculation['measures']
+    measure_ids = list(dict.fromkeys(item['field'] for item in measures))
+    joined = [base_alias+'.rowid AS base_row']
+    joined.extend(f'{locations[fid]} AS g{i}' for i,fid in enumerate(groups))
+    joined.extend(f'{locations[fid]} AS m{i}' for i,fid in enumerate(measure_ids))
+    group_names = [f'g{i}' for i in range(len(groups))]
+    selected = [f'{alias} AS {quote(fields[fid]["name"])}' for alias,fid in zip(group_names,groups)]
+    selected.append('COUNT(*) AS count')
+    for i,item in enumerate(measures,1):
+        fid,op = item['field'],item['op']
+        column = 'm'+str(measure_ids.index(fid))
+        if op=='count_distinct':
+            if field_type(fields[fid])=='string':
+                column = f"NULLIF(TRIM({column}), '')"
+            expression = f'COUNT(DISTINCT {column})'
+        else:
+            expression = f'{op.upper()}({column})'
+        selected.append(f'{expression} AS metric_{i}')
+    eligible = 'SELECT DISTINCT '+','.join(joined)+' FROM '+tables
+    if predicates:
+        eligible += ' WHERE '+' AND '.join(predicates)
+    sql = 'SELECT '+','.join(selected)+' FROM ('+eligible+') AS eligible'
+    dimensions = ','.join(group_names)
+    if dimensions:
+        sql += ' GROUP BY '+dimensions
+    sql += ' HAVING COUNT(*) >= '+str(int(min_group))
+    if dimensions:
+        sql += ' ORDER BY '+dimensions
+    return sql+' LIMIT '+str(limit)
+
+
 def load_emr(db,path,table,fields,deadline,candidate_ids=()):
     types={'integer':' BIGINT','number':' DOUBLE','boolean':' BOOLEAN','string':' VARCHAR'}
     declared=','.join(quote(field['name'])+types[field_type(field)] for field in fields)
@@ -98,14 +134,30 @@ class Queries:
         if 'calculation' in body:
             calculation=validate_calculation(body['calculation'])
             table=self.management.store.require('object',calculation['table'])
-            if (data['output_mode']!='aggregate' or data['group_by'] or output_fields
+            analytic=calculation['kind']=='analysis'
+            if (data['output_mode']!='aggregate' or data['group_by']!=calculation.get('groups',[]) or output_fields
                     or table.get('kind')!='table' or table.get('status')!='active'
-                    or (calculation['kind']!='person_count' and
+                    or (calculation['kind'] not in ('person_count','analysis') and
                         (joins or any(f.get('parent_id')!=table['id'] for f in fields)))
                     or (joins and data.get('join_validation')!='catalog')):
                 raise DomainError('计数视图需要已登记的数据输入和关联口径')
             by_id={field['id']:field for field in fields}
             measure=by_id.get(calculation['field'])
+            if analytic:
+                names=[by_id[fid]['name'].casefold() for fid in data['group_by'] if fid in by_id]
+                if (len(names)!=len(data['group_by']) or len(set(names))!=len(names)
+                        or any(name=='count' or name.startswith('metric_') for name in names)
+                        or any(field_classification(by_id[fid]) not in ('public','internal','health')
+                               for fid in data['group_by'])
+                        or not any(field['parent_id']==table['id'] for field in fields)):
+                    raise DomainError('组合统计需要登记基础表及允许交付的分组维度')
+                for item in calculation['measures']:
+                    field=by_id.get(item['field'])
+                    if (not field or field['parent_id']!=table['id']
+                            or field_classification(field) not in ('public','internal','health','identifier')
+                            or (item['op']!='count_distinct' and (field_type(field) not in ('integer','number')
+                                or field_classification(field)=='identifier'))):
+                        raise DomainError('统计量必须使用基础表内适用的已分类字段')
             if calculation['kind']=='person_count' and not (measure and measure['parent_id']==table['id']
                                                             and person_identifier(table,measure)):
                 raise DomainError('去重人数需要已确认的人员标识字段')
@@ -114,8 +166,10 @@ class Queries:
             data['calculation']=calculation
         if 'row_limit' in body or 'order_by' in body:
             row_limit=body.get('row_limit',200);ordering=body.get('order_by',[])
-            if data['output_mode']!='object' or type(row_limit) is not int or not 1<=row_limit<=200:
-                raise DomainError('排序和返回条数仅支持对象查询，条数为1至200')
+            analytic=data.get('calculation',{}).get('kind')=='analysis'
+            if ((data['output_mode']!='object' and not analytic) or (analytic and ordering)
+                    or type(row_limit) is not int or not 1<=row_limit<=200):
+                raise DomainError('返回条数为1至200，组合统计按分组字段排序')
             if not isinstance(ordering,list) or len(ordering)>10:
                 raise DomainError('排序字段最多10个')
             for item in ordering:
@@ -248,7 +302,8 @@ class Queries:
         sources=self.sources(view)
         constraints=constraints or {}
         calculation=view.get('calculation')
-        if calculation and len(sources)==1:
+        analytic=(calculation or {}).get('kind')=='analysis'
+        if calculation and not analytic and len(sources)==1:
             return self.calculate(view,sources,constraints,min_group)
         requested_limit=view.get('row_limit')
         if requested_limit and requested_limit>max_rows:raise DomainError('查询条数超过当前授权上限',403)
@@ -329,6 +384,8 @@ class Queries:
                         current_id,prior_id=right_id,left_id
                     if not current_id:continue
                     values=list(dict.fromkeys(value for value in loaded_values[prior_id] if value is not None))
+                    if analytic and len(values)>900:
+                        continue  # The bounded local join can apply the same condition.
                     remote_candidates.append((byid[current_id]['name'],values))
                     if not values:
                         where.append('1=0')
@@ -420,6 +477,8 @@ class Queries:
                 sql+=' ORDER BY '+','.join(locations[item['field']]+' '+item['direction'].upper()+
                     (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST') for item in view['order_by'])
             sql+=' LIMIT '+str(requested_limit or 201)
+            if analytic:
+                sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201)
             physical_plan=con.execute('EXPLAIN '+sql,bound).fetchall()[-1][-1]
             import threading
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()

@@ -32,6 +32,115 @@ class SemanticQueryTest(PortalTest):
         with patch('management.intake.semantic_query.interpret',return_value=intent):
             return self.post('/api/portal/queries',{'text':text})['flow']
 
+    def run_analysis(self, flow):
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        url='/api/portal/queries/'+flow['id']
+        running=self.post(url+'/execute',{'expected_version':flow['version'],'confirmed':True})['flow']
+        job=self.e.run(self.e.store.require('job',running['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        self.client.get(url,headers={'X-Demo-Role':'platform'})
+        delivered=self.post(url+'/result',{})
+        self.assertTrue(all(delivered['checks'].values()))
+        return delivered['result']
+
+    def test_unqualified_reference_uses_the_identified_table_and_delivers_no_matches(self):
+        works=[{'id':'https://openalex.org/W2027','display_name':'Test paper',
+                'publication_year':2027,'publication_date':'2027-01-01','cited_by_count':0}]
+        with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
+            self.runtime.openalex.refresh()
+        intent=self.intent(entity='openalex_works',outputs=['title'],
+            filters=[{'field':'publication_year','op':'=','value':2025}],
+            order_by=[{'field':'work_id','direction':'asc'}],limit=20)
+        flow=self.ask(intent,'查2025年发表的20篇文献名，按文献编号排序')
+        self.assertEqual([table['table'] for table in flow['professional_preview']['tables']],['openalex_works'])
+        result=self.run_analysis(flow)
+        self.assertEqual(result['columns'],['title'])
+        self.assertEqual(result['rows'],[])
+        self.assertFalse(result.get('suppressed'))
+
+    def test_user_can_choose_an_ambiguous_catalog_field_without_another_model_call(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("""
+            CREATE TABLE choice_root(item_id INTEGER PRIMARY KEY, category TEXT);
+            CREATE TABLE choice_a(ref INTEGER REFERENCES choice_root(item_id), detail TEXT);
+            CREATE TABLE choice_b(ref INTEGER REFERENCES choice_root(item_id), detail TEXT);
+            INSERT INTO choice_root VALUES (1,'A'),(2,'B');
+            INSERT INTO choice_a VALUES (1,'first');
+            INSERT INTO choice_b VALUES (1,'second'),(2,'other');
+            """)
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        library=FieldLibrary(self.m.store)
+        for field in library.items():
+            if field['status']=='confirmed':
+                continue
+            row=self.m.store.require('object',field['id'])
+            self.m.catalog.annotate(field['id'],{'expected_version':row['version'],
+                'classification':'public'},'demo-platform')
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                                            'definition':'测试目录字段','basis':'Fixture'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'已复核'},
+                         'demo-platform',confirm=True)
+        intent=self.intent(entity='choice_root',outputs=['detail'],order_by=[],limit=1,
+                           filters=[{'field':'choice_root.category','op':'=','value':'A'}])
+        draft=self.ask(intent,'查询 A 组的资料详情')
+        self.assertEqual(draft['state'],'awaiting_chain_confirmation')
+        binding=draft['field_bindings'][0]
+        self.assertEqual([item['detail'] for item in binding['options']],['choice_a.detail','choice_b.detail'])
+        self.assertTrue(binding['options'][0]['recommended'])
+        with patch('management.intake.semantic_query.interpret',side_effect=AssertionError('字段已经选定')):
+            selected=self.post('/api/portal/queries/'+draft['id']+'/clarify',
+                {'expected_version':draft['version'],'answers':[{'intent_id':binding['intent_id'],
+                                                                'option_id':binding['options'][1]['id']}]})['flow']
+        self.assertEqual(selected['semantic_intent']['filters'],intent['filters'])
+        self.assertEqual(selected['semantic_intent']['limit'],1)
+        self.assertEqual(self.run_analysis(selected)['rows'],[['second']])
+
+    def test_generic_analysis_uses_filters_groups_and_multiple_measures(self):
+        intent=self.intent(selection='analysis', outputs=[], order_by=[], limit=200,
+                           filters=[{'field':'observations.observed_at','op':'>=','value':'2026-01-02'}],
+                           analysis={'groups':['observations.cohort'],'measures':[
+                               {'op':'avg','field':'observations.value'},
+                               {'op':'max','field':'observations.value'}]})
+        flow=self.ask(intent,'统计 2026-01-02 起各组数值的平均值和最大值')
+        result=self.run_analysis(flow)
+        self.assertEqual(result['columns'],['cohort','count','metric_1','metric_2'])
+        self.assertEqual(result['rows'],[['A',2,2.5,3.0],['B',1,4.0,4.0]])
+        no_matches={**intent,'filters':[{'field':'observations.cohort','op':'=','value':'不存在'}],
+                    'analysis':{**intent['analysis'],'groups':[]}}
+        result=self.run_analysis(self.ask(no_matches,'求不存在的组别的数值平均值和最大值'))
+        self.assertEqual(result['rows'],[[0,None,None]])
+
+    def test_composed_join_counts_each_base_row_once_per_group(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("""
+            CREATE TABLE case_events(event_id TEXT PRIMARY KEY, patient_id TEXT, cost REAL);
+            CREATE TABLE case_assays(assay_id TEXT PRIMARY KEY,event_key TEXT REFERENCES case_events(event_id));
+            CREATE TABLE case_tags(tag_key TEXT PRIMARY KEY,assay_key TEXT REFERENCES case_assays(assay_id), kind TEXT);
+            INSERT INTO case_events VALUES ('a','P1',10),('b','P1',30),('c','P2',8),('d','P3',20);
+            INSERT INTO case_assays VALUES ('x','a'),('y','a'),('z','b'),('w','c');
+            INSERT INTO case_tags VALUES ('t1','x','A'),('t2','y','A'),('t3','z','A'),('t4','w','B');
+            """)
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        library=FieldLibrary(self.m.store)
+        for field in library.items():
+            if field['status']=='confirmed':
+                continue
+            obj=self.m.store.require('object',field['id'])
+            self.m.catalog.annotate(field['id'],{'expected_version':obj['version'],
+                'classification':'identifier' if field['name']=='patient_id' else 'public'},'demo-platform')
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                'definition':'组合查询测试字段','basis':'Fixture'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'已核对'},'demo-platform',confirm=True)
+        intent=self.intent(selection='analysis',entity='case_events',outputs=[],filters=[],order_by=[],limit=200,
+            analysis={'groups':['case_tags.kind'],'measures':[{'op':'sum','field':'case_events.cost'},
+                      {'op':'count_distinct','field':'case_events.patient_id'}]})
+        flow=self.ask(intent,'按检验标签分组统计费用合计和去重人数')
+        self.assertEqual(len(flow['professional_preview']['join_path']),2)
+        result=self.run_analysis(flow)
+        self.assertEqual(result['rows'],[['A',2,40.0,1],['B',1,8.0,1]])
+        prohibited={**intent,'analysis':{**intent['analysis'],'groups':['case_events.patient_id']}}
+        self.assertRaisesRegex(DomainError,'交付分类不允许',compile_intent,prohibited,self.m.store)
+
     def test_range_date_and_order_reach_actual_result(self):
         f=self.ask(self.intent())
         self.assertEqual(f['query_mode'],'semantic')
@@ -106,6 +215,105 @@ class SemanticQueryTest(PortalTest):
             retried = self.post(url + '/retry-understanding', {'expected_version':stale['version']})['flow']
             self.assertEqual(retried['state'], 'waiting_manual_spec_confirmation')
             self.assertEqual(retried['service_versions'][SEARCH], adjusted['version'])
+
+    def test_openalex_yearly_service_normalizes_model_arguments(self):
+        from management.catalog.openalex import STATS
+
+        works=[{'id':f'https://openalex.org/W{year}','display_name':'Test paper',
+                'publication_year':year,'publication_date':f'{year}-02-01','cited_by_count':citations}
+               for year,citations in ((2025,3),(2026,7))]
+        with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
+            self.runtime.openalex.refresh()
+
+        for wording,value,params,expected in (
+            ('统计 OpenAlex 当前同步范围内各发表年份的文献数和引用次数。','',{},
+             [[2026,1,7],[2025,1,3]]),
+            ('统计 OpenAlex 当前同步范围内各发表年份的文献数和引用次数。',2026,{},
+             [[2026,1,7],[2025,1,3]]),
+            ('只统计 ２０２５ 年发表的文献数和引用次数。',' ２０２５年 ',{'publication_year':2025},
+             [[2025,1,3]]),
+        ):
+            with self.subTest(wording=wording,value=value):
+                intent={'summary':'统计文献数和引用次数','questions':[],
+                        'operation':'services','service_steps':[{'id':'stats','service_id':'SVC-OPENAlex-STATS',
+                        'arguments':[{'name':'publication_year','value':value}],
+                        'outputs':['publication_year','work_count','citation_count']}]}
+                with patch('management.intake.semantic_query.interpret',return_value=intent):
+                    flow=self.post('/api/portal/queries',{'text':wording,'service_id':STATS})['flow']
+                self.assertEqual(flow['state'],'waiting_manual_spec_confirmation',flow.get('query_error'))
+                self.assertEqual(flow['assistant_plan']['steps'][0]['parameters'],params)
+                self.assertEqual(self.run_analysis(flow)['rows'],expected)
+        intent['service_steps'][0]['arguments'][0]['value']=''
+        with patch('management.intake.semantic_query.interpret',return_value=intent):
+            stopped=self.post('/api/portal/queries',{'text':'统计 2024 年到 2026 年的文献数','service_id':STATS})['flow']
+        self.assertIn('年份区间',stopped['query_error'])
+        self.assertIsNone(stopped.get('job_id'))
+
+    def test_service_model_formatting_preserves_zero_false_and_named_constraints(self):
+        from execution.service_tools import coverage_descriptor, tool_descriptor
+        from management.catalog.openalex import SEARCH
+        from management.intake.assistant_services import normalize_service_args
+
+        schema=tool_descriptor(SEARCH)['parameters']
+        self.assertEqual(normalize_service_args({'keyword':'COVID 2019-nCoV','limit':'５',
+            'open_access':'false','topic':''},{},schema,'查 COVID 2019-nCoV 文献'),{
+            'keyword':'COVID 2019-nCoV','limit':5,'open_access':False})
+        self.assertEqual(normalize_service_args({'limit':0},{},schema,'检索文献'),{'limit':0})
+        with self.assertRaisesRegex(DomainError,'保留需求中指定的发表年份'):
+            normalize_service_args({'publication_year':''},{},schema,'检索 2025 年发表的文献')
+        with self.assertRaisesRegex(DomainError,'年份区间'):
+            normalize_service_args({'publication_year':2026},{},schema,'查 2024-2026 的文献')
+        self.assertEqual(normalize_service_args({'start_date':'２０２６年１月２日'},{},
+            coverage_descriptor()['parameters'],'统计 2026年1月2日之后的检验'),{'start_date':'2026-01-02'})
+
+    def test_mixed_service_and_query_plan_retries_with_a_single_contract(self):
+        from management.catalog.openalex import SEARCH,DETAIL
+
+        works=[{'id':'https://openalex.org/W2027','display_name':'Diabetes study',
+                'publication_year':2027,'publication_date':'2027-01-01',
+                'authorships':[{'author':{'id':'https://openalex.org/A1','display_name':'Test author'},
+                'institutions':[{'id':'https://openalex.org/I1','display_name':'Test institute'}]}]}]
+        with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
+            self.runtime.openalex.refresh()
+        text='在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'
+        service={'summary':text,'operation':'services','questions':[],'service_steps':[
+            {'id':'search','service_id':SEARCH,'arguments':[{'name':'keyword','value':'diabetes'},
+             {'name':'limit','value':5}],'outputs':['title']},
+            {'id':'detail','service_id':DETAIL,'arguments':[{'name':'identifier','from_step':'search',
+             'column':'work_id','row':0}],'outputs':['author_name','institution_name']}]}
+        mixed={**service,'entity':'openalex_works','outputs':['openalex_works.title']}
+        with patch('management.intake.semantic_query.interpret',side_effect=[mixed,service]) as model:
+            flow=self.post('/api/portal/queries',{'text':text,'auto_execute':True})['flow']
+        self.assertEqual(model.call_args.args[:2],(text,[]))
+        self.assertEqual(model.call_args.kwargs['force_route'],'services')
+        self.assertEqual(model.call_args.kwargs['previous_proposal']['outputs'],['openalex_works.title'])
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertFalse(flow.get('job_id'))
+        self.assertEqual(flow['assistant_plan']['steps'][1]['bindings']['identifier'],
+                         {'node':'search','column':'work_id','row':0})
+        result=self.run_analysis(flow)
+        self.assertEqual([row[result['columns'].index('institution_name')] for row in result['rows']],
+                         [None,'Test institute'])
+
+        with patch('management.intake.semantic_query.interpret',return_value=mixed):
+            ambiguous=self.post('/api/portal/queries',{'text':text,'auto_execute':True})['flow']
+        self.assertEqual(ambiguous['state'],'awaiting_chain_confirmation')
+        self.assertFalse(ambiguous.get('job_id'))
+        binding=ambiguous['field_bindings'][0]
+        self.assertEqual([option['id'] for option in binding['options']],['route-mode-services','route-mode-query'])
+        with patch('management.intake.semantic_query.interpret',return_value=service) as model:
+            chosen=self.post('/api/portal/queries/'+ambiguous['id']+'/clarify',{'expected_version':ambiguous['version'],
+                'auto_execute':True,'answers':[{'intent_id':binding['intent_id'],'option_id':'route-mode-services'}]})['flow']
+        self.assertEqual(model.call_args.kwargs['force_route'],'services')
+        self.assertEqual(chosen['state'],'waiting_manual_spec_confirmation')
+
+        directory=self.intent(operation='query')
+        with patch('management.intake.semantic_query.interpret',
+                   side_effect=[{**directory,'service_steps':service['service_steps']},directory]) as model:
+            directory_flow=self.post('/api/portal/queries',{'text':'查A组数值','auto_execute':True})['flow']
+        self.assertEqual(model.call_args.kwargs['force_route'],'query')
+        self.assertNotIn('tools',model.call_args.kwargs)
+        self.assertEqual(directory_flow['state'],'waiting_manual_spec_confirmation')
 
     def test_assistant_submits_clear_public_query_without_second_confirmation(self):
         for text, state in [('查询 A 组数值', 'query_queued'), ('查 A 组数值，只预览', 'waiting_manual_spec_confirmation')]:
@@ -504,7 +712,7 @@ class SemanticQueryTest(PortalTest):
                 'definition':'测试登记人数的筛选范围和汇总字段','basis':'Synthetic test fixture'},'demo-platform')
             library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'Fixture reviewed'},
                          'demo-platform',confirm=True)
-        cases=((DIABETES_COUNTS,[],[]), (DORIS_PEOPLE,['采用哪项登记范围？'],['filter.summary_scope']))
+        cases=((DORIS_PEOPLE,[],[]), (DORIS_PEOPLE,['采用哪项登记范围？'],['filter.summary_scope']))
         for table,questions,keys in cases:
             with self.subTest(table=table):
                 scopes=SUMMARY_TABLES[table][1]
@@ -531,6 +739,57 @@ class SemanticQueryTest(PortalTest):
                 blocked=self.ask(extra,'统计 2025 年以来的去重人数')
                 self.assertEqual(blocked['state'],'attention')
                 self.assertEqual(blocked['field_bindings'],[])
+        self.assertFalse(self.e.store.list('job'))
+
+    def test_diagnosis_statistics_share_execution_across_diagnoses_and_metrics(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("""
+            CREATE TABLE visit (visit_id TEXT PRIMARY KEY, patient_id TEXT, diagnosis_code TEXT, diagnosis_name TEXT);
+            INSERT INTO visit VALUES ('1','a','J06.9','急性上呼吸道感染'),
+                ('2','a','J06.9','急性上呼吸道感染'), ('3','b','E11.9','2型糖尿病'),
+                ('4','c','I10','原发性高血压'), ('5','d','J18.9','肺炎, 未特指');
+            """)
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        library=FieldLibrary(self.m.store)
+        for field in library.items():
+            if field['status']=='confirmed':
+                continue
+            obj=self.m.store.require('object',field['id'])
+            classification='identifier' if field['name']=='patient_id' else 'internal'
+            self.m.catalog.annotate(obj['id'],{'expected_version':obj['version'],
+                'classification':classification},'demo-platform')
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                'definition':'模拟就诊诊断字段','basis':'Synthetic test fixture'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'Fixture reviewed'},
+                         'demo-platform',confirm=True)
+
+        services=self.client.get('/api/portal/services',headers={'X-Demo-Role':'platform'}).json()['services']
+        self.assertEqual(next(item['name'] for item in services if item['id']=='fn.stats'),'统计服务')
+        for question,position,expected in (
+            ('感冒的人有多少个',0,0), ('感冒的人有多少个',1,1),
+            ('J00–J06 的诊断记录数',0,2), ('糖尿病患者有多少人',0,1),
+            ('原发性高血压患者有多少人',0,1), ('ICD-10 J06.9 患者人数',0,1),
+            ('诊断名称为“肺炎, 未特指”的去重患者人数',0,1),
+        ):
+            with self.subTest(question=question,position=position), patch(
+                'management.intake.semantic_query.interpret',side_effect=AssertionError('平台已匹配诊断范围')):
+                draft=self.post('/api/portal/queries',{'text':question})['flow']
+                binding=draft['field_bindings'][0]
+                self.assertTrue(binding['options'][0]['recommended'])
+                self.assertEqual(binding['decision_key'],'filter.diagnosis_scope')
+                selected=self.post('/api/portal/queries/'+draft['id']+'/clarify',{'expected_version':draft['version'],
+                    'answers':[{'intent_id':binding['intent_id'],'option_id':binding['options'][position]['id']}]})['flow']
+                result=self.run_analysis(selected)
+                self.assertEqual(result['rows'],[[expected]])
+                self.assertFalse(result.get('suppressed'))
+
+    def test_free_form_planner_cannot_substitute_an_unrelated_diagnosis_summary(self):
+        wrong=self.intent(selection='count_people',entity=DIABETES_COUNTS,outputs=[],order_by=[],filters=[],limit=1)
+        with patch('management.intake.semantic_query.interpret',return_value=wrong) as model:
+            flow=self.post('/api/portal/queries',{'text':'统计去年感冒的去重患者人数'})['flow']
+        self.assertEqual(model.call_count,2)
+        self.assertEqual(flow['state'],'attention')
+        self.assertFalse(flow['field_bindings'])
         self.assertFalse(self.e.store.list('job'))
 
     def test_diabetes_count_variants_keep_the_scope_and_operation(self):
