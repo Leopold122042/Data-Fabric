@@ -53,6 +53,15 @@ class Execution:
         if policy and mode!=policy['output_mode']:raise DomainError('方案输出粒度与确认规格不一致',403)
         if mode not in ('aggregate','object'):raise DomainError('输出粒度非法')
         nodes=body.get('nodes',[])
+        service_chain = policy is not None and policy['scope']['kind'] == 'service_chain'
+        if service_chain:
+            from execution.service_chain import require_service_source, service_chain_output_policy, validate_service_steps
+
+            if 'nodes' in body and validate_service_steps(nodes) != policy['service_steps']:
+                raise DomainError('服务方案与已确认的步骤不一致', 403)
+            nodes = policy['service_steps']
+            if body.get('output_node', nodes[-1]['id']) != nodes[-1]['id']:
+                raise DomainError('服务方案不能修改已确认的交付步骤', 403)
         if body.get('scenario')=='medical':
             if mode!='aggregate':raise DomainError('医疗示例仅允许汇总查询',403)
             nodes=[{'id':'medical-summary','operation':'medical','depends_on':[],'params':{}}]
@@ -69,10 +78,11 @@ class Execution:
             if op=='medical' and body.get('scenario')!='medical':raise DomainError('医疗示例只能使用独立虚构场景')
             refs=n.get('inputs',{})
             if not isinstance(refs,dict):raise DomainError('节点输入需为参数名到上游节点的映射')
-            deps=list(dict.fromkeys(n.get('depends_on',[])+list(refs.values())))
+            deps=n['depends_on'] if service_chain else list(dict.fromkeys(n.get('depends_on',[])+list(refs.values())))
             if any(d not in ids or d==n['id'] for d in deps):raise DomainError('节点依赖非法')
             if op=='service':
-                service=self.management.store.require('service',n.get('service_id',''))
+                service=(require_service_source(self.management.store, n['service_id']) if service_chain
+                         else self.management.store.require('service',n.get('service_id','')))
                 if service['lifecycle']!='published':raise DomainError('服务尚未发布',409)
                 if service.get('visibility')=='specified' and actor not in service.get('allowed_subjects',[]):raise DomainError('服务不对当前主体开放',403)
                 if service.get('visibility')=='approval':raise DomainError('审批型服务缺少外部审批适配器',503)
@@ -84,18 +94,25 @@ class Execution:
                 views[view['id']]=view['version']
             params=n.get('params',{})
             if not isinstance(params,dict):raise DomainError('节点参数需为对象')
-            node={'id':n['id'],'operation':op,'service_id':n.get('service_id'),'view_id':n.get('view_id'),
-                'depends_on':deps,'inputs':refs,'params':params,'retries':min(3,max(0,int(n.get('retries',0))))}
+            if service_chain:
+                node={**n,'retries':0}
+            else:
+                node={'id':n['id'],'operation':op,'service_id':n.get('service_id'),'view_id':n.get('view_id'),
+                    'depends_on':deps,'inputs':refs,'params':params,'retries':min(3,max(0,int(n.get('retries',0))))}
             if policy:node['query_constraints']=compile_node(policy,node,view,service)
             if op=='view':output_policies[n['id']]=view_output_policy(view,{fid:self.management.store.require('object',fid,v) for fid,v in view['field_versions'].items()})
             elif op=='medical':output_policies[n['id']]=medical_output_policy()
-            else:output_policies[n['id']]=metadata_output_policy()
+            elif not service_chain:output_policies[n['id']]=metadata_output_policy()
             compiled.append(node)
-        ordered=[];pending=compiled.copy()
-        while pending:
-            ready=[n for n in pending if set(n['depends_on'])<=set(ordered)]
-            if not ready:raise DomainError('流程包含依赖环')
-            for n in ready:ordered.append(n['id']);pending.remove(n)
+        if service_chain:
+            ordered = ids
+            output_policies[ordered[-1]] = service_chain_output_policy(nodes)
+        else:
+            ordered=[];pending=compiled.copy()
+            while pending:
+                ready=[n for n in pending if set(n['depends_on'])<=set(ordered)]
+                if not ready:raise DomainError('流程包含依赖环')
+                for n in ready:ordered.append(n['id']);pending.remove(n)
         output=body.get('output_node',ordered[-1])
         if output not in ids:raise DomainError('交付节点不存在')
         if policy and policy.get('identifier_output')=='pseudonymized':
@@ -165,8 +182,13 @@ class Execution:
             if spec['version']!=plan['spec_version'] or demand['state']!='confirmed' or demand.get('spec_version')!=spec['version']:raise DomainError('需求或规格变化，需重新生成并确认方案',409)
             verify_plan_policy(plan,spec['specification'])
         else:verify_plan_policy(plan)
+        service_chain = plan['execution_policy']['scope']['kind'] == 'service_chain'
+        if service_chain:
+            from execution.service_chain import require_service_source
+
         for sid,version in plan['service_versions'].items():
-            s=self.management.store.require('service',sid)
+            s=(require_service_source(self.management.store,sid) if service_chain
+               else self.management.store.require('service',sid))
             if s['version']!=version or s['lifecycle']!='published':raise DomainError('服务版本已变化或退出',409)
         for vid,version in plan['view_versions'].items():
             v=self.store.require('view',vid)
@@ -229,21 +251,52 @@ class Execution:
     def run(self,job):
         start=time.perf_counter();plan=self.get(job['plan_id'],job['plan_version']);results={};node_states={};delivery=None;error=None
         error_kind=None
+        service_chain=(plan.get('execution_policy') or {}).get('scope',{}).get('kind')=='service_chain'
+        service_snapshot=None
+        if service_chain:
+            from execution.service_chain import combined_service_result, require_service_source, resolve_service_arguments
+            from execution.service_tools import invoke_tool, tool_descriptor
+
         timeline=list(job['timeline']);previous=self.store.get('job',job.get('retry_of','')) if job.get('retry_of') else None
         try:
             for nid in plan['order']:
                 node=next(n for n in plan['nodes'] if n['id']==nid);grant=self.guard(job,plan,'node:'+nid)
                 timeline.append({'stage':'node_started','node':nid,'time':now()})
+                node_status='success'
                 prior=(previous or {}).get('nodes',{}).get(nid)
-                # Only immutable same-version local medical/service results may be reused; source views are re-read.
+                # Retry may reuse only the immutable medical fixture. Views and
+                # services read their own current source again.
                 if prior and prior['status']=='success' and node['operation']=='medical' and self.store.get('node_result',previous['id']+':'+nid):
                     result=self.store.require('node_result',previous['id']+':'+nid)['result'];trace={'reused_completed_node':True}
                 else:
                     for attempt in range(node['retries']+1):
                         self.guard(job,plan,'attempt:'+nid)
                         try:
-                            params={**node['params'],**{k:results[v] for k,v in node['inputs'].items()}}
-                            if node['operation']=='medical':result=aggregate(grant['min_group_size']);trace={'fixture':'reconstructed-fictional','suppression':True}
+                            if service_chain:
+                                service_id=node['service_id']
+                                service=require_service_source(self.management.store,service_id)
+                                compile_node(plan['execution_policy'],node,service=service)
+                                params,skip_reason=resolve_service_arguments(node,results)
+                                trace={'service_id':service_id,'service_version':plan['service_versions'][service_id]}
+                                if skip_reason:
+                                    result=None
+                                    node_status='skipped'
+                                    trace.update(row_count=0,skipped_reason=skip_reason)
+                                    timeline.append({'stage':'node_skipped','node':nid,'time':now()})
+                                else:
+                                    timeline.append({'stage':'service_invoked','node':nid,'service_id':service_id,
+                                                     'attempt':attempt+1,'time':now()})
+                                    result=invoke_tool(self.runtime,service_id,params,
+                                                       min_group_size=grant['min_group_size'])
+                                    synced_at=result.get('synced_at')
+                                    if not synced_at and tool_descriptor(service_id)['output_mode'] == 'object':
+                                        raise DomainError('OpenAlex 返回的快照更新时间无法核对',503)
+                                    if service_snapshot and synced_at!=service_snapshot:
+                                        raise DomainError('执行期间 OpenAlex 快照已更新，请重新运行整条流程',409)
+                                    service_snapshot=synced_at or service_snapshot
+                                    trace.update(scope=result.get('scope'),synced_at=synced_at,
+                                                 row_count=len(result['rows']))
+                            elif node['operation']=='medical':result=aggregate(grant['min_group_size']);trace={'fixture':'reconstructed-fictional','suppression':True}
                             elif node['operation']=='view':
                                 view=self.get_view(plan,node)
                                 constraints=compile_node(plan['execution_policy'],node,view)
@@ -253,6 +306,7 @@ class Execution:
                                 result,trace=self.queries.execute(view,plan['output_mode'],grant['min_group_size'],constraints,
                                     grant['max_rows'],authorized_health_fields,authorized_identifier_fields)
                             else:
+                                params={**node['params'],**{k:results[v] for k,v in node['inputs'].items()}}
                                 service=self.management.store.require('service',node['service_id'])
                                 compile_node(plan['execution_policy'],node,service=service)
                                 if set(params)-{'previous'}:raise DomainError('运行输入试图覆盖受控参数',403)
@@ -271,10 +325,11 @@ class Execution:
                 self.guard(job,plan,'node_completed:'+nid)
                 if node['operation']=='medical':
                     self.store.save('node_result',job['id']+':'+nid,{'result':result,'expires_epoch':time.time()+60},0,'execution','短期保留已完成虚构节点，供局部重试')
-                results[nid]=result;node_states[nid]={'status':'success','trace':trace,'finished_at':now()}
+                results[nid]=result;node_states[nid]={'status':node_status,'trace':trace,'finished_at':now()}
                 with self.lock:
                     active=self.store.require('job',job['id']);self.update('job',active,{'nodes':node_states,'timeline':timeline})
-            output=results[plan['output_node']]
+            output=(combined_service_result(plan['nodes'],results,grant['max_rows']) if service_chain
+                    else results[plan['output_node']])
             if not isinstance(output,dict) or 'columns' not in output:raise DomainError('服务未提供受控表格交付适配器，不能直接交付原始对象',409)
             self.guard(job,plan,'before_delivery')
             with self.lock,self.management.store.lock:
@@ -284,6 +339,8 @@ class Execution:
         except DomainError as exc:
             state='failed';error=str(exc)
             if isinstance(exc,DeliveryQualityError):error_kind='delivery_quality'
+            elif service_chain and exc.status in (502,503):error_kind='source_unavailable'
+            elif service_chain and exc.status==403:error_kind='permission_denied'
         except Exception:state='failed';error='执行异常，未交付结果'
         for node in plan['nodes']:
             if node['id'] not in node_states:node_states[node['id']]={'status':'blocked','reason':error}

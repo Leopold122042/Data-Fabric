@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from unittest.mock import patch
 from tests.integration.test_portal import PortalTest
 from management.intake.calculations import DIABETES_COUNTS, DORIS_PEOPLE, SUMMARY_TABLES
@@ -37,6 +38,365 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(f['field_bindings'],[])
         self.assertTrue(all(r['review_status']=='pending' for r in f['resources']))
         self.assertEqual(self.finish(f),[[2.0],[1.0]])
+
+    def test_assistant_uses_previous_work_id_and_delivers_both_steps(self):
+        from management.catalog.openalex import SEARCH, DETAIL
+        works = [
+            {'id': 'https://openalex.org/W101', 'display_name': 'Diabetes study',
+             'publication_year': 2026, 'publication_date': '2026-02-01',
+             'authorships': [{'author': {'id': 'https://openalex.org/A201', 'display_name': 'Example Author'},
+                              'institutions': [{'id': 'https://openalex.org/I301',
+                                                'display_name': 'Example University'}]}]},
+            {'id': 'https://openalex.org/W102', 'display_name': 'Cardiology study',
+             'publication_year': 2025, 'publication_date': '2025-02-01',
+             'authorships': [{'author': {'id': 'https://openalex.org/A202', 'display_name': 'Second Author'}}]},
+        ]
+        with patch.object(self.runtime.openalex, '_request_page', return_value={'results': works}):
+            self.runtime.openalex.refresh()
+
+        for keyword, expected_title, expected_author in (
+            ('diabetes', 'Diabetes study', 'Example Author'),
+            ('cardiology', 'Cardiology study', 'Second Author'),
+            ('no matching topic', None, None),
+        ):
+            with self.subTest(keyword=keyword):
+                intent = self.intent(operation='services', entity='', outputs=[], filters=[], order_by=[],
+                    selection='records', limit=1, service_steps=[
+                        {'id':'s1', 'service_id':SEARCH, 'arguments':[{'name':'keyword','value':keyword},
+                         {'name':'limit','value':3}], 'outputs':['title','work_id']},
+                        {'id':'s2', 'service_id':DETAIL,
+                         'arguments':[{'name':'identifier','from_step':'s1','column':'work_id','row':0}],
+                         'outputs':['title','author_name','institution_name']},
+                    ])
+                with patch('management.intake.semantic_query.interpret', return_value=intent):
+                    result = self.post('/api/portal/queries',
+                        {'text':f'找 OpenAlex {keyword} 论文和第一篇的作者机构','auto_execute':True})
+                flow = result['flow']
+                self.assertEqual(flow['state'], 'query_queued', result.get('auto_error'))
+                self.assertEqual(flow['query_mode'], 'assistant_service')
+                self.assertEqual(flow['assistant_plan']['steps'][1]['depends_on'], ['s1'])
+                job = self.e.run(self.e.store.require('job', flow['job_id']))
+                self.assertEqual(job['state'], 'success', job.get('error'))
+                url = '/api/portal/queries/' + flow['id']
+                done = self.client.get(url, headers={'X-Demo-Role':'platform'}).json()['flow']
+                self.assertEqual(done['state'], 'query_completed')
+                result = self.post(url + '/result', {})['result']
+                self.assertEqual(result['columns'][0], 'result_section')
+                self.assertEqual([entry['step_id'] for entry in done['execution_evidence']], ['s1','s2'])
+                rows = [dict(zip(result['columns'], row)) for row in result['rows']]
+                if expected_title is None:
+                    self.assertEqual(rows, [])
+                    self.assertEqual(job['nodes']['s2']['status'], 'skipped')
+                else:
+                    self.assertEqual([row['title'] for row in rows], [expected_title,expected_title])
+                    self.assertEqual(rows[1]['author_name'], expected_author)
+
+        with patch('management.intake.semantic_query.interpret', return_value=intent):
+            ready = self.post('/api/portal/queries', {'text':'预览 OpenAlex 论文查询'})['flow']
+            tool = self.m.store.require('service', SEARCH)
+            adjusted = self.m.store.save('service', SEARCH, {**tool, 'quality_commitment':'更新测试说明'},
+                                         tool['version'], 'demo-platform', '测试服务版本变更')
+            url = '/api/portal/queries/' + ready['id']
+            old = self.client.post(url + '/execute', headers={'X-Demo-Role':'platform'}, json={
+                'expected_version':ready['version'], 'confirmed':True,
+            })
+            self.assertEqual(old.status_code, 409)
+            stale = self.client.get(url, headers={'X-Demo-Role':'platform'}).json()['flow']
+            self.assertEqual(stale['state'], 'attention')
+            retried = self.post(url + '/retry-understanding', {'expected_version':stale['version']})['flow']
+            self.assertEqual(retried['state'], 'waiting_manual_spec_confirmation')
+            self.assertEqual(retried['service_versions'][SEARCH], adjusted['version'])
+
+    def test_assistant_submits_clear_public_query_without_second_confirmation(self):
+        for text, state in [('查询 A 组数值', 'query_queued'), ('查 A 组数值，只预览', 'waiting_manual_spec_confirmation')]:
+            with self.subTest(text=text):
+                intent = self.intent(operation='query', service_steps=[])
+                with patch('management.intake.semantic_query.interpret', return_value=intent):
+                    reply = self.post('/api/portal/queries', {'text':text,'auto_execute':True})
+                flow = reply['flow']
+                self.assertEqual(flow['state'], state, reply.get('auto_error'))
+                if state != 'query_queued':
+                    self.assertNotIn('job_id', flow)
+                    continue
+                job = self.e.run(self.e.store.require('job', flow['job_id']))
+                self.assertEqual(job['state'], 'success', job.get('error'))
+                url = '/api/portal/queries/' + flow['id']
+                self.client.get(url, headers={'X-Demo-Role':'platform'})
+                self.assertEqual(self.post(url + '/result', {})['result']['rows'], [[2.0],[1.0]])
+
+    def test_result_workbook_can_be_downloaded_without_login_until_revoked(self):
+        from datetime import timedelta
+        from io import BytesIO
+        from urllib.parse import urlsplit
+
+        from fastapi.testclient import TestClient
+        from openpyxl import load_workbook
+        from management.catalog.openalex import SEARCH
+
+        works=[{'id':'https://openalex.org/W101','display_name':'=1+1',
+                'publication_year':2026,'publication_date':'2026-02-01'}]
+        with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
+            self.runtime.openalex.refresh()
+        accounts=self.app.state.accounts
+        username='workbook_test'
+        password='Test-Workbook-2026!'
+        accounts.register_account(username,password,'Result workbook test')
+        accounts.update_account(username,level=2)
+        token,_=accounts.authenticate(username,password)
+        owner=TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token})
+        guest=TestClient(self.app,client=('127.0.0.1',20002))
+        self.addCleanup(owner.close)
+        self.addCleanup(guest.close)
+
+        intent=self.intent(operation='services',entity='',outputs=[],filters=[],order_by=[],limit=1,
+            selection='records',service_steps=[{'id':'search','service_id':SEARCH,
+                'arguments':[],'outputs':['title']}])
+        with patch('management.intake.semantic_query.interpret',return_value=intent):
+            response=owner.post('/api/portal/queries',json={'text':'在 OpenAlex 查标题','auto_execute':True})
+        self.assertEqual(response.status_code,200,response.text)
+        flow=response.json()['flow']
+        job=self.e.run(self.e.store.require('job',flow['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        url='/api/portal/queries/'+flow['id']
+        self.assertEqual(owner.get(url).json()['flow']['state'],'query_completed')
+        delivery=owner.post(url+'/result',json={}).json()
+        self.assertTrue(delivery['can_download'] and delivery['can_share'])
+        expected={'delivery_id':delivery['delivery_id']}
+        self.assertEqual(guest.get(url+'/download',params=expected).status_code,401)
+        attached=owner.get(url+'/download',params=expected)
+        self.assertEqual(attached.status_code,200,attached.text if attached.status_code!=200 else '')
+        link=owner.post(url+'/download-link',json=expected)
+        self.assertEqual(link.status_code,200,link.text)
+        path=urlsplit(link.json()['url']).path
+        opened=guest.get(path,follow_redirects=False)
+        self.assertEqual(opened.status_code,200,opened.text if opened.status_code!=200 else '')
+        self.assertIn('attachment;',opened.headers['Content-Disposition'])
+        self.assertIn('no-store',opened.headers['Cache-Control'])
+        for response in (attached,opened):
+            with closing(load_workbook(BytesIO(response.content),read_only=True)) as workbook:
+                self.assertEqual(workbook.active['A2'].value,'=1+1')
+                self.assertEqual(workbook.active['A2'].data_type,'s')
+        with patch('execution.result_downloads.LINK_LIFETIME',timedelta(seconds=-1)):
+            expired=owner.post(url+'/download-link',json=expected).json()['url']
+        self.assertEqual(guest.get(urlsplit(expired).path).status_code,404)
+        self.e.security.revoke(flow['grant_id'],username)
+        self.assertEqual(guest.get(path).status_code,404)
+
+    def test_assistant_honors_preview_requested_in_clarification(self):
+        waiting = self.ask(self.intent(questions=['要查询哪一组？']), text='帮我查这一组的数值')
+        intent = self.intent(operation='query', service_steps=[])
+        with patch('management.intake.semantic_query.interpret', return_value=intent):
+            ready = self.post('/api/portal/queries/' + waiting['id'] + '/clarify', {
+                'expected_version': waiting['version'], 'auto_execute': True,
+                'answers': [{'intent_id': waiting['field_bindings'][0]['intent_id'], 'answer': 'A 组，先别查'}],
+            })['flow']
+        self.assertEqual(ready['state'], 'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id', ready)
+
+    def test_assistant_coverage_uses_same_visit_and_delivers_aggregate(self):
+        from management.catalog.cohort_coverage import COVERAGE_SERVICE, register_coverage_service
+
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.execute('CREATE TABLE visit (visit_id INTEGER PRIMARY KEY, patient_id TEXT, '
+                       'diagnosis_code TEXT, admission_time TEXT, dept TEXT)')
+            db.executemany('INSERT INTO visit VALUES (?,?,?,?,?)',
+                           [(i,f'P{i}','E11.9','2025-06-01 08:00','内科') for i in range(1,13)] +
+                           [(13,'P7','E10','2025-06-01 08:00','内科'),
+                            (14,'P14','E11','2024-12-31 08:00','内科'),
+                            (15,'P15','E11','2025-06-01 08:00','外科')])
+        with closing(sqlite3.connect(self.data/'lis.db')) as db, db:
+            db.executescript('CREATE TABLE test_order (test_no TEXT PRIMARY KEY, visit_id INTEGER, '
+                             'patient_id TEXT, report_time TEXT); CREATE TABLE result (result_id INTEGER PRIMARY KEY, '
+                             'test_no TEXT, item_code TEXT, value_num REAL, unit TEXT);')
+            orders=[(f'T{i}',i,f'P{i}','2025-06-01 09:00') for i in range(1,7)]
+            orders.extend([('T13',13,'P7','2025-06-01 10:00'),('BAD8',8,'P9','2025-06-01 09:00'),
+                           ('T1-NEW',1,'P1','2025-06-01 11:00')])
+            db.executemany('INSERT INTO test_order VALUES (?,?,?,?)',orders)
+            db.executemany('INSERT INTO result (test_no,item_code,value_num,unit) VALUES (?,?,?,?)',
+                           [(f'T{i}','HBA1C',float(i+3),'%') for i in range(1,7)] +
+                           [('T13','HBA1C',7.2,'%'),('BAD8','HBA1C',8.2,'%'),('T1-NEW','HBA1C',5.0,'%')])
+        for source in ('his','lis'):
+            self.m.catalog.ingest(source,SQLiteSource(self.data/(source+'.db')).snapshot())
+        library=FieldLibrary(self.m.store)
+        library.sync()
+        for field in library.items():
+            if field['status']=='confirmed':
+                continue
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                'definition':'Synthetic research fixture','basis':'Test catalog'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'Fixture reviewed'},
+                         'demo-platform',confirm=True)
+        register_coverage_service(self.runtime)
+        reader=self.client.get('/api/portal/services',headers={'X-Demo-Role':'requester'})
+        self.assertEqual(reader.status_code,200,reader.text)
+        self.assertNotIn(COVERAGE_SERVICE,{service['id'] for service in reader.json()['services']})
+        admin={'X-Demo-Role':'platform'}
+        options=self.client.get('/api/portal/services',headers=admin).json()['query_tools']
+        option=next(tool for tool in options if tool['id']==COVERAGE_SERVICE)
+        self.assertEqual(option['required_placeholders'],['【疾病或诊断编码】','【检验项目】'])
+        self.assertTrue(all(token in option['template'] for token in option['required_placeholders']))
+        self.assertIn('科室',option['input_hint'])
+        with patch('management.intake.semantic_query.interpret') as model:
+            incomplete=self.client.post('/api/portal/queries',headers=admin,
+                json={'text':option['template'].replace('【疾病或诊断编码】','2型糖尿病'),
+                      'service_id':COVERAGE_SERVICE,'auto_execute':True})
+            self.assertEqual(incomplete.status_code,422)
+            self.assertIn('检验项目',incomplete.json()['error'])
+            model.assert_not_called()
+
+        arguments=[{'name':key,'value':value} for key,value in {
+            'diagnosis_prefix':'E11','lab_code':'HBA1C','start_date':'2025-01-01',
+            'end_date':'2025-12-31','department':'内科'}.items()]
+        intent=self.intent(operation='services',entity='',outputs=[],filters=[],order_by=[],limit=1,
+            selection='records',service_steps=[{'id':'coverage','service_id':COVERAGE_SERVICE,
+                'arguments':arguments,'outputs':['statistic','value','unit']}])
+        with patch('management.intake.semantic_query.interpret',return_value=intent):
+            reply=self.post('/api/portal/queries',{'text':'查2025年内科2型糖尿病就诊的 HbA1c 检验覆盖率',
+                'auto_execute':True})
+        preview=reply['flow']
+        self.assertEqual(preview['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',preview)
+        self.assertNotIn('execution_plan_id',preview)
+        self.assertEqual(len(preview['assistant_plan']['steps'][0]['method_steps']),4)
+        url='/api/portal/queries/'+preview['id']
+        invalid=self.client.post(url+'/execute',json={'confirmed':False,'expected_version':preview['version']},
+            headers={'X-Demo-Role':'platform'})
+        self.assertEqual(invalid.status_code,422)
+        flow=self.post(url+'/execute',{'confirmed':True,'expected_version':preview['version']})['flow']
+        self.assertEqual(flow['state'],'query_queued')
+        plan=self.e.get(flow['execution_plan_id'],flow['execution_plan_version'])
+        self.assertEqual(plan['output_mode'],'aggregate')
+        self.assertEqual(plan['execution_policy']['min_group_size'],5)
+        job=self.e.run(self.e.store.require('job',flow['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        self.client.get(url,headers={'X-Demo-Role':'platform'})
+        delivered=self.post(url+'/result',{})
+        self.assertTrue(all(delivered['checks'].values()))
+        result=delivered['result']
+        self.assertEqual(result['columns'],['statistic','value','unit'])
+        self.assertEqual([row[1] for row in result['rows'][:7]],[12,12,6,6,6,6,50.0])
+        self.assertEqual(next(row[1] for row in result['rows'] if '中位数' in row[0]),6.5)
+
+    def test_operations_services_require_review_and_read_the_bound_source(self):
+        from management.catalog.operations_statistics import OPERATIONS_RECIPES, register_operations_services
+        from platform_core.healthcare_scenarios import SOURCE_FILE, SOURCE_ID, _source
+
+        path = _source(self.data.resolve())
+        self.m.catalog.sources.register({'source_id':SOURCE_ID, 'name':'Synthetic operations',
+            'connector':'sqlite','path':SOURCE_FILE},'demo-platform')
+        self.m.catalog.ingest(SOURCE_ID,SQLiteSource(path).snapshot())
+        for item in self.m.catalog.objects(source_id=SOURCE_ID):
+            if item['kind']=='field':
+                self.m.catalog.annotate(item['id'], {'expected_version':item['version'],
+                    'meaning':'Synthetic '+item['name'],'classification':'internal'}, 'demo-platform')
+        FieldLibrary(self.m.store).sync()
+        register_operations_services(self.runtime)
+        directory=self.client.get('/api/portal/services',headers={'X-Demo-Role':'platform'}).json()
+        entries={item['id']:item for item in directory['services']}
+        template_options={item['id']:item for item in directory['query_tools']}
+        self.assertTrue(OPERATIONS_RECIPES.keys() <= template_options.keys())
+        self.assertTrue(all(template_options[sid]['template'] and template_options[sid]['input_hint']
+                            and not template_options[sid].get('required_placeholders') for sid in OPERATIONS_RECIPES))
+        requester={'X-Demo-Role':'requester'}
+        selected='SVC-CLINICAL-FOLLOWUP-STATS'
+        selector=self.client.get('/api/portal/services',headers=requester).json()['query_tools']
+        self.assertNotIn(selected,{item['id'] for item in selector})
+        with patch('management.intake.semantic_query.interpret') as model:
+            denied=self.client.post('/api/portal/queries',headers=requester,
+                json={'text':'统计慢病随访','service_id':selected})
+            self.assertEqual(denied.status_code,403)
+            model.assert_not_called()
+        with patch('management.intake.semantic_query.interpret',return_value=self.intent(operation='query')):
+            blocked=self.post('/api/portal/queries',{'text':'统计慢病随访','service_id':selected,
+                'auto_execute':True})['flow']
+        self.assertEqual(blocked['state'],'attention')
+        self.assertEqual(blocked['requested_service_id'],selected)
+        self.assertNotIn('job_id',blocked)
+        cases=(('SVC-CLINICAL-FOLLOWUP-STATS','program','高血压随访',6,336),
+               ('SVC-CLINICAL-COHORT-STATS','project_code','RSP-2026-MET-09',9,270),
+               ('SVC-CLINICAL-IMAGING-TIMING','modality','CT',9,252),
+               ('SVC-CLINICAL-LAB-QUALITY','lab_category','生化',6,156))
+        for sid,key,value,groups,total in cases:
+            with self.subTest(service=sid):
+                self.assertTrue(entries[sid]['preview_before_execute'])
+                params={'start_date':'2026-09-01','end_date':'2026-09-30',key:value}
+                intent=self.intent(operation='services',entity='',outputs=[],filters=[],order_by=[],limit=1,
+                    selection='records',service_steps=[{'id':'summary','service_id':sid,
+                        'arguments':[{'name':k,'value':v} for k,v in params.items()],
+                        'outputs':['campus','category','status','count']}])
+                if sid==selected:
+                    waiting_intent={**intent,'questions':['要统计哪一类随访？'],'service_steps':[]}
+                    with patch('management.intake.semantic_query.interpret',return_value=waiting_intent):
+                        waiting=self.post('/api/portal/queries',{'text':'统计2026年9月慢病随访进度',
+                            'service_id':sid,'auto_execute':True})['flow']
+                    self.assertEqual(waiting['requested_service_id'],sid)
+                    with patch('management.intake.semantic_query.interpret',return_value=intent) as model:
+                        preview=self.post('/api/portal/queries/'+waiting['id']+'/clarify',{
+                            'expected_version':waiting['version'],'auto_execute':True,
+                            'service_id':'SVC-CLINICAL-LAB-QUALITY',
+                            'answers':[{'intent_id':waiting['field_bindings'][0]['intent_id'],'answer':value}],
+                        })['flow']
+                    self.assertEqual([tool['id'] for tool in model.call_args.kwargs['tools']],[sid])
+                    self.assertEqual(preview['requested_service_id'],sid)
+                else:
+                    with patch('management.intake.semantic_query.interpret',return_value=intent):
+                        preview=self.post('/api/portal/queries',{'text':entries[sid]['query_text'],
+                            'auto_execute':True})['flow']
+                self.assertEqual(preview['state'],'waiting_manual_spec_confirmation')
+                self.assertNotIn('job_id',preview)
+                self.assertEqual(preview['assistant_plan']['steps'][0]['parameters'],params)
+                url='/api/portal/queries/'+preview['id']
+                flow=self.post(url+'/execute',{'confirmed':True,'expected_version':preview['version']})['flow']
+                job=self.e.run(self.e.store.require('job',flow['job_id']))
+                self.assertEqual(job['state'],'success',job.get('error'))
+                self.client.get(url,headers={'X-Demo-Role':'platform'})
+                delivery=self.post(url+'/result',{})
+                self.assertTrue(all(delivery['checks'].values()))
+                rows=delivery['result']['rows']
+                self.assertEqual(len(rows),groups)
+                self.assertEqual(sum(row[-1] for row in rows),total)
+                self.assertTrue(all(row[-1]>=5 for row in rows))
+
+    def test_assistant_counts_joined_patients_and_keeps_raw_ids_in_confirmation(self):
+        with sqlite3.connect(self.data/'his.db') as db:
+            db.executescript("""
+            CREATE TABLE patient (patient_id TEXT PRIMARY KEY, gender TEXT);
+            CREATE TABLE visit (visit_id INTEGER PRIMARY KEY, patient_id TEXT, dept TEXT);
+            INSERT INTO patient VALUES ('P001','女'),('P002','男'),('P003','女');
+            INSERT INTO visit VALUES (1,'P001','内科'),(2,'P001','内科'),(3,'P002','内科'),(4,'P003','外科');
+            """)
+        db.close()
+        self.m.catalog.ingest('his', SQLiteSource(self.data/'his.db').snapshot())
+        library = FieldLibrary(self.m.store)
+        for field in library.items():
+            if field['status'] == 'confirmed':
+                continue
+            obj = self.m.store.require('object', field['id'])
+            self.m.catalog.annotate(obj['id'], {
+                'expected_version': obj['version'], 'classification': 'health' if obj['name'] == 'dept' else 'public',
+            }, 'demo-platform')
+            supplied = library.save(field['id'], {'expected_version': field['version'], 'label': field['name'],
+                'definition': '自造诊疗测试字段', 'basis': '测试源'}, 'demo-platform')
+            library.save(field['id'], {'expected_version': supplied['version'], 'confirmation_note':'测试确认'},
+                         'demo-platform', confirm=True)
+        intent = self.intent(entity='visit', outputs=[], order_by=[], limit=1, selection='count_people',
+            filters=[{'field':'visit.dept','op':'=','value':'内科'},
+                     {'field':'patient.gender','op':'=','value':'女'}])
+        with patch('management.intake.semantic_query.interpret', return_value=intent):
+            result = self.post('/api/portal/queries', {'text':'内科就诊中的女性患者数量，按患者去重','auto_execute':True})
+        flow = result['flow']
+        self.assertEqual(flow['state'], 'query_queued', result.get('auto_error'))
+        self.assertEqual(len(flow['professional_preview']['join_path']), 1)
+        job = self.e.run(self.e.store.require('job', flow['job_id']))
+        self.assertEqual(job['state'], 'success', job.get('error'))
+        url = '/api/portal/queries/' + flow['id']
+        self.client.get(url, headers={'X-Demo-Role':'platform'})
+        self.assertEqual(self.post(url + '/result', {})['result']['rows'], [[1]])
+        detail = {**intent, 'selection':'records', 'outputs':['patient.patient_id','visit.dept'], 'limit':20}
+        with patch('management.intake.semantic_query.interpret', return_value=detail):
+            reply = self.post('/api/portal/queries', {'text':'内科女性患者的原始编号和就诊科室','auto_execute':True})
+        self.assertEqual(reply['flow']['state'], 'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id', reply['flow'])
 
     def test_numeric_comparison_not_lexical(self):
         db=sqlite3.connect(self.data/'his.db')

@@ -209,7 +209,11 @@ def professional_shape(sql, store):
 
 def workbench_policy(shape, allow_missing=False):
     calculation=shape.get('calculation')
-    common={'time_field':None,'circulation_modes':['controlled_compute'],
+    from execution.security.output_policy import field_classification
+
+    file_allowed=bool(calculation) or all(field_classification(field) in ('public','internal')
+                                        for field in shape['output_fields'])
+    common={'time_field':None,'circulation_modes':['download' if file_allowed else 'controlled_compute'],
             'quality_min_complete':0 if allow_missing else 1,'max_rows':shape['max_rows'],
             'min_group_size':0}
     if calculation:

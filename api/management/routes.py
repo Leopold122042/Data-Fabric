@@ -1069,6 +1069,8 @@ def create_router(runtime,identity):
     @router.post('/intake/flows/{flow_id}/read-delivery')
     @query_actions.post('/queries/{flow_id}/result')
     async def read_intake_delivery(flow_id:str,request:Request,response:Response,delivery_id:str|None=None):
+        from execution.result_downloads import download_permissions
+
         user=who(request,action='delivery.read')
         with runtime.execution.lock,m.store.lock:
             flow=m.store.require('intake_flow',flow_id);own('demand',flow['demand_id'],user)
@@ -1085,6 +1087,7 @@ def create_router(runtime,identity):
         grant=runtime.execution.store.require('grant',delivery['grant_id'])
         response.headers['Cache-Control']='no-store'
         return {'flow':flow,'delivery_id':delivery['id'],
+                **download_permissions(plan,user),
                 'result':project_result(delivery['result'],user,grant.get('min_group_size',5),
                                         calculation=plan.get('execution_policy',{}).get('calculation')),
                 'issued_at':delivery['receipt']['issued_at'],'expires_at':delivery['receipt']['expires_at'],

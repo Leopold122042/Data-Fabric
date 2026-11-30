@@ -72,14 +72,14 @@ def normalize(specification):
         raise DomainError('规格缺少已确认的执行条件，请在需求受理页补充范围、时间字段和交付规则后重新确认', 409)
     allowed = {'scope', 'time_field', 'output_mode', 'circulation_modes',
                'quality_min_complete', 'max_rows', 'min_group_size', 'identifier_output', 'field_output',
-               'field_outputs', 'calculation'}
+               'field_outputs', 'calculation', 'service_steps'}
     if set(raw) - allowed:
         raise DomainError('存在尚不支持的执行条件，不能忽略后继续执行')
     scope = raw.get('scope')
     if not isinstance(scope, dict) or set(scope) - {'kind', 'filters', 'all_rows'}:
-        raise DomainError('对象范围需明确选择数据行范围或当前元数据快照')
+        raise DomainError('对象范围需明确选择数据行、元数据快照或已审核服务流程')
     kind = scope.get('kind')
-    if kind not in ('rows', 'lookup', 'aggregate_lookup', 'metadata'):
+    if kind not in ('rows', 'lookup', 'aggregate_lookup', 'metadata', 'service_chain'):
         raise DomainError('对象范围类型不支持')
     filters = scope.get('filters', [])
     if not isinstance(filters, list) or len(filters) > 20:
@@ -108,8 +108,22 @@ def normalize(specification):
     elif kind == 'aggregate_lookup':
         if bool(checked)==bool(scope.get('all_rows')) or raw.get('time_field'):
             raise DomainError('统计需要明确的筛选条件，或确认按整张表计算')
+    elif kind == 'service_chain':
+        if checked or raw.get('time_field') or scope.get('all_rows'):
+            raise DomainError('服务流程的查询范围必须逐步绑定到已确认参数')
     elif checked or raw.get('time_field') or scope.get('all_rows'):
         raise DomainError('元数据快照不接受患者范围条件；请使用数据行查询')
+    service_steps = None
+    if kind == 'service_chain':
+        from execution.service_chain import validate_service_steps
+
+        service_steps = validate_service_steps(raw.get('service_steps'))
+        service_ids = specification.get('service_ids')
+        if (not isinstance(service_ids, list) or any(not isinstance(sid, str) for sid in service_ids)
+                or set(service_ids) != {step['service_id'] for step in service_steps}):
+            raise DomainError('规格服务清单与执行步骤不一致')
+    elif 'service_steps' in raw:
+        raise DomainError('服务步骤只能用于已审核服务流程')
     mode = raw.get('output_mode')
     if mode not in ('aggregate', 'object'):
         raise DomainError('需明确汇总或对象级交付')
@@ -144,11 +158,18 @@ def normalize(specification):
         raise DomainError('患者伪名输出声明只能用于精确查询')
     if kind == 'metadata' and mode != 'object':
         raise DomainError('元数据快照返回目录对象，请选择对象级交付；不查询业务明细')
+    min_group_size = number(raw.get('min_group_size', 5), '最小分组记录数', 0, 100000, True)
+    if kind == 'service_chain':
+        from execution.service_chain import service_chain_delivery
+
+        required_mode, minimum = service_chain_delivery(service_steps)
+        if mode != required_mode or min_group_size < minimum:
+            raise DomainError('服务流程须符合登记的交付粒度及最小分组要求')
     modes = raw.get('circulation_modes')
     if not isinstance(modes, list) or not modes or any(m not in ('controlled_compute', 'api', 'download') for m in modes):
         raise DomainError('需明确允许的交付方式')
-    if kind in ('lookup','aggregate_lookup') and set(modes) != {'controlled_compute'}:
-        raise DomainError('当前查询结果只允许受控计算查看')
+    if kind in ('lookup','aggregate_lookup','service_chain') and set(modes) not in ({'controlled_compute'}, {'download'}):
+        raise DomainError('当前查询结果须选择受控查看或经校验的文件交付')
     quality = number(raw.get('quality_min_complete', 1), '完整率', 0, 1)
     quality_requirement = str(specification.get('quality', '')).strip()
     quality_label = quality_requirement.rstrip('。.!！?？ ').strip().lower()
@@ -165,7 +186,7 @@ def normalize(specification):
     if start >= end:
         raise DomainError('执行时间窗必须非空且起点早于终点')
     deadline = instant(specification.get('deadline'), end_of_date=True)
-    if kind in ('metadata', 'lookup', 'aggregate_lookup'):
+    if kind in ('metadata', 'lookup', 'aggregate_lookup', 'service_chain'):
         deadline = min(deadline, end)
     policy = {'version': 1, 'scope': {'kind': kind, 'filters': checked,
               'all_rows': scope.get('all_rows', False)},
@@ -175,7 +196,7 @@ def normalize(specification):
               'output_mode': mode, 'circulation_modes': sorted(set(modes)),
               'quality_min_complete': quality,
               'max_rows': number(raw.get('max_rows', 200), '最大交付行数', 1, 200, True),
-              'min_group_size': number(raw.get('min_group_size', 5), '最小分组记录数',0,100000,True),
+              'min_group_size': min_group_size,
               'source_specification_digest': fingerprint(specification)}
     if not quality_is_completeness:
         # Preserve the request in the immutable execution policy while making clear
@@ -191,4 +212,6 @@ def normalize(specification):
         policy['field_outputs'] = list(field_outputs)
     if calculation:
         policy['calculation']=calculation
+    if service_steps is not None:
+        policy['service_steps'] = service_steps
     return policy

@@ -1,0 +1,130 @@
+"""Read-only aggregate recipes for the registered synthetic clinical operations source."""
+
+import re
+import sqlite3
+import time
+from contextlib import closing
+from datetime import date
+
+from management.catalog.operations_statistics import OPERATIONS_RECIPES
+from platform_core.healthcare_scenarios import APPLICATION_ID, CAMPUSES, SOURCE_FILE, SOURCE_ID
+from platform_core.storage import DomainError
+
+
+OPERATIONS_COLUMNS = {'campus': 'string', 'category': 'string', 'status': 'string', 'count': 'integer'}
+OPERATIONS_COLUMN_LABELS = {'campus': '院区', 'category': '分类', 'status': '状态或时段', 'count': '记录数'}
+MIN_GROUP_SIZE = 5
+
+
+def validate_operations_params(service_id, params):
+    recipe = OPERATIONS_RECIPES.get(service_id) if isinstance(service_id, str) else None
+    if not recipe:
+        raise DomainError('运营统计服务未登记', 404)
+    filter_param = recipe['filter_param']
+    if not isinstance(params, dict) or params.keys() - {'start_date', 'end_date', filter_param}:
+        raise DomainError('运营统计包含未登记的参数')
+    normalized = {}
+    for name, label in (('start_date', '开始日期'), ('end_date', '结束日期')):
+        if name not in params:
+            continue
+        value = params[name]
+        try:
+            if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+                raise ValueError
+            normalized[name] = date.fromisoformat(value).isoformat()
+        except ValueError:
+            raise DomainError(f'{label}须为有效的 YYYY-MM-DD 日期') from None
+    if normalized.get('start_date', '') > normalized.get('end_date', '9999-12-31'):
+        raise DomainError('开始日期须早于或等于结束日期')
+    if filter_param in params:
+        value = params[filter_param]
+        value = value.strip() if isinstance(value, str) else ''
+        if filter_param in ('project_code', 'modality'):
+            value = value.upper()
+        values = recipe['filter_values']
+        valid = value in values if values else bool(re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{0,63}', value))
+        if not valid:
+            field = recipe['filter_field']
+            choices = '、'.join(values)
+            raise DomainError(f'{field}须选择{choices}' if values else f'{field}须填写有效的登记编号')
+        normalized[filter_param] = value
+    return normalized
+
+
+def _registered_path(runtime, table):
+    catalog = runtime.management.catalog
+    source = catalog.store.get('source', SOURCE_ID) or {}
+    path = source.get('path')
+    if (catalog.store.environment != 'demo' or source.get('connector') != 'sqlite'
+            or not isinstance(path, str) or path.replace('\\', '/') != SOURCE_FILE
+            or table in (source.get('hidden_tables') or ())):
+        raise DomainError('合成医疗运营数据源登记不可用，请检查目录', 409)
+    try:
+        return catalog.sources.resolve_path(SOURCE_FILE)
+    except (DomainError, OSError):
+        raise DomainError('本机合成医疗运营数据源不可用，请检查目录', 503) from None
+
+
+def _quote(identifier):
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _grouped_rows(db, recipe, params, minimum):
+    table = recipe['source_table']
+    by_campus = recipe.get('campus_field', '院区')
+    category = recipe['category_field']
+    status = recipe['status_field']
+    day = recipe['date_field']
+    filter_param = recipe['filter_param']
+    filter_field = recipe['filter_field']
+    fixed_filters = recipe.get('fixed_filters', {})
+    if db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,)).fetchone() != ('table',):
+        raise DomainError('运营统计源表已变更，请重新核对服务目录', 409)
+    schema = {row[0] for row in db.execute('SELECT name FROM pragma_table_info(?)', (table,))}
+    required = {by_campus, category, status, day, filter_field, *fixed_filters}
+    if not required <= schema:
+        raise DomainError('运营统计源表字段已变更，请重新核对服务目录', 409)
+
+    status_expr = _quote(status)
+    if table == 'laboratory_reports':
+        status_expr = f"coalesce(nullif(trim({status_expr}), ''), '未登记')"
+    dimensions = f'{_quote(by_campus)}, {_quote(category)}, {status_expr}'
+    tests = [(f'{_quote(field)} = ?', value) for field, value in fixed_filters.items()]
+    for name, expression in (
+        ('start_date', f'date({_quote(day)}) >= ?'),
+        ('end_date', f'date({_quote(day)}) <= ?'),
+        (filter_param, f'{_quote(filter_field)} = ?'),
+    ):
+        if name in params:
+            tests.append((expression, params[name]))
+    predicates = ' WHERE ' + ' AND '.join(expr for expr, _ in tests) if tests else ''
+    bound = [value for _, value in tests]
+    # Return only the approved dimensions and counts meeting the grant minimum.
+    return db.execute(
+        f'SELECT {dimensions}, COUNT(*) FROM {_quote(table)}{predicates} '
+        'GROUP BY 1, 2, 3 HAVING COUNT(*) >= ? ORDER BY 1, 2, 3',
+        (*bound, minimum),
+    ).fetchall()
+
+
+def run_operations(runtime, service_id, params, *, min_group_size):
+    checked = validate_operations_params(service_id, params)
+    recipe = OPERATIONS_RECIPES[service_id]
+    source_path = _registered_path(runtime, recipe['source_table'])
+    deadline = time.monotonic() + 6
+    try:
+        with closing(sqlite3.connect(source_path.as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
+            db.execute('PRAGMA query_only = ON')
+            db.execute('PRAGMA trusted_schema = OFF')
+            if db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
+                raise DomainError('运营统计仅能使用已核验的合成医疗业务数据源', 409)
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            rows = _grouped_rows(db, recipe, checked, max(MIN_GROUP_SIZE, min_group_size))
+    except sqlite3.Error:
+        raise DomainError('合成医疗运营数据读取失败，请检查数据源', 503) from None
+
+    if any(campus not in CAMPUSES or category not in recipe['category_values'] or status not in recipe['status_values']
+           for campus, category, status, _ in rows):
+        raise DomainError('统计分组值与已审核的目录范围不一致，请核对数据源', 409)
+    return {'columns': list(OPERATIONS_COLUMNS), 'rows': [list(row) for row in rows],
+            'scope': '合成医疗运营数据', 'synced_at': None}

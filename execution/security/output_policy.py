@@ -300,7 +300,19 @@ def sensitive_output_allowed(result, plan, authorized_health_fields=(), allow_he
     if not isinstance(policy, dict) or policy.get('version') != 1:
         return False
     origin = policy.get('origin')
-    if origin not in ('catalog', 'builtin:medical', 'builtin:metadata'):
+    coverage = origin == 'builtin:cohort_coverage'
+    if coverage:
+        from execution.service_tools import coverage_descriptor, tool_output_policy
+
+        if policy != tool_output_policy(coverage_descriptor()['columns'], aggregate=True):
+            return False
+    elif origin == 'builtin:operations_statistics':
+        from execution.operations_statistics import OPERATIONS_COLUMNS
+        from execution.service_tools import tool_output_policy
+
+        if policy != tool_output_policy(OPERATIONS_COLUMNS, aggregate=True):
+            return False
+    elif origin not in ('catalog', 'builtin:medical', 'builtin:metadata'):
         return False
     rules = policy.get('columns')
     if not isinstance(result, dict) or not isinstance(rules, dict):
@@ -320,7 +332,7 @@ def sensitive_output_allowed(result, plan, authorized_health_fields=(), allow_he
             return False
         authorized_health_fields = set(requirements['health'])
         authorized_identifier_fields = set(requirements['identifier'])
-    if not all(_safe_column(name, rules[name], origin, authorized_health_fields,
+    if not coverage and not all(_safe_column(name, rules[name], origin, authorized_health_fields,
                             authorized_identifier_fields) for name in columns):
         return False
     # Additional result keys are delivered too, so they need the same boundary.

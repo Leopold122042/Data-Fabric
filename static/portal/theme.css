@@ -252,6 +252,27 @@
 .fabric-portal .spinner {border-top-color: var(--fabric-blue)}
 .fabric-portal :is(select,input,textarea):not(.kg-search):focus-visible {outline-color: var(--fabric-blue)}
 .fabric-portal .ai-model-picker select:focus {outline-color: #69717b}
+.composer-options {display: grid; gap: 6px; min-width: 0}
+.query-service-picker {display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0}
+.query-service-picker label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fabric-muted);
+}
+.query-service-picker select {
+  max-width: min(100%, 15rem);
+  min-height: 34px;
+  padding: 5px 8px;
+  background: var(--fabric-surface);
+  border-color: var(--fabric-line);
+  color: var(--fabric-blue-hover);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.query-service-template {white-space: nowrap}
+.fabric-portal .composer-foot .query-service-hint {font-size: 12px; line-height: 1.5; color: var(--fabric-blue-hover)}
+.fabric-portal .composer-foot .query-service-status {font-size: 12px; color: var(--fabric-muted)}
 .composer-actions {display: flex; align-items: center; flex-wrap: wrap; gap: 10px}
 .fabric-portal .voice-button[aria-pressed="true"] {
   background: var(--fabric-sky);
@@ -270,6 +291,44 @@
 .voice-dictation:hover {color: var(--fabric-blue); text-decoration: underline}
 .voice-status {margin: 10px 0 0; font-size: 12px; color: var(--fabric-muted); line-height: 1.6}
 .voice-status:empty {margin: 0}
+.voice-preview {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--fabric-sky);
+  color: var(--fabric-blue-hover);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.voice-candidates {
+  margin-top: 10px;
+  border-top: 1px solid var(--fabric-line);
+  padding-top: 10px;
+  font-size: 13px;
+}
+.voice-candidates summary {color: var(--fabric-blue-hover); cursor: pointer}
+.voice-candidate-list {display: grid; gap: 8px; margin-top: 10px}
+.voice-candidate-list label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  color: var(--fabric-muted);
+}
+.voice-candidate-list select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--fabric-line);
+  border-radius: 6px;
+  background: var(--fabric-surface);
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+:is(.voice-preview,.voice-candidates,#voice-local-hints)[hidden] {display: none}
 @media (max-width: 760px) {
   .fabric-portal .composer-foot {align-items: stretch; flex-direction: column}
   .fabric-portal .composer-foot small {max-width: none}
@@ -390,13 +449,32 @@
 }
 .result-code-dialog h2 {font-size: 19px; margin: 0}
 .result-code-image {
-  width: min(232px, 100%);
+  width: min(264px, 100%);
   margin: 20px auto 14px;
   overflow: hidden;
   border-radius: 8px;
   border: 1px solid var(--fabric-line);
 }
-.result-code-image canvas {display: block; width: 100%; height: auto}
+.result-code-image canvas {display: block; width: 100%; height: auto; image-rendering: pixelated}
 .result-code-dialog p {margin: 9px 0; font-size: 13px; line-height: 1.6; color: var(--fabric-muted)}
 .result-code-dialog .result-code-expiry {font-size: 12px}
-.result-code-actions {display: flex; justify-content: flex-end; margin-top: 16px}
+.result-code-link {display: grid; gap: 6px; font-size: 12px; color: var(--fabric-ink)}
+.result-code-link input {font-size: 12px}
+.result-code-actions {display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px}
+
+.assistant-details summary {color: var(--fabric-blue-hover); font-size: 13px}
+.assistant-details ol {margin: 14px 0; padding-inline-start: 22px}
+.assistant-details ol > li {margin-block: 10px; color: var(--fabric-ink); overflow-wrap: anywhere}
+.assistant-details ol p {margin: 4px 0; color: var(--fabric-muted)}
+.assistant-details ol ul {margin-block: 6px}
+.assistant-step-status {margin-inline-start: 6px; color: var(--fabric-muted); font-size: 12px}
+.assistant-review h3 {margin: 0 0 6px; font-size: 14px}
+.assistant-review dl {display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 12px 0 16px}
+.assistant-review dt {color: var(--fabric-muted)}
+.assistant-review dd {margin: 0; font-weight: 600; overflow-wrap: anywhere}
+.assistant-review ol {margin: 8px 0 12px; padding-inline-start: 22px}
+.assistant-review li {margin-block: 5px; overflow-wrap: anywhere}
+.result-sources {padding: 0 22px 12px; color: var(--fabric-muted); font-size: 12px}
+.result-sources p {margin: 0; line-height: 1.6}
+.assistant-result-group {border-top: 1px solid var(--fabric-line)}
+.assistant-result-group h3 {margin: 0; padding: 12px 22px; color: var(--fabric-ink); font-size: 14px}

@@ -36,15 +36,25 @@ async function load() {
   const response = await fetch('/api/portal/services', {credentials: 'same-origin'});
   if (!response.ok) throw Error('无法读取服务目录，请刷新后重试。');
   const data = await response.json();
-  const groups = {};
-  for (const service of data.services) (groups[service.category] ??= []).push(service);
+  const selectable = new Set((data.query_tools || []).map(tool => tool.id));
+  const groups = new Map();
+  for (const service of data.services) {
+    const items = groups.get(service.category) || [];
+    items.push(service);
+    groups.set(service.category, items);
+  }
+  const order = new Map([
+    ['医疗运营统计', 0], ['科研统计', 1], ['实时统计', 2], ['医疗小模型', 4]
+  ]);
+  const sections = Array.from(groups).sort(([left], [right]) =>
+    (order.get(left) ?? 3) - (order.get(right) ?? 3));
   main.innerHTML = `
     <section class="service-intro">
       <p class="eyebrow">DATA FABRIC SERVICES</p>
       <h1>数据服务</h1>
-      <p>当前账户等级：${esc(data.permission?.label || '按账户权限提供服务')}。服务会使用你有权限的数据范围。</p>
+      <p>${esc(data.permission?.label || '按账户权限提供服务')}。目录按账户的数据权限显示。</p>
     </section>
-    ${Object.entries(groups).map(([category, items]) => `
+    ${sections.map(([category, items]) => `
       <section>
         <h2>${esc(category)}</h2>
         <div class="service-grid">${items.map(service => `
@@ -53,10 +63,12 @@ async function load() {
             <h2>${esc(service.name)}</h2>
             <p>${esc(service.description)}</p>
             <div class="service-meta">
-              <span>输入：${esc(service.input)}</span>
+              <span>输入 ${esc(service.input)}</span>
               ${service.live_call || service.query_text ? '' : `<span>${esc(service.id)}</span>`}
             </div>
-            ${service.query_text ? `<p><a class="button small" href="/user?page=ask&question=${encodeURIComponent(service.query_text)}">打开统计</a></p>` : ''}
+            ${service.source_label ? `<p>数据来源 ${esc(service.source_label)}</p>` : ''}
+            ${service.query_text ? `<p><a class="button small" href="/user?page=ask&question=${encodeURIComponent(service.query_text)}${selectable.has(service.id) ? '&service='+encodeURIComponent(service.id) : ''}">打开统计</a>
+              ${service.preview_before_execute ? ' · 确认流程后执行' : ''}</p>` : ''}
             ${service.live_call ? `
               <p><button type="button" data-live-service="${esc(service.id)}">实时查询</button></p>
               <p data-live-result aria-live="polite"></p>` : ''}
@@ -65,7 +77,7 @@ async function load() {
       </section>`).join('')}
     <section class="compose">
       <h2>服务组合</h2>
-      <p>自然语言查询在你确认意图后，会按当前账户权限自动执行并展示对应等级的结果。</p>
+      <p>数据助手会按当前账户的数据范围安排查询和服务步骤。</p>
     </section>`;
 }
 

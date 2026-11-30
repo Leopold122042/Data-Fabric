@@ -1,4 +1,5 @@
 """Role-scoped user workbench projections and explicit query preparation."""
+import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from zoneinfo import ZoneInfo
@@ -12,6 +13,10 @@ from management.intake.flow import IntakeFlow
 from management.catalog.field_library import FieldLibrary
 from management.intake.professional import professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS, DIABETES_COUNTS, DIAGNOSIS, DIABETES_AGE
+from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools
+from management.catalog.cohort_coverage import COVERAGE_SERVICE
+from management.catalog.openalex import SEARCH as OPENALEX_SEARCH, STATS as OPENALEX_STATS
+from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from execution.security.output_policy import field_classification
 
 
@@ -68,6 +73,9 @@ def create_router(runtime, identity):
             {'id':'model.lab','name':'检验结果解释','category':'医疗小模型','description':'结合项目、结果值、单位和参考范围解释异常','status':'适配器已就绪，等待真实模型','input':'检验结果'},
             {'id':'model.risk','name':'风险分层','category':'医疗小模型','description':'根据已授权的结构化指标生成可追溯风险分层','status':'适配器已就绪，等待真实模型','input':'结构化指标'},
         ]
+        tools=available_tools(runtime,principal)
+        preview_services={tool['id']:tool for tool in tools
+                          if tool['output_mode']=='aggregate'}
         registered=[]
         for item in runtime.management.store.list('service'):
             source_objects=item.get('source_objects') or []
@@ -79,7 +87,19 @@ def create_router(runtime, identity):
                 except DomainError:in_scope=False
             elif level_for(principal)<4:in_scope=False
             if item.get('lifecycle')=='published' and can_read_management(runtime,'service',item,principal) and in_scope:
-                registered.append({'id':item['id'],'name':item.get('name',item['id']),'category':'已发布数据服务','description':item.get('description',''),'status':'已发布','input':'按服务规格'})
+                if item['id']==COVERAGE_SERVICE or item['id'] in OPERATIONS_RECIPES:
+                    tool=preview_services.get(item['id'])
+                    if not tool:continue
+                    recipe=OPERATIONS_RECIPES.get(item['id'])
+                    example=(recipe['example'] if recipe else
+                             '用现有数据查询2型糖尿病就诊的HbA1c检验覆盖率与结果分布，按同一次就诊计算。')
+                    registered.append({'id':item['id'],'name':item['name'],
+                        'category':recipe['service_category'] if recipe else '科研统计',
+                        'description':item['description'],'status':'可调用',
+                        'input':f'可选日期和{recipe["filter_field"]}' if recipe else '诊断编码、检验项目、可选日期及科室',
+                        'source_label':tool['source_label'],'preview_before_execute':True,'query_text':example})
+                else:
+                    registered.append({'id':item['id'],'name':item.get('name',item['id']),'category':'已发布数据服务','description':item.get('description',''),'status':'已发布','input':'按服务规格'})
         level=level_for(principal)
         doris=runtime.management.catalog.doris
         from management.intake.semantic_query import supported_diabetes_services, people_count_options, supports_diabetes_details
@@ -114,7 +134,22 @@ def create_router(runtime, identity):
         minimum={'fn.age':3,'fn.date_range':1,'fn.stats':1,'fn.abnormal':1,
                  'model.summary':3,'model.lab':1,'model.risk':3}
         builtins=[item for item in builtins if level>=minimum[item['id']]]
+        connected_ids={table['id'] for table in available if table.get('connected')}
+        registered_by_id={item['id']:item for item in registered}
+        openalex_examples={OPENALEX_SEARCH:'在 OpenAlex 查 5 篇开放获取的糖尿病论文，返回标题和 DOI。',
+                           OPENALEX_STATS:'统计 OpenAlex 在 2026 年的文献数和引用次数。'}
+        query_tools=[]
+        for tool in tools:
+            if not set(tool['source_objects'])<=connected_ids:
+                continue
+            item=registered_by_id.get(tool['id'],{})
+            example=item.get('query_text') or openalex_examples.get(tool['id'])
+            query_tools.append({'id':tool['id'],'name':tool['name'],
+                                'category':item.get('category','已发布数据服务') if tool['output_mode']=='aggregate' else 'OpenAlex 文献',
+                                **({'example':example} if example else {}),
+                                **SERVICE_QUERY_TEMPLATES.get(tool['id'],{})})
         return {'services':builtins+registered,
+                'query_tools':query_tools,
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
                 'doris_sources':doris.statuses() if level==4 and doris else [],
                 'doris_config_error':doris.config_error if level==4 and doris else None,
@@ -244,6 +279,19 @@ def create_router(runtime, identity):
         plan=runtime.execution.store.get('plan',flow.get('execution_plan_id',''),flow.get('execution_plan_version'))
         if plan:
             require_plan_scope(principal,runtime,plan)
+        elif flow.get('service_versions'):
+            stale=stale_service_plan(flow, principal)
+            if stale:
+                flow={**flow,'state':'attention','query_error':stale,'user_guidance':None}
+            elif (COVERAGE_SERVICE in flow['service_versions']
+                  and flow['state']=='waiting_manual_spec_confirmation'):
+                assistant_plan=flow.get('assistant_plan') or {}
+                steps=assistant_plan.get('steps') or []
+                if len(steps)==1 and not steps[0].get('method_steps'):
+                    from execution.service_tools import coverage_descriptor
+
+                    step={**steps[0],'method_steps':coverage_descriptor()['method_steps']}
+                    flow={**flow,'assistant_plan':{**assistant_plan,'steps':[step]}}
         elif flow.get('query_draft'):
             shape=professional_shape(flow['query_draft'],store)
             require_table_scope(principal,shape['tables'])
@@ -257,20 +305,24 @@ def create_router(runtime, identity):
         principal=user(request,'demand.create');require_action(principal,'demand.understand')
         body=await request.json();text=body.get('text')
         if not isinstance(text,str) or not 1<=len(text.strip())<=4000:raise DomainError('请填写 1 至 4000 字的查询需求')
+        service_id=body.get('service_id')
+        if service_id is not None and (not isinstance(service_id,str) or not 1<=len(service_id)<=100):
+            raise DomainError('所选服务编号无效，请重新选择')
         from management.intake.semantic_query import prepare
         available=catalog(principal)
         flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
                                      provider=body.get('provider'),
-                                     permission_context=query_permission_context(principal,available))
+                                     permission_context=query_permission_context(principal,available),
+                                     tools=available_tools(runtime,principal),requested_service_id=service_id)
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
-        return {'flow':flow}
+        return await maybe_execute(flow,principal,available,body.get('auto_execute') is True)
 
     @router.post('/queries/{flow_id}/clarify')
     async def clarify_query(flow_id:str,request:Request):
         principal=user(request,'demand.understand');flow=owned(flow_id,principal)
         body=await request.json()
-        if flow.get('query_mode')!='semantic' or flow['state']!='awaiting_chain_confirmation':
+        if flow.get('query_mode') not in ('semantic','assistant_service') or flow['state']!='awaiting_chain_confirmation':
             raise DomainError('当前查询不在操作澄清阶段',409)
         if body.get('expected_version')!=flow['version']:raise DomainError('查询已变化，请刷新',409)
         answers=body.get('answers')
@@ -299,28 +351,35 @@ def create_router(runtime, identity):
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
                                         provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
-                                        selected_intent=selected_intent,clarifications=history)
+                                        selected_intent=selected_intent,clarifications=history,
+                                        tools=available_tools(runtime,principal))
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
-        return {'flow':updated}
+        return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
 
     @router.post('/queries/{flow_id}/retry-understanding')
     async def retry_understanding(flow_id:str,request:Request):
         principal=user(request,'demand.understand')
         flow=owned(flow_id,principal)
         body=await request.json()
-        if (flow.get('query_mode')!='semantic' or flow['state']!='attention'
+        mode=flow.get('query_mode')
+        retryable=flow['state']=='attention'
+        if mode=='assistant_service':
+            retryable=(retryable or flow['state']=='query_failed' or
+                       (flow['state']=='waiting_manual_spec_confirmation' and stale_service_plan(flow, principal)))
+        if (mode not in ('semantic','assistant_service') or not retryable
                 or flow.get('created_by')!=principal['id'] or body.get('expected_version')!=flow['version']):
             raise DomainError('请刷新当前查询后重试',409)
         from management.intake.semantic_query import prepare, query_dialogue
         text,history=query_dialogue(flow)
         available=catalog(principal)
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
+                                        provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
-                                        clarifications=history)
+                                        clarifications=history,tools=available_tools(runtime,principal))
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables',[]))
-        return {'flow':updated}
+        return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
 
     @router.post('/professional/preview')
     async def preview(request:Request):
@@ -436,10 +495,83 @@ def create_router(runtime, identity):
             raise DomainError('请先确认页面展示的查询意图')
         if body.get('expected_version')!=flow['version']:
             raise DomainError('查询意图已变化，请刷新后确认',409)
+        return await run_in_threadpool(execute_ready_flow, flow, principal)
+
+    def require_current_tools(flow, principal):
+        current = {tool['id']: tool['version'] for tool in available_tools(runtime, principal)}
+        for sid, version in flow.get('service_versions', {}).items():
+            if sid not in current:
+                service = store.get('service', sid)
+                if not service or service.get('lifecycle') != 'published':
+                    raise DomainError('原计划使用的服务已下线，请重新安排查询', 409)
+                raise DomainError('本次服务当前不可用或超出账户可见范围，请重新安排查询', 403)
+            if current[sid] != version:
+                raise DomainError('服务版本已变化，请重新安排查询', 409)
+
+    def stale_service_plan(flow, principal):
+        try:
+            require_current_tools(flow, principal)
+        except DomainError as exc:
+            if (exc.status == 409 and flow['state'] == 'waiting_manual_spec_confirmation'
+                    and flow.get('created_by') == principal['id']):
+                return str(exc)
+            raise
+        return None
+
+    def automatic_allowed(flow, available):
+        if flow.get('state') != 'waiting_manual_spec_confirmation':
+            return False
+        if flow.get('query_validation', {}).get('status') not in ('valid_pending_human_confirmation', 'valid'):
+            return False
+        intent = flow.get('semantic_intent') or {}
+        if 'review' in (flow.get('execution_preference'), intent.get('execution_preference')):
+            return False
+        text = '\n'.join([flow.get('request_text', ''),
+                         *[item['answer'] for item in flow.get('clarification_answers', [])]])
+        if re.search(r'暂不执行|不要执行|不执行|先别.{0,3}(?:查|跑|执行)|先确认|'
+                     r'稍后再(?:查|跑|执行)|先看.{0,6}方案|只.{0,3}预览|(?:确认|审批)后再执行', text):
+            return False
+        if flow.get('query_mode') == 'assistant_service':
+            if (flow.get('draft', {}).get('execution_constraints') or {}).get('output_mode') == 'aggregate':
+                return False
+            source_ids = {obj['id'] for obj in flow.get('resources', [])}
+            connected = {table['id'] for table in available if table.get('connected')}
+            return bool(source_ids) and source_ids <= connected
+        if flow.get('query_mode') != 'semantic':
+            return False
+        shape = flow.get('professional_preview') or {}
+        connected = {table['id'] for table in available if table.get('connected')}
+        tables = {table['id'] for table in shape.get('tables', [])}
+        if not tables or not tables <= connected:
+            return False
+        classification = {field['id']: field['classification'] for table in available for field in table['fields']}
+        filters = {item['field'] for item in shape.get('filters', [])}
+        if shape.get('calculation'):
+            return all(classification.get(oid) in ('public', 'internal', 'health') for oid in filters)
+        columns = {field['id'] for field in shape.get('output_fields', [])}
+        ordering = {item['field'] for item in shape.get('order_by', [])}
+        return bool(columns) and all(classification.get(oid) in ('public', 'internal')
+                                     for oid in columns | filters | ordering)
+
+    async def maybe_execute(flow, principal, available, requested):
+        if not requested or not automatic_allowed(flow, available):
+            return {'flow': flow}
+        try:
+            require_action(principal,'demand.create')
+            return await run_in_threadpool(execute_ready_flow, flow, principal, True)
+        except DomainError as exc:
+            return {'flow': store.require('intake_flow', flow['id']), 'auto_error': str(exc)}
+
+    def execute_ready_flow(flow, principal, automatic=False):
+        flow_id = flow['id']
         if flow.get('state') not in ('waiting_manual_spec_confirmation','awaiting_plan_confirmation'):
             raise DomainError('当前查询尚未形成可执行意图；请先补充必要的意图说明',409)
         if flow.get('query_validation',{}).get('status') not in ('valid_pending_human_confirmation','valid'):
             raise DomainError('查询范围未通过结构校验，请重新描述需求',409)
+        if automatic and not automatic_allowed(flow, catalog(principal)):
+            raise DomainError('查询条件或范围已变化，请核对后执行', 409)
+        if flow.get('query_mode') == 'assistant_service':
+            return execute_service_chain(flow, principal, automatic)
         shape=professional_shape(flow.get('query_draft'),store)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
@@ -454,6 +586,8 @@ def create_router(runtime, identity):
                    for oid in dict.fromkeys([table['id'] for table in shape['tables']]+shape['fields'])]
         flow_for_plan={**flow,'resources':resources}
         with store.atomic():
+            if store.require('intake_flow',flow_id)['version'] != flow['version']:
+                raise DomainError('查询意图已变化，请刷新后确认',409)
             if flow.get('state')=='awaiting_plan_confirmation':
                 spec=store.require('spec',flow.get('spec_id',''),flow.get('spec_version'))
                 if (spec.get('demand_id')!=flow['demand_id']
@@ -478,74 +612,130 @@ def create_router(runtime, identity):
                         'expected_version':demand['version'],
                         'confirmations':{'content':True,'attachments':True,'gaps':True,
                                          'execution_constraints':True,'quality_requirement_reviewed':True},
-                        'note':'用户确认查询意图；字段定义已在字段库统一确认，按当前账户等级执行。',
+                        'note':('用户提交时授权执行符合策略的只读查询。' if automatic
+                                else '用户确认查询意图；字段定义已在字段库统一确认，按当前账户等级执行。'),
                         'query_sql_confirmed':True,'query_draft':flow['query_draft']},principal['id'])
                 from execution.query.intake_plan import create_field_plan
                 view,plan,shape=create_field_plan(runtime,flow_for_plan,spec,principal['id'])
                 if runtime.execution.store.require('plan_state',plan['id']).get('status')!='confirmed':
                     runtime.execution.confirm(plan['id'],plan['version'],principal['id'])
             shape=professional_shape(flow.get('query_draft'),store)
-            require_plan_scope(principal,runtime,plan)
-            plan=runtime.execution.store.require('plan',plan['id'],plan['version'])
-            policy=plan.get('execution_policy') or {}
-            try:
-                deadline=datetime.fromisoformat(str(policy.get('deadline_at','')).replace('Z','+00:00'))
-            except (TypeError,ValueError):
-                raise DomainError('查询方案期限无效，不能自动执行',409)
-            if deadline.tzinfo is None:raise DomainError('查询方案期限缺少时区，不能自动执行',409)
-            expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
-            if expires_at<=datetime.now(timezone.utc):raise DomainError('查询方案已过期，请重新描述需求',409)
             live_query=any(table['source_id'].startswith('doris-') for table in shape['tables'])
-            reusable_states=('queued','running') if live_query else ('queued','running','success')
-            existing_job=None
-            for candidate in runtime.execution.store.list('job'):
-                if (candidate.get('plan_id')==plan['id'] and candidate.get('plan_version')==plan['version']
-                        and candidate.get('actor')==principal['id']
-                        and candidate.get('state') in reusable_states):
-                    candidate_grant=runtime.execution.store.get('grant',candidate.get('grant_id',''))
-                    if (candidate_grant and candidate_grant.get('authorization_basis')=='account_level'
-                            and candidate_grant.get('account_level')==level_for(principal)):
-                        _,grant_error=runtime.execution.security.assess(candidate_grant['id'],plan,
-                            principal['id'],plan['purpose'])
-                        if grant_error is None:existing_job=candidate
-            if existing_job:
-                job=existing_job
-                grant=runtime.execution.store.require('grant',job['grant_id'])
+            updated, job = queue_plan(flow_for_plan, spec, plan, principal, automatic,
+                                      view=view, preview=plan_preview(shape,plan), live=live_query)
+        return execution_response(updated, job, principal)
+
+    def execute_service_chain(flow, principal, automatic):
+        with store.atomic():
+            if store.require('intake_flow', flow['id'])['version'] != flow['version']:
+                raise DomainError('服务计划已变化，请刷新', 409)
+            require_current_tools(flow, principal)
+            demand = store.require('demand', flow['demand_id'])
+            raw = (flow.get('draft') or {}).get('execution_constraints') or {}
+            if raw != demand.get('execution_constraints') or raw.get('scope', {}).get('kind') != 'service_chain':
+                raise DomainError('已登记的服务范围与本次计划不一致，请重新安排', 409)
+            steps = raw['service_steps']
+            service_ids={step['service_id'] for step in steps}
+            if service_ids != set(flow.get('service_versions', {})):
+                raise DomainError('服务清单与已核对的版本不一致', 409)
+            if flow.get('requested_service_id') and service_ids!={flow['requested_service_id']}:
+                raise DomainError('执行方案与本次选择的服务不一致，请重新选择', 409)
+            if demand['state'] == 'confirmed':
+                spec = store.require('spec', demand['spec_id'], demand['spec_version'])
             else:
-                grant=runtime.execution.security.grant_for_account_level({
-                    'subject':principal['id'],'purpose':plan['purpose'],'plan_id':plan['id'],
-                    'plan_version':plan['version'],'expires_at':expires_at.isoformat(),
-                    'mode':plan['output_mode'],'max_rows':policy['max_rows'],
-                    'min_group_size':policy['min_group_size']},principal['id'],level_for(principal))
-                require_plan_scope(principal,runtime,plan)
-                job=runtime.execution.submit(plan['id'],plan['version'],grant['id'],principal['id'])
-            health=(grant.get('health_output_authorization') or {}).get('field_ids',[])
-            identifiers=(grant.get('identifier_output_authorization') or {}).get('field_ids',[])
-            fields=sorted(set(health+identifiers))
-            auth=(grant.get('health_output_authorization') or grant.get('identifier_output_authorization') or {})
-            steps=[]
-            for step in flow.get('steps',[]):
-                item=dict(step)
-                if item.get('capability')=='data_query':
-                    item.update(status='query_queued',detail='查询意图已确认；按账户等级校验范围、登记审计授权并自动进入执行队列。')
-                steps.append(item)
-            updated=store.save('intake_flow',flow_id,{**flow_for_plan,'spec_id':spec['id'],
-                'spec_version':spec['version'],'execution_plan_id':plan['id'],
-                'execution_plan_version':plan['version'],'execution_view_id':view['id'],
-                'execution_plan_preview':plan_preview(shape,plan),
-                'state':'query_queued','steps':steps,'plan_confirmed_by':principal['id'],
-                'plan_confirmed_version':plan['version'],'execution_authorized':True,'grant_id':grant['id'],
-                'authorization_request':{'id':auth.get('request_id') or grant['id'],'status':'approved',
-                    'requester_id':principal['id'],'requester_role':'account_level',
-                    'account_level':level_for(principal),'authorization_basis':'account_level',
-                    'plan_id':plan['id'],'plan_version':plan['version'],'purpose':plan['purpose'],
-                    'field_ids':fields,'grant_id':grant['id'],'expires_at':grant['expires_at']},
-                'authorization_decision':{'value':'yes','actor':'account-level-policy',
-                    'role':'account_level','account_level':level_for(principal),'field_ids':fields,
-                    'expires_at':grant['expires_at']},
-                'job_id':job['id'],'job_state':job['state'],'execution_submitted_by':principal['id'],
-                'execution_submitted_at':job.get('created_at') or job['updated_at']},
-                flow['version'],principal['id'],'用户确认查询意图后按账户等级自动执行')
+                spec = runtime.management.intake.confirm(demand['id'], {
+                    'expected_version': demand['version'],
+                    'confirmations': {'content': True, 'attachments': True, 'gaps': True,
+                                      'execution_constraints': True},
+                    'note': ('用户提交时授权执行符合策略的只读服务。' if automatic
+                             else '用户确认数据服务的步骤、参数和结果范围。'),
+                }, principal['id'])
+            plan_id = 'PLAN-' + flow['id'] + '-SERVICES'
+            old = runtime.execution.store.get('plan', plan_id)
+            if old and old.get('spec_version') == spec['version']:
+                plan = old
+            else:
+                plan = runtime.execution.plan({
+                    'id': plan_id, 'expected_version': old['version'] if old else 0,
+                    'name': demand['title'], 'spec_id': spec['id'], 'spec_version': spec['version'],
+                    'nodes': steps, 'output_mode': raw['output_mode'], 'circulation_mode': raw['circulation_modes'][0],
+                }, principal['id'])
+            if plan['service_versions'] != flow['service_versions']:
+                raise DomainError('服务版本已变化，请重新安排查询', 409)
+            if runtime.execution.store.require('plan_state', plan['id']).get('status') != 'confirmed':
+                runtime.execution.confirm(plan['id'], plan['version'], principal['id'])
+            updated, job = queue_plan(flow, spec, plan, principal, automatic, live=True)
+        return execution_response(updated, job, principal)
+
+    def queue_plan(flow, spec, plan, principal, automatic, *, view=None, preview=None, live=False):
+        require_plan_scope(principal,runtime,plan)
+        if automatic:
+            from execution.security.output_policy import output_authorization_requirements
+            requirements = output_authorization_requirements(plan)
+            if requirements is None or requirements['health'] or requirements['identifier']:
+                raise DomainError('这次查询包含需要确认的明细，请核对后执行', 409)
+        plan=runtime.execution.store.require('plan',plan['id'],plan['version'])
+        policy=plan.get('execution_policy') or {}
+        try:
+            deadline=datetime.fromisoformat(str(policy.get('deadline_at','')).replace('Z','+00:00'))
+        except (TypeError,ValueError):
+            raise DomainError('查询方案期限无效，不能自动执行',409)
+        if deadline.tzinfo is None:raise DomainError('查询方案期限缺少时区，不能自动执行',409)
+        expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
+        if expires_at<=datetime.now(timezone.utc):raise DomainError('查询方案已过期，请重新描述需求',409)
+        reusable_states=('queued','running') if live else ('queued','running','success')
+        existing_job=None
+        for candidate in runtime.execution.store.list('job'):
+            if (candidate.get('plan_id')==plan['id'] and candidate.get('plan_version')==plan['version']
+                    and candidate.get('actor')==principal['id']
+                    and candidate.get('state') in reusable_states):
+                candidate_grant=runtime.execution.store.get('grant',candidate.get('grant_id',''))
+                if (candidate_grant and candidate_grant.get('authorization_basis')=='account_level'
+                        and candidate_grant.get('account_level')==level_for(principal)):
+                    _,grant_error=runtime.execution.security.assess(candidate_grant['id'],plan,
+                        principal['id'],plan['purpose'])
+                    if grant_error is None:existing_job=candidate
+        if existing_job:
+            job=existing_job
+            grant=runtime.execution.store.require('grant',job['grant_id'])
+        else:
+            grant=runtime.execution.security.grant_for_account_level({
+                'subject':principal['id'],'purpose':plan['purpose'],'plan_id':plan['id'],
+                'plan_version':plan['version'],'expires_at':expires_at.isoformat(),
+                'mode':plan['output_mode'],'max_rows':policy['max_rows'],
+                'min_group_size':policy['min_group_size']},principal['id'],level_for(principal))
+            require_plan_scope(principal,runtime,plan)
+            job=runtime.execution.submit(plan['id'],plan['version'],grant['id'],principal['id'])
+        health=(grant.get('health_output_authorization') or {}).get('field_ids',[])
+        identifiers=(grant.get('identifier_output_authorization') or {}).get('field_ids',[])
+        fields=sorted(set(health+identifiers))
+        auth=(grant.get('health_output_authorization') or grant.get('identifier_output_authorization') or {})
+        steps=[]
+        for step in flow.get('steps',[]):
+            item=dict(step)
+            if item.get('capability') in ('data_query', 'data_service'):
+                item.update(status='query_queued', detail='已核验范围并进入执行队列。')
+            steps.append(item)
+        updated=store.save('intake_flow',flow['id'],{**flow,'spec_id':spec['id'],
+            'spec_version':spec['version'],'execution_plan_id':plan['id'],
+            'execution_plan_version':plan['version'],'execution_view_id':view['id'] if view else None,
+            'execution_plan_preview':preview,
+            'state':'query_queued','steps':steps,'plan_confirmed_by':principal['id'],
+            'plan_confirmed_version':plan['version'],'execution_authorized':True,'grant_id':grant['id'],
+            'authorization_request':{'id':auth.get('request_id') or grant['id'],'status':'approved',
+                'requester_id':principal['id'],'requester_role':'account_level',
+                'account_level':level_for(principal),'authorization_basis':'account_level',
+                'plan_id':plan['id'],'plan_version':plan['version'],'purpose':plan['purpose'],
+                'field_ids':fields,'grant_id':grant['id'],'expires_at':grant['expires_at']},
+            'authorization_decision':{'value':'yes','actor':'account-level-policy',
+                'role':'account_level','account_level':level_for(principal),'field_ids':fields,
+                'expires_at':grant['expires_at']},
+            'job_id':job['id'],'job_state':job['state'],'execution_submitted_by':principal['id'],
+            'execution_submitted_at':job.get('created_at') or job['updated_at']},
+            flow['version'],principal['id'],'已按账户策略登记授权并入队')
+        return updated, job
+
+    def execution_response(updated, job, principal):
         updated=intake.reconcile_execution(updated,principal['id'])
         return {'flow':updated,'job':{'id':job['id'],'state':job['state']},
                 'permission':{'level':level_for(principal),'visibility':principal.get('visibility')},

@@ -18,6 +18,12 @@ def check_window(policy, stage):
 
 
 def compile_node(policy, node, view=None, service=None):
+    if policy['scope']['kind'] == 'service_chain':
+        expected = next((step for step in policy['service_steps'] if step['id'] == node['id']), None)
+        if (expected is None or not service or service['id'] != expected['service_id']
+                or any(node.get(key) != value for key, value in expected.items())):
+            raise DomainError('服务节点参数、引用或输出与已确认规格不一致', 403)
+        return None
     if policy['scope']['kind'] in ('rows', 'lookup', 'aggregate_lookup'):
         if node['operation'] != 'view':
             raise DomainError('该服务尚不能落实对象范围和时间窗，请使用绑定字段的逻辑视图', 409)
@@ -68,5 +74,21 @@ def verify_plan_policy(plan, specification=None):
         raise DomainError('方案放宽了用途、粒度或交付限制', 403)
     if plan['quality_min_complete'] < policy['quality_min_complete']:
         raise DomainError('方案降低了质量阈值', 403)
+    if (policy['scope']['kind'] in ('lookup', 'aggregate_lookup', 'service_chain')
+            and plan['circulation_mode'] == 'download'):
+        from execution.result_downloads import file_output_allowed
+
+        if not file_output_allowed(plan):
+            raise DomainError('本次输出字段含受限信息，只允许受控查看', 403)
+    if policy['scope']['kind'] == 'service_chain':
+        from execution.service_chain import service_chain_output_policy
+
+        steps = policy['service_steps']
+        if (plan['nodes'] != [{**step, 'retries': 0, 'query_constraints': None} for step in steps]
+                or plan['order'] != [step['id'] for step in steps]
+                or plan['output_node'] != steps[-1]['id']
+                or set(plan['service_versions']) != {step['service_id'] for step in steps}
+                or plan['output_policy'] != service_chain_output_policy(steps)):
+            raise DomainError('服务方案与已确认流程或交付范围不一致', 403)
     check_window(policy, 'execution')
     return policy

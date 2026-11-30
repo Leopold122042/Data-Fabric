@@ -1626,6 +1626,21 @@ class IntakeFlow:
         if not next_state:return {**flow,'job_state':job.get('state')}
         error_kind=job.get('error_kind')
         if job.get('error')=='交付复核未通过：quality':error_kind='delivery_quality'
+        if flow.get('query_mode')=='assistant_service':
+            from management.intake.assistant_services import service_execution_state
+            with self.store.atomic():
+                latest=self.store.require('intake_flow',flow['id'])
+                if latest.get('job_id')!=job['id']:
+                    return latest
+                job=self.runtime.execution.store.require('job',job['id'])
+                next_state=state_map.get(job['state'],next_state)
+                changes={'state':next_state,'job_state':job['state'],'delivery_id':job.get('delivery_id'),
+                         'query_error':job.get('error'),'query_error_kind':job.get('error_kind'),
+                         **service_execution_state(latest,job,next_state)}
+                if all(latest.get(key)==value for key,value in changes.items()):
+                    return latest
+                return self.store.save('intake_flow',latest['id'],{**latest,**changes},latest['version'],actor,
+                                       '同步多个服务步骤及交付状态')
         if flow.get('state')==next_state and flow.get('delivery_id')==job.get('delivery_id'):
             return {**flow,'job_state':job.get('state'),'query_error':job.get('error'),'query_error_kind':error_kind}
         steps=[]

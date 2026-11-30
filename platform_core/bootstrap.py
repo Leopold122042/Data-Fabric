@@ -1,4 +1,5 @@
 import os
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from urllib.parse import quote
 from contextlib import asynccontextmanager
@@ -55,6 +56,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 field_migration=confirm_current_demo_fields(runtime,root/'security'/'field-confirmation-v1.json')
                 if not field_migration['already_applied']:
                     print('[permissions] confirmed current demo field definitions:', field_migration['changed'], flush=True)
+                from management.catalog.cohort_coverage import register_coverage_service
+                register_coverage_service(runtime)
                 if environment=='demo' and os.environ.get('MEDFABRIC_DEMO_SCENARIOS','1')!='0':
                     from platform_core.healthcare_scenarios import seed_healthcare
                     from platform_core.scenario_replacement import replace_legacy_scenarios
@@ -62,6 +65,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                     runtime.demo_scenarios=seed_healthcare(runtime)
                     runtime.scenario_replacement=replace_legacy_scenarios(runtime)
                     runtime.work_order_scenarios=seed_work_orders(runtime)
+                from management.catalog.operations_statistics import register_operations_services
+                register_operations_services(runtime)
                 runtime.start_background()
                 runtime.execution.start()
                 runtime.external_governance.start()
@@ -80,11 +85,27 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     app.state.accounts=AccountStore(root/'security'/'accounts.sqlite3')
     runtime.account_store=app.state.accounts
     app.state.identity=identity or LocalDemoIdentity()
+    from api.result_downloads import create_router as file_router
+    from execution.result_downloads import DOWNLOAD_PREFIX, TOKEN_PATTERN
+
+    download_network = os.environ.get('MEDFABRIC_DOWNLOAD_NETWORK')
+    download_network = ip_network(download_network) if download_network else None
 
     @app.middleware('http')
     async def account_gate(request:Request,call_next):
         path=request.url.path
         test_client=bool(request.client and request.client.host=='testclient')
+        if download_network is not None and not test_client:
+            try:
+                peer=ip_address(request.client.host if request.client else '')
+            except ValueError:
+                peer=None
+            if not peer or not peer.is_loopback:
+                file_request=(request.method=='GET' and path.startswith(DOWNLOAD_PREFIX)
+                              and TOKEN_PATTERN.fullmatch(path[len(DOWNLOAD_PREFIX):]))
+                if not peer or peer not in download_network or not file_request:
+                    return JSONResponse({'error':'此地址仅接收局域网扫码下载'}, status_code=403,
+                                        headers={'Cache-Control':'no-store'})
         public_api=path in ('/api/health','/api/auth/login','/api/auth/register','/api/auth/logout','/api/auth/password','/api/auth/session')
         if not test_client and not public_api:
             user=app.state.accounts.principal(request.cookies.get('mf_session'))
@@ -117,6 +138,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     async def domain_error(request:Request,exc:DomainError):
         return JSONResponse({'error':str(exc)},status_code=exc.status)
     from api.auth import create_router as auth_router
+    app.include_router(file_router(runtime,app.state.identity))
     for router in (auth_router(),platform_routes.create_router(runtime),management_legacy.create_router(runtime,app.state.identity),
                    execution_legacy.create_router(runtime),create_router(runtime,identity or LocalDemoIdentity())):
         app.include_router(router)

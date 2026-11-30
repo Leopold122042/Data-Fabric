@@ -42,7 +42,14 @@ class Delivery:
         measured_quality=shape and (not cells or sum(v is not None for v in cells)/len(cells)>=plan.get('quality_min_complete',1))
         quality=measured_quality and (quality is None or quality is True)
         aggregate=plan['output_mode']=='aggregate'
-        granularity=not aggregate or (shape and 'count' in columns and all(type(r[columns.index('count')]) is int and r[columns.index('count')]>=grant['min_group_size'] for r in rows))
+        if (policy_for(plan) or {}).get('origin') == 'builtin:cohort_coverage':
+            from execution.cohort_coverage import validate_coverage_result
+            from management.catalog.cohort_coverage import COVERAGE_MIN_GROUP_SIZE
+
+            granularity=(aggregate and shape and grant['min_group_size'] >= COVERAGE_MIN_GROUP_SIZE
+                         and validate_coverage_result(result, grant['min_group_size']))
+        else:
+            granularity=not aggregate or (shape and 'count' in columns and all(type(r[columns.index('count')]) is int and r[columns.index('count')]>=grant['min_group_size'] for r in rows))
         return {'format':shape,'quality':quality is True,'authorization':grant['status']=='active' and timestamp(grant['expires_at'])>datetime.now(timezone.utc),
                 'sensitive_information':sensitive,'granularity':granularity,'subsequent_purpose':bool(plan['purpose']) and plan['purpose']==grant['purpose']}
 

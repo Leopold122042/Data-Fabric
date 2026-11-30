@@ -1,5 +1,5 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
-import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.68';
+import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.69';
 
 const $=s=>document.querySelector(s);
 const setText=(selector,value)=>{const element=$(selector);if(element)element.textContent=value;};
@@ -11,21 +11,30 @@ paths.mic='M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4 M9 
 document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.closest('.sidebar'))el.innerHTML=icon(el.dataset.icon);});
 const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
 const states={awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
-let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canDownload=false,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
+let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
+let autoExecutionError=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
 const page=()=>new URL(location.href).searchParams.get('page')||'home';
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
 async function api(path,body){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok)throw Error(result.error||result.detail||'请求未完成');return result;}
 const queryAction=(id,action,body)=>api('/api/portal/queries/'+encodeURIComponent(id)+'/'+action,body);
+const isAssistantService=f=>f.query_mode==='assistant_service';
+const isAggregateService=f=>isAssistantService(f)&&f.draft?.execution_constraints?.output_mode==='aggregate';
+const isNaturalQuery=f=>f.query_mode==='semantic'||isAssistantService(f);
+function captureAutoExecutionError(response){
+ const message=response.auto_error;
+ autoExecutionError=typeof message==='string'&&message&&response.flow?.id
+  ?{flowId:response.flow.id,message}:null;
+}
 function badge(state){const style=state==='query_completed'?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';return `<span class="status ${style}">${state==='query_completed'?'✓ ':''}${esc(states[state]||'处理中')}</span>`;}
 function heading(title,subtitle,action=''){return `<div class="page-heading"><div><p class="eyebrow">DATA WORKSPACE</p><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div>${action}</div>`;}
 function loading(text='正在加载…'){return `<div class="loading"><span class="spinner"></span>${esc(text)}</div>`;}
 function errorBox(error){return `<div class="notice error" role="alert">${esc(error.message||error)}</div>`;}
 async function task(button,fn){if(busy)return;busy=true;button.disabled=true;const old=button.innerHTML;button.textContent='处理中…';try{await fn();}catch(error){toast(error.message,true);const host=$('#action-error');if(host)host.innerHTML=errorBox(error);}finally{busy=false;if(button.isConnected){button.disabled=false;button.innerHTML=old;}}}
 function button(id,fn){const el=$('#'+id);if(el)el.onclick=()=>task(el,fn);}
-function go(next,id){const url=new URL(location.href);url.search='';url.searchParams.set('page',next);if(id)url.searchParams.set('flow',id);history.pushState(null,'',url);renderRoute();}
+function go(next,id,askDraft){const url=new URL(location.href);url.search='';url.searchParams.set('page',next);if(id)url.searchParams.set('flow',id);history.pushState(null,'',url);renderRoute(askDraft);}
 document.addEventListener('click',event=>{const a=event.target.closest('a');if(!a||a.hasAttribute('data-full-navigation')||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||a.target||a.hasAttribute('download'))return;const url=new URL(a.href,location.href);if(url.origin!==location.origin||url.pathname!==location.pathname)return;event.preventDefault();history.pushState(null,'',url);renderRoute();});
 window.addEventListener('popstate',renderRoute);$('#refresh').onclick=()=>renderRoute();
 window.addEventListener('pagehide',()=>voiceInput?.dispose());
@@ -41,25 +50,145 @@ async function home(gen){
   <section class="panel"><div class="panel-head" style="padding-bottom:18px"><div><h2>最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>`;
 }
 function modelName(id){return ({qwen:'通义千问',deepseek:'DeepSeek',ollama:'Ollama'})[id]||id||'AI';}
-function ask(initial=''){
+const defaultQuestionPlaceholder='例如：查询唐军的性别和就诊科室…';
+function serviceOptions(tools){
+ const groups=new Map();
+ for(const tool of tools){
+  const category=tool.category||'数据服务';
+  if(!groups.has(category))groups.set(category,[]);
+  groups.get(category).push(tool);
+ }
+ return '<option value="">自动选择</option>'+[...groups].map(([category,items])=>
+  `<optgroup label="${esc(category)}">${items.map(item=>`<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</optgroup>`).join('');
+}
+function reviseAsk(f){
+ const text=(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0];
+ go('ask',null,{text,serviceId:f.requested_service_id||''});
+}
+function ask(initial='',initialService=''){
  const enabled=allowed('demand.create'),generation=routeGeneration;
  voiceInput?.dispose();
  const voiceControls=enabled?`<button class="button small voice-button" id="voice-input" type="button" aria-pressed="false" aria-describedby="voice-status" title="使用浏览器识别语音">${icon('mic')}<span>语音输入</span></button>
   <button class="voice-dictation" id="voice-dictation" type="button">系统听写</button>`:'';
- $('#main').innerHTML=`<section class="ask-start"><div class="ask-title"><span class="entry-symbol">${icon('spark')}</span><p class="eyebrow">ASK YOUR DATA</p><h1>你想从数据中了解什么？</h1><p>直接描述问题，我们会先确认理解，再查询数据。</p></div>
+ $('#main').innerHTML=`<section class="ask-start"><div class="ask-title"><span class="entry-symbol">${icon('spark')}</span><p class="eyebrow">ASK YOUR DATA</p><h1>你想从数据中了解什么？</h1><p>描述想要的结果，数据助手会安排查询和服务步骤。</p></div>
   <form id="ask-form" class="composer">
    <div class="ai-model-picker"><label for="ai-provider">选择 AI 接口</label><select id="ai-provider" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status">选择本次自然语言理解模型；只发送需求文字和当前可见目录元数据。</small></div>
-   <textarea id="question" maxlength="4000" aria-label="用自然语言描述查询需求" placeholder="例如：查询唐军的性别和就诊科室…" required ${enabled?'':'disabled'}>${esc(initial)}</textarea>
-   <div class="composer-foot"><small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
+   <textarea id="question" maxlength="4000" aria-label="用自然语言描述查询需求" placeholder="${defaultQuestionPlaceholder}" required ${enabled?'aria-describedby="query-service-hint query-service-status"':'disabled'}>${esc(initial)}</textarea>
+   <div class="composer-foot"><div class="composer-options">
+    ${enabled?`<div class="query-service-picker">
+     <label for="query-service">数据服务</label>
+     <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
+     <button class="button small query-service-template" id="query-service-template" type="button" title="用所选服务的模板替换查询内容" hidden>使用模板</button>
+    </div><small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
+    <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
+    <small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
+   </div>
     <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">开始查询 ${icon('send')}</button></div>
    </div>
-   ${enabled?'<p id="voice-status" class="voice-status" role="status"></p>':''}
+   ${enabled?`<p id="voice-status" class="voice-status" role="status"></p>
+   <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
+   <p id="voice-preview" class="voice-preview" hidden></p>
+   <details id="voice-candidates" class="voice-candidates" hidden>
+    <summary>识别候选</summary>
+    <div id="voice-candidate-list" class="voice-candidate-list"></div>
+   </details>`:''}
   </form>
-  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','查询唐军的出生日期和医保类型','查询唐军的现病史'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">有不明确的口径时，我们会向你确认。结果仅来自当前已连接的数据源。</p><div id="ask-error" role="alert"></div></section>`;
+  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','统计符合糖尿病诊断条件的去重患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">科研与医疗运营统计会先展示流程和口径，等你确认后执行。</p><div id="ask-error" role="alert"></div></section>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
- document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{$('#question').value=el.textContent;$('#question').focus();});
+ const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
+ const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
+ let selectedService=initialService,toolsById=new Map();
+ let insertedTemplate='';
+ const missingFields=tool=>(tool?.required_placeholders||[]).filter(token=>question.value.includes(token));
+ const showServiceStatus=message=>{
+  serviceStatus.textContent=message;
+  serviceStatus.hidden=!message;
+ };
+ const clearServiceValidation=()=>{
+  if(!question.hasAttribute('aria-invalid'))return;
+  question.removeAttribute('aria-invalid');
+  showServiceStatus('');
+ };
+ const focusField=token=>{
+  question.focus();
+  if(token){
+   const start=question.value.indexOf(token);
+   question.setSelectionRange(start,start+token.length);
+  }
+ };
+ if(serviceSelect){
+  const updateServiceInput=()=>{
+   const tool=toolsById.get(selectedService);
+   question.placeholder=tool?.example||defaultQuestionPlaceholder;
+   if(!question.value.trim()||question.value===insertedTemplate){
+    insertedTemplate=tool?.template||'';
+    question.value=insertedTemplate;
+   }
+   serviceHint.textContent=tool?.input_hint||'';
+   serviceHint.hidden=!serviceHint.textContent;
+   serviceTemplate.hidden=!tool?.template;
+   question.removeAttribute('aria-invalid');
+  };
+  const showServiceOptions=(tools,message='')=>{
+   if(generation!==routeGeneration||!serviceSelect.isConnected)return;
+   toolsById=new Map(tools.map(tool=>[tool.id,tool]));
+   const unavailable=selectedService&&!toolsById.has(selectedService);
+   serviceSelect.innerHTML=serviceOptions(tools)+(unavailable
+    ?`<option value="${esc(selectedService)}" disabled>原选服务不可用</option>`:'');
+   serviceSelect.value=selectedService;
+   serviceSelect.disabled=!tools.length&&!unavailable;
+   updateServiceInput();
+   showServiceStatus(unavailable?'原选服务当前不可调用，请重新选择。':message);
+  };
+  serviceSelect.onchange=()=>{
+   selectedService=serviceSelect.value;
+   updateServiceInput();
+   showServiceStatus('');
+  };
+  serviceTemplate.onclick=()=>{
+   const tool=toolsById.get(selectedService);
+   if(!tool?.template)return;
+   insertedTemplate=tool.template;
+   question.value=insertedTemplate;
+   question.removeAttribute('aria-invalid');
+   showServiceStatus('');
+   focusField(missingFields(tool)[0]);
+  };
+  question.addEventListener('input',clearServiceValidation);
+  api('/api/portal/services').then(data=>showServiceOptions(Array.isArray(data.query_tools)?data.query_tools:[]))
+   .catch(()=>showServiceOptions([],'暂时无法读取服务，可用自动选择提交。'));
+ }
+ document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
- $('#ask-form').onsubmit=e=>{e.preventDefault();if(voiceInput&&!voiceInput.readyToSubmit())return;const text=$('#question').value.trim(),provider=$('#ai-provider').value;if(!text||!provider)return;task($('#ask-submit'),async()=>{const gen=routeGeneration;$('#ask-error').innerHTML=loading('正在使用所选模型理解问题并匹配数据…');try{const result=await api('/api/portal/queries',{text,provider});if(gen!==routeGeneration){toast('查询已准备好，可在总览的最近查询中打开');return;}go('ask',result.flow.id);}catch(error){$('#ask-error').innerHTML=errorBox(error);throw error;}});};
+ $('#ask-form').onsubmit=event=>{
+  event.preventDefault();
+  if(voiceInput&&!voiceInput.readyToSubmit())return;
+  const text=question.value.trim(),providerSelect=$('#ai-provider'),provider=providerSelect.value;
+  if(!enabled||!text||providerSelect.disabled||!provider)return;
+  if(selectedService&&!toolsById.has(selectedService)){
+   showServiceStatus(serviceSelect.disabled?'正在核对所选服务，请稍候。':'原选服务当前不可调用，请重新选择。');
+   return;
+  }
+  const missing=missingFields(toolsById.get(selectedService));
+  if(missing.length){
+   showServiceStatus(`请补充 ${missing.join('、')} 后再提交。`);
+   question.setAttribute('aria-invalid','true');
+   focusField(missing[0]);
+   return;
+  }
+  task($('#ask-submit'),async()=>{
+   $('#ask-error').innerHTML=loading('正在理解问题并安排步骤…');
+   try{
+    const response=await api('/api/portal/queries',{text,provider,auto_execute:true,...(selectedService?{service_id:selectedService}:{})});
+    if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
+    captureAutoExecutionError(response);
+    go('ask',response.flow.id);
+   }catch(error){
+    if(generation===routeGeneration)$('#ask-error').innerHTML=errorBox(error);
+    throw error;
+   }
+  });
+ };
  api('/api/portal/ai/providers').then(config=>{if(generation!==routeGeneration)return;const select=$('#ai-provider'),status=$('#ai-provider-status'),submit=$('#ask-submit'),providers=config.providers||[],available=providers.filter(item=>item.configured);select.innerHTML=providers.map(item=>`<option value="${esc(item.id)}" ${item.configured?'':'disabled'}>${esc(item.name)}${item.model?' · '+esc(item.model):''}${item.configured?'':'（未配置）'}</option>`).join('');let stored='';try{stored=localStorage.getItem('mf.ai.provider')||'';}catch{}const selected=available.find(item=>item.id===stored)||available.find(item=>item.id===config.default)||available[0];if(selected){select.value=selected.id;select.disabled=!enabled;submit.disabled=!enabled;status.textContent='本次使用 '+selected.name+'；仅向模型发送需求文字和当前可见目录元数据。';}else{select.disabled=true;submit.disabled=true;status.textContent='当前没有已配置的 AI 接口，请联系平台管理员。';}select.onchange=()=>{try{localStorage.setItem('mf.ai.provider',select.value);}catch{}const item=available.find(value=>value.id===select.value);if(item)status.textContent='本次使用 '+item.name+'；仅向模型发送需求文字和当前可见目录元数据。';};}).catch(error=>{if(generation!==routeGeneration)return;$('#ai-provider-status').textContent=error.message||'读取 AI 接口失败';$('#ask-error').innerHTML=errorBox(error);});
 }
 const calculationLabels={row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
@@ -84,13 +213,110 @@ function operationSummary(f){
  const order=shape.order_by?.map(x=>`${label(x.field)}${x.direction==='desc'?'降序':'升序'}`).join('、');
  return path+`<div class="notice operation-summary"><strong>实际查询条件（同时满足）</strong><p>${esc(conditions)}</p><p>${order?'排序：'+esc(order)+'；':''}最多返回 ${shape.max_rows} 条，不足时返回实际记录。</p></div>`;
 }
-function technical(f){const sql=f.query_validation?.normalized_sql||f.query_draft||f.draft?.query_draft;return `<details class="details"><summary>查看查询详情</summary>${sql?`<pre>${esc(sql)}</pre>`:'<p>查询草案尚未生成。</p>'}<ul>${(f.steps||[]).map(s=>`<li>${esc(s.label||s.capability)}：${esc(s.detail||states[s.status]||s.status)}</li>`).join('')}</ul><p>查询编号：${esc(f.id)}</p></details>`;}
+const serviceColumnLabels={
+ result_section:'结果分组',work_id:'OpenAlex 文献 ID',title:'文献标题',doi:'DOI',
+ publication_date:'发表日期',publication_year:'发表年份',work_type:'文献类型',
+ cited_by_count:'被引次数',source_title:'出版来源',landing_page_url:'论文链接',
+ oa_status:'开放获取状态',is_oa:'开放获取',author_id:'作者 ID',author_name:'作者',
+ orcid:'ORCID',author_order:'署名顺序',institution_id:'机构 ID',institution_name:'机构',
+ work_count:'文献数量',citation_count:'引用次数合计',
+ statistic:'统计指标',value:'统计值',unit:'单位',
+ campus:'院区',category:'类别',status:'状态',count:'记录数'
+};
+const serviceParameterLabels={
+ keyword:'关键词',publication_year:'发表年份',author:'作者',institution:'机构',
+ topic:'主题',open_access:'开放获取',limit:'返回条数上限',identifier:'文献标识',
+ diagnosis_prefix:'诊断编码前缀',lab_code:'检验项目编码',start_date:'开始日期',
+ end_date:'结束日期',department:'就诊科室',program:'随访项目',project_code:'研究课题代码',
+ modality:'影像检查类型',lab_category:'检验类别'
+};
+const stepStatusLabels={
+ pending:'待执行',queued:'排队中',running:'执行中',success:'已完成',completed:'已完成',
+ empty:'没有符合条件的记录',empty_aggregate:'没有可交付分组',
+ skipped:'已跳过',blocked:'未执行',failed:'步骤未完成'
+};
+const assistantSteps=f=>f.assistant_plan?.steps||[];
+const assistantEvidence=f=>Array.isArray(f.execution_evidence)?f.execution_evidence:[];
+function serviceColumnLabel(name,f){
+ const column=assistantSteps(f).flatMap(step=>step.outputs||[]).find(field=>field?.name===name);
+ return column?.label||serviceColumnLabels[name]||fieldLabel(name);
+}
+function assistantStepLabel(f,id){
+ return assistantSteps(f).find(step=>step.id===id)?.label||id;
+}
+function snapshots(f){
+ const entries=new Map();
+ for(const {scope,synced_at} of assistantEvidence(f)){
+  if(scope||synced_at)entries.set(JSON.stringify([scope,synced_at]),{scope,syncedAt:synced_at});
+ }
+ return [...entries.values()];
+}
+function serviceParameterValue(value,f){
+ if(value&&typeof value==='object'&&!Array.isArray(value)&&value.node&&value.column){
+  const row=Number.isInteger(value.row)?'第 '+(value.row+1)+' 条的 ':'';
+  return '取自「'+assistantStepLabel(f,value.node)+'」'+row+serviceColumnLabel(value.column,f);
+ }
+ if(typeof value==='boolean')return value?'是':'否';
+ return Array.isArray(value)?value.join('、'):String(value??'');
+}
+function serviceMethodSteps(step){
+ const stages=Array.isArray(step.method_steps)?step.method_steps:[];
+ return stages.length?`<ol>${stages.map(stage=>`<li>${esc(stage)}</li>`).join('')}</ol>`:'';
+}
+function aggregateServiceReview(f){
+ return assistantSteps(f).map(step=>{
+  const parameters={...step.parameters,...step.bindings};
+  const coverage=Object.hasOwn(parameters,'diagnosis_prefix')&&Object.hasOwn(parameters,'lab_code');
+  const scope=Object.entries(parameters).map(([key,value])=>[serviceParameterLabels[key]||key,serviceParameterValue(value,f)]);
+  if(step.source_label)scope.unshift(['数据来源',step.source_label]);
+  if(!parameters.start_date&&!parameters.end_date)scope.push([coverage?'就诊日期':'统计日期','现有数据覆盖时段']);
+  if(coverage&&!parameters.department)scope.push(['就诊科室','所有科室']);
+  return `<section class="notice operation-summary assistant-review" aria-label="统计口径和执行流程">
+   <h3>统计口径</h3><p>${esc(step.label)}</p>
+   ${scope.length?`<dl>${scope.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`:''}
+   <h3>执行流程</h3>${serviceMethodSteps(step)||(step.description?`<p>${esc(step.description)}</p>`:'')}
+   <p>确认后，平台按以上口径执行并交付汇总结果。</p></section>`;
+ }).join('');
+}
+function assistantTechnical(f){
+ const steps=assistantSteps(f);
+ const execution=new Map((f.steps||[]).map(step=>[step.id,step]));
+ const evidence=new Map(assistantEvidence(f).map(step=>[step.step_id||step.id,step]));
+ const details=steps.map(step=>{
+  const progress=execution.get(step.id)||{};
+  const report=evidence.get(step.id)||{};
+  const state=report.rows===0&&report.status==='success'
+   ?(isAggregateService(f)?'empty_aggregate':'empty')
+   :report.status||progress.status;
+  const status=stepStatusLabels[state]||states[state]||'已安排';
+  const parameters=Object.entries({...step.parameters,...step.bindings}).map(([key,value])=>
+   `<li>${esc(serviceParameterLabels[key]||key)} <strong>${esc(serviceParameterValue(value,f))}</strong></li>`).join('');
+  const parents=(step.depends_on||[]).map(id=>assistantStepLabel(f,id)).join('、');
+  const columns=(step.outputs||[]).map(column=>column.label||serviceColumnLabel(column.name||column,f)).join('、');
+  return `<li><strong>${esc(step.label)}</strong> <span class="assistant-step-status">${esc(status)}</span>
+   ${step.description?`<p>${esc(step.description)}</p>`:''}
+   ${parents?`<p>接在「${esc(parents)}」之后执行</p>`:''}
+   ${parameters?`<ul>${parameters}</ul>`:''}
+   ${f.state!=='waiting_manual_spec_confirmation'?serviceMethodSteps(step):''}
+   ${columns?`<p>返回字段 ${esc(columns)}</p>`:''}
+   ${report.scope?`<p>${esc(report.scope)}${report.synced_at?' · 同步于 '+esc(date(report.synced_at)):''}</p>`:''}
+   ${progress.detail?`<p>${esc(progress.detail)}</p>`:''}</li>`;
+ }).join('');
+ return `<details class="details assistant-details"><summary>查看执行步骤</summary>
+  ${details?`<ol>${details}</ol>`:'<p>明确查询口径后会安排执行步骤。</p>'}
+  <p>查询编号 ${esc(f.id)}</p></details>`;
+}
+function technical(f){
+ if(isAssistantService(f))return assistantTechnical(f);
+ const sql=f.query_validation?.normalized_sql||f.query_draft||f.draft?.query_draft;
+ return `<details class="details"><summary>查看查询详情</summary>${sql?`<pre>${esc(sql)}</pre>`:'<p>查询草案尚未生成。</p>'}<ul>${(f.steps||[]).map(s=>`<li>${esc(s.label||s.capability)}：${esc(s.detail||states[s.status]||s.status)}</li>`).join('')}</ul><p>查询编号：${esc(f.id)}</p></details>`;
+}
 async function loadFlow(id,gen){
  await loadCatalog();
  const result=await api('/api/portal/queries/'+encodeURIComponent(id));
  if(gen!==routeGeneration)return;
  const expectedDelivery=new URLSearchParams(location.search).get('delivery');
- flow=result.flow;demand=result.demand;canDownload=result.can_download;canRecount=result.can_recount;
+ flow=result.flow;demand=result.demand;canRecount=result.can_recount;
  if(expectedDelivery&&(flow.state!=='query_completed'||flow.delivery_id!==expectedDelivery)){
   throw Error('二维码对应的查询结果已不可用，请从原查询获取当前结果。');
  }
@@ -98,47 +324,84 @@ async function loadFlow(id,gen){
  if(flow.state==='query_completed'&&allowed('delivery.read'))await readResult(gen,expectedDelivery);
  schedulePoll();
 }
-function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(result.flow.state!==flow.state||result.flow.version!==flow.version){flow=result.flow;demand=result.demand;canDownload=result.can_download;canRecount=result.can_recount;renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
-function renderFlow(){const f=flow,outputs=outputFields(f);const pending=(f.field_bindings||[]).filter(b=>b.status!=='suggested');const title=states[f.state]||'查询准备中';const briefText=(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope:f.professional_preview?`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`:(f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`:f.draft?.object_scope||'正在核对查询内容与可用数据。');
+function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(result.flow.state!==flow.state||result.flow.version!==flow.version){flow=result.flow;demand=result.demand;canRecount=result.can_recount;renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
+function renderFlow(){
+ const f=flow,outputs=outputFields(f),assistantService=isAssistantService(f);
+ const pending=(f.field_bindings||[]).filter(b=>b.status!=='suggested');
+ const title=states[f.state]||'查询准备中';
+ const briefText=assistantService
+  ?f.assistant_plan?.summary||f.draft?.object_scope||'正在核对请求和可用服务。'
+  :(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope
+   :f.professional_preview?`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`
+    :f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`
+     :f.draft?.object_scope||'正在核对查询内容与可用数据。';
  const guidanceStates=['awaiting_chain_confirmation','waiting_manual_spec_confirmation','awaiting_plan_confirmation','attention','waiting_field_classification'];
- const guidanceHtml=f.query_mode==='semantic'&&guidanceStates.includes(f.state)&&(f.user_guidance||f.verified_guidance)?`<div class="notice query-guidance" role="status"><strong>本次查询提示</strong>${f.user_guidance?`<p>AI说明：${esc(f.user_guidance)}</p>`:''}${f.verified_guidance?`<p>平台核验：${esc(f.verified_guidance)}</p>`:''}</div>`:'';
+ const guidanceHtml=isNaturalQuery(f)&&guidanceStates.includes(f.state)&&(f.user_guidance||f.verified_guidance)
+  ?`<div class="notice query-guidance" role="status"><strong>本次查询提示</strong>
+     ${f.user_guidance?`<p>${esc(f.user_guidance)}</p>`:''}
+     ${f.verified_guidance?`<p>${esc(f.verified_guidance)}</p>`:''}</div>`:'';
+ const autoError=f.auto_error||(autoExecutionError?.flowId===f.id?autoExecutionError.message:'');
+ const autoErrorHtml=autoError&&guidanceStates.includes(f.state)&&!f.user_guidance?.includes(autoError)
+  ?errorBox(autoError):'';
  const confirmed=f.clarification_answers||[];
  const confirmedHtml=confirmed.length&&['awaiting_chain_confirmation','attention'].includes(f.state)
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
- $('#main').innerHTML=heading(f.query_mode==='professional'?'专业查询':'自然语言查询','查询内容、必要确认和结果，在这里完成。',`<a class="button small" href="?page=${f.query_mode==='professional'?'query':'ask'}">${icon('plus')} 新建查询</a>`)+`<section class="conversation"><div class="user-bubble">${esc((f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div><div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${guidanceHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(f.query_mode==='professional'?'专业查询':'自然语言查询','查看理解摘要、必要确认和查询结果。',`<a class="button small" href="?page=${f.query_mode==='professional'?'query':'ask'}">${icon('plus')} 新建查询</a>`)+`<section class="conversation"><div class="user-bubble">${esc((f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div><div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
- if(f.query_mode==='semantic'&&f.state==='attention'){
+ if((isNaturalQuery(f)&&f.state==='attention')||(assistantService&&f.state==='query_failed')){
   const saved=f.clarification_answers?.length;
-  host.innerHTML=`<div class="actions"><button class="button primary" id="retry-understanding">${saved?'保留答案并重试':'重新理解'}</button><button class="button" id="revise">修改需求</button></div>`;
+  const belongsToCurrentUser=f.created_by===currentAccess().principal?.id;
+  const canRetry=allowed('demand.understand')&&belongsToCurrentUser;
+  host.innerHTML=`${f.query_error?errorBox(f.query_error):''}<div class="actions">
+   ${canRetry?`<button class="button primary" id="retry-understanding">${saved?'保留答案并重试':'重新规划并重试'}</button>`:''}
+   <button class="button" id="revise">修改需求</button></div>`;
   button('retry-understanding',async()=>{
-   const response=await queryAction(f.id,'retry-understanding',{expected_version:f.version});
+   const response=await queryAction(f.id,'retry-understanding',{expected_version:f.version,auto_execute:true});
+   captureAutoExecutionError(response);
    await useFlow(response.flow);
   });
-  $('#revise').onclick=()=>{go('ask');ask((f.request_text||'').split('\n用户补充：')[0]);};
+  $('#revise').onclick=()=>reviseAsk(f);
   return;
  }
 
  if(f.state==='awaiting_chain_confirmation'&&pending.length){renderClarifications(host,pending);return;}
  if(f.state==='query_completed'){host.innerHTML='<p>查询已完成。正在读取当前权限允许查看的结果。</p>';return;}
- if(['query_queued','query_running'].includes(f.state)){host.innerHTML=loading(f.state==='query_queued'?'查询已提交，正在排队…':'正在查询数据，请稍候…');return;}
+ if(['query_queued','query_running'].includes(f.state)){
+  host.innerHTML=loading(f.state==='query_queued'?'查询已提交，正在排队…':assistantService?'正在按已安排的步骤执行…':'正在查询数据，请稍候…');
+  return;
+ }
  if(f.state==='waiting_field_classification'){
   host.innerHTML='<div class="notice">部分字段的交付分类需要管理员确认。你的查询已保留，无需重新输入。</div>';
   return;
  }
  if(f.state==='waiting_manual_spec_confirmation'){
+  if(assistantService){
+   const steps=assistantSteps(f);
+   const aggregate=isAggregateService(f);
+   const review=aggregate?aggregateServiceReview(f)
+    :steps.length?`<div class="notice operation-summary"><strong>安排的步骤</strong><ol>${steps.map(step=>`<li>${esc(step.label)}</li>`).join('')}</ol></div>`:'';
+   host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${aggregate?'确认并执行统计':'确认意图并执行'} ${icon('arrow')}</button><button class="button" id="revise">修改需求</button></div>`;
+   button('confirm-intent',async()=>{
+    const response=await queryAction(f.id,'execute',{expected_version:f.version,confirmed:true});
+    captureAutoExecutionError(response);
+    await useFlow(response.flow);
+   });
+   $('#revise').onclick=()=>reviseAsk(f);
+   return;
+  }
   const tableNames=(f.professional_preview?.tables||[]).map(table=>catalog.find(t=>t.id===table.id)?.label||table.name||table);
   const level=currentAccess().principal?.level||1;
   const quality=f.draft?.execution_constraints?.quality_min_complete===0
    ?'<p>空值按数据源的实际结果保留，以「—」显示。</p>':'';
   host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>字段库中的现有字段已统一确认；这次只需确认查询意图。确认后平台会自动按你的权限执行。</p></div><div class="actions"><button class="button primary" id="confirm-intent">确认意图并执行 ${icon('arrow')}</button><button class="button" id="revise">修改需求</button></div>`;
   button('confirm-intent',async()=>{const result=await api('/api/portal/queries/'+encodeURIComponent(f.id)+'/execute',{expected_version:f.version,confirmed:true});await useFlow(result.flow);});
-  $('#revise').onclick=()=>{const text=f.request_text.split('\n')[0];if(f.query_mode==='professional'){builder.sqlOverride=f.query_draft;go('query');}else{go('ask');ask(text);}};return;
+  $('#revise').onclick=()=>{if(f.query_mode==='professional'){builder.sqlOverride=f.query_draft;go('query');}else reviseAsk(f);};return;
  }
  if(['awaiting_chain_confirmation','awaiting_plan_confirmation'].includes(f.state)){
   const summary=f.state==='awaiting_plan_confirmation'?'方案已生成，点击后会按当前账户权限直接登记授权并执行。':'请补充系统提出的意图问题；字段定义已统一确认。';
   host.innerHTML=`<p>${esc(summary)}</p><div class="actions"><button class="button primary" id="prepare">${f.state==='awaiting_plan_confirmation'?'确认意图并执行':'继续澄清' } ${icon('arrow')}</button><button class="button" id="revise">修改需求</button></div>`;
   button('prepare',async()=>{if(f.state==='awaiting_plan_confirmation'){const result=await api('/api/portal/queries/'+encodeURIComponent(f.id)+'/execute',{expected_version:f.version,confirmed:true});await useFlow(result.flow);}else await advance();});
-  $('#revise').onclick=()=>{const text=f.request_text.split('\n')[0];go(f.query_mode==='professional'?'query':'ask');if(f.query_mode!=='professional')ask(text);};return;
+  $('#revise').onclick=()=>{if(f.query_mode==='professional')go('query');else reviseAsk(f);};return;
  }
  if(['awaiting_authorization_request','authorization_declined','awaiting_platform_authorization'].includes(f.state)){
   host.innerHTML=`<div class="notice">${f.state==='authorization_declined'?'本次访问申请未通过，请联系管理员核对用途和字段。':f.state==='awaiting_platform_authorization'?'申请已提交，等待管理员审批。审批结果会自动更新。':'查询方案已准备好，需要确认本次数据访问权限。'}</div>`;
@@ -172,7 +435,7 @@ function renderFlow(){const f=flow,outputs=outputFields(f);const pending=(f.fiel
   host.innerHTML=`${failure||'<p>本次访问权限已就绪。点击运行后读取数据。</p>'}<div class="actions"><button id="run-query" class="button primary">${icon('arrow')}${retrying?'重试本次查询':'运行查询'}</button></div>`;
   button('run-query',async()=>{const r=await queryAction(f.id,'submit',{expected_version:f.version,confirmed:true});await useFlow(r.flow);});return;
  }
- const blockers=(f.steps||[]).filter(s=>['gap','blocked','waiting_authorization'].includes(s.status));host.innerHTML=`<div class="notice">${esc(f.query_error||f.execution_output_blocker||blockers.map(s=>s.detail).join('；')||'当前查询还需要处理目录或执行条件。你的输入已保存。')}</div><div class="actions"><button class="button" id="retry-understanding">重新描述问题</button></div>`;$('#retry-understanding').onclick=()=>{go('ask');ask(f.request_text.split('\n')[0]);};
+ const blockers=(f.steps||[]).filter(s=>['gap','blocked','waiting_authorization'].includes(s.status));host.innerHTML=`<div class="notice">${esc(f.query_error||f.execution_output_blocker||blockers.map(s=>s.detail).join('；')||'当前查询还需要处理目录或执行条件。你的输入已保存。')}</div><div class="actions"><button class="button" id="retry-understanding">重新描述问题</button></div>`;$('#retry-understanding').onclick=()=>reviseAsk(f);
 }
 function renderClarifications(host,bindings){
  host.innerHTML=bindings.map((binding,index)=>{
@@ -184,7 +447,7 @@ function renderClarifications(host,bindings){
   return `<fieldset class="clarify" data-binding="${index}"><legend>${esc(binding.phrase||'查询口径')}</legend><p>${esc(binding.question||'请选择本次需要的字段。')}</p>${content}${needsText?`<textarea class="field-input" rows="2" aria-label="${esc(binding.phrase)}的补充说明" placeholder="请补充这项口径…"></textarea>`:''}</fieldset>`;
 
  }).join('')+'<div class="actions"><button class="button primary" id="resolve">确认选择并继续</button><button class="button" id="edit-clarification">修改需求</button></div>';
- $('#edit-clarification').onclick=()=>{const request=(flow.request_text||'').split('\n用户补充：')[0];go('ask');ask(request);};
+ $('#edit-clarification').onclick=()=>reviseAsk(flow);
  button('resolve',async()=>{
   const answers=bindings.map((binding,index)=>{
    const box=host.querySelector(`[data-binding="${index}"]`);
@@ -200,12 +463,13 @@ function renderClarifications(host,bindings){
    return {intent_id:binding.intent_id,selected_field_ids,answer};
   });
   const payload={expected_version:flow.version,answers};
-  const response=flow.query_mode==='semantic'?await queryAction(flow.id,'clarify',payload):
+  const response=isNaturalQuery(flow)?await queryAction(flow.id,'clarify',{...payload,auto_execute:true}):
    await queryAction(flow.id,'clarify-legacy',payload);
+  captureAutoExecutionError(response);
   await useFlow(response.flow,true);
  });
 }
-async function useFlow(next,replace=false){flow=next;delivery=null;const url=new URL(location.href);url.searchParams.set('flow',flow.id);url.searchParams.delete('delivery');history.replaceState(null,'',url);const response=await api('/api/portal/queries/'+flow.id);flow=response.flow;demand=response.demand;canDownload=response.can_download;canRecount=response.can_recount;renderFlow();if(flow.state==='query_completed')await readResult(routeGeneration);schedulePoll();}
+async function useFlow(next,replace=false){flow=next;delivery=null;const url=new URL(location.href);url.searchParams.set('flow',flow.id);url.searchParams.delete('delivery');history.replaceState(null,'',url);const response=await api('/api/portal/queries/'+flow.id);flow=response.flow;demand=response.demand;canRecount=response.can_recount;renderFlow();if(flow.state==='query_completed')await readResult(routeGeneration);schedulePoll();}
 async function advance(){let f=flow;
  if(f.state==='awaiting_chain_confirmation'){
   const ids=[...new Set((f.steps||[]).flatMap(s=>s.candidates||[]).map(x=>x.id).filter(Boolean))];
@@ -234,47 +498,169 @@ async function readResult(gen,expectedDelivery=null){
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
 }
 
-async function showResultCode(dialog, url, expiresAt){
- if(!dialog.querySelector('canvas')){
-  const {qrcode}=await import('/static/portal/vendor/qrcode-generator-2.0.4.js');
-  if(!dialog.isConnected)return;
-  const code=qrcode(0,'M');
-  code.addData(url.href);
-  code.make();
-  const size=code.getModuleCount(), scale=6, margin=4;
-  const canvas=document.createElement('canvas');
-  canvas.width=canvas.height=(size+margin*2)*scale;
-  canvas.setAttribute('role','img');
-  canvas.setAttribute('aria-label','本次查询结果的二维码');
-  const context=canvas.getContext('2d');
-  context.fillStyle='#fff';
-  context.fillRect(0,0,canvas.width,canvas.height);
-  context.fillStyle='#000';
-  for(let row=0;row<size;row++){
-   for(let col=0;col<size;col++){
-    if(code.isDark(row,col))context.fillRect((col+margin)*scale,(row+margin)*scale,scale,scale);
-   }
-  }
-  const loopback=['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(url.hostname);
-  dialog.innerHTML=`<header><h2 id="result-code-title">查询结果二维码</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
-   <div class="result-code-image"></div>
-   <p>${loopback?'当前使用本机地址。请通过局域网地址打开同一结果后生成可供手机扫描的二维码。':'请用能访问平台的手机扫码，登录原查询账号查看。'}</p>
-   <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}</p>
-   <div class="result-code-actions"><a class="button small" id="save-result-code" download="查询结果二维码.png">${icon('download')}保存二维码</a></div>`;
-  dialog.querySelector('.result-code-image').append(canvas);
-  dialog.querySelector('#save-result-code').href=canvas.toDataURL('image/png');
+async function downloadResultFile(flowId,deliveryId){
+ const params=new URLSearchParams({delivery_id:deliveryId});
+ const response=await fetch('/api/portal/queries/'+encodeURIComponent(flowId)+'/download?'+params,
+  {headers:headers(),cache:'no-store'});
+ if(!response.ok){
+  const body=await response.json().catch(()=>null);
+  throw Error(body?.error||body?.detail||'当前结果无法下载');
  }
+ if(!response.headers.get('Content-Type')?.includes('spreadsheetml.sheet'))throw Error('平台未返回 Excel 文件，请刷新后重试。');
+ const fileUrl=URL.createObjectURL(await response.blob());
+ const file=document.createElement('a');
+ file.href=fileUrl;
+ file.download='查询结果.xlsx';
+ file.click();
+ setTimeout(()=>URL.revokeObjectURL(fileUrl),1000);
+}
+
+async function showResultCode(dialog, url, expiresAt){
+ const {qrcode}=await import('/static/portal/vendor/qrcode-generator-2.0.4.js');
+ if(!dialog.isConnected)return;
+ const code=qrcode(0,'M');
+ code.addData(url.href);
+ code.make();
+ const size=code.getModuleCount(), scale=6, margin=4;
+ const canvas=document.createElement('canvas');
+ canvas.width=canvas.height=(size+margin*2)*scale;
+ canvas.setAttribute('role','img');
+ canvas.setAttribute('aria-label','本次查询结果的下载二维码');
+ const context=canvas.getContext('2d');
+ context.fillStyle='#fff';
+ context.fillRect(0,0,canvas.width,canvas.height);
+ context.fillStyle='#000';
+ for(let row=0;row<size;row++){
+  for(let col=0;col<size;col++){
+   if(code.isDark(row,col))context.fillRect((col+margin)*scale,(row+margin)*scale,scale,scale);
+  }
+ }
+ const loopback=['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(url.hostname);
+ dialog.innerHTML=`<header><h2 id="result-code-title">结果下载二维码</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
+  <div class="result-code-image"></div>
+  <p>扫码可直接下载 Excel 文件，无需登录。</p>
+  ${loopback?'<p>当前链接使用本机地址，手机需要通过可访问的局域网地址扫码下载。</p>':''}
+  <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。有效期内，持有二维码或链接的人都可下载。</p>
+  <label class="result-code-link">免登录下载链接<input class="field-input" id="result-file-link" type="url" readonly></label>
+  <p id="copy-link-status" role="status" hidden></p>
+  <div class="result-code-actions">
+   <button class="button small" type="button" id="copy-result-link">${icon('copy')}复制链接</button>
+   <a class="button small" id="save-result-code" download="查询结果二维码.png">${icon('download')}保存二维码</a>
+  </div>`;
+ dialog.querySelector('.result-code-image').append(canvas);
+ dialog.querySelector('#save-result-code').href=canvas.toDataURL('image/png');
+ const linkInput=dialog.querySelector('#result-file-link');
+ linkInput.value=url.href;
+ dialog.querySelector('#copy-result-link').onclick=async()=>{
+  const status=dialog.querySelector('#copy-link-status');
+  try{
+   await navigator.clipboard.writeText(linkInput.value);
+   status.textContent='已复制下载链接。';
+  }catch{
+   linkInput.focus();
+   linkInput.select();
+   status.textContent='链接已选中，可手动复制。';
+  }
+  status.hidden=false;
+ };
  dialog.showModal();
 }
-function renderResult(){const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];let filtered=original.slice(),sortIndex=-1,ascending=true;
- const calculation=calculationLabels[result.calculation];
- const resultLabel=name=>name==='count'&&calculation?calculation:fieldLabel(name);
- const resultStatus=q=>result.suppressed?(calculation?'低于最小交付门槛':'结果受当前权限保护'):
-  calculation?'汇总交付':q?`显示 ${filtered.length} / ${original.length} 条 · ${columns.length} 个字段`:`返回 ${original.length} 条 · ${columns.length} 个字段`;
- $('#results').innerHTML=`<section class="panel result-panel"><div class="result-head"><div><h2>查询结果 <span class="status ok">已完成</span></h2><small id="result-count">${resultStatus('')}</small></div><div class="result-tools"><input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果"><button id="result-code" class="button small">${icon('qr')}结果二维码</button><button id="copy-result" class="button small">${icon('copy')}复制</button>${canDownload&&allowed('delivery.download')?`<button id="export-result" class="button small">${icon('download')}导出</button>`:''}</div></div><div class="table-scroll"><table class="result-table"><thead><tr>${columns.map((c,i)=>`<th><button data-sort="${i}" title="按${esc(resultLabel(c))}排序">${esc(resultLabel(c))}<span>↕</span></button></th>`).join('')}</tr></thead><tbody id="result-rows"></tbody></table></div><div id="empty-result" class="empty" hidden></div><div class="result-foot"><span>${calculation?'本次仅交付汇总值':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
+function renderResult(){
+ const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];
+ const service=isAssistantService(flow),calculation=calculationLabels[result.calculation];
+ const aggregateService=isAggregateService(flow);
+ const aggregateUnit=columns.includes('campus')&&columns.includes('count')?'组':'项统计';
+ const sectionIndex=service?columns.indexOf('result_section'):-1;
+ const resultLabel=name=>name==='count'&&calculation?calculation
+  :service?serviceColumnLabel(name,flow):fieldLabel(name);
+ const indices=columns.map((_,index)=>index);
+ const sectionKeys=sectionIndex<0?[]:[...new Set(original.map(row=>row[sectionIndex]))];
+ const grouped=sectionKeys.length>0;
+ const groups=grouped?sectionKeys.map(key=>{
+  const match=typeof key==='string'?key.match(/^(\d+)\. (.+)$/):null;
+  const steps=assistantSteps(flow);
+  const step=steps.find(item=>item.id===key||item.label===key)||(match?steps[Number(match[1])-1]:null);
+  const plannedColumns=new Set((step?.outputs||[]).map(field=>field.name||field));
+  const rows=original.filter(row=>row[sectionIndex]===key);
+  const visible=indices.filter(index=>index!==sectionIndex
+   &&(plannedColumns.has(columns[index])||rows.some(row=>row[index]!=null)));
+  const name=step?.label||match?.[2]||key||'查询结果';
+  const repeated=steps.filter(item=>item.label===name).length>1;
+  return {key,title:repeated?key:name,indices:visible.length?visible:indices.filter(index=>index!==sectionIndex)};
+ }):[{key:null,title:'',indices}];
+ const snapshotLines=service?snapshots(flow).map(({scope,syncedAt})=>
+  [scope,syncedAt?'同步于 '+date(syncedAt):''].filter(Boolean).join(' · ')):[];
+ const skipped=service&&original.length&&!result.suppressed
+  ?assistantEvidence(flow).filter(step=>step.status==='skipped')
+   .map(step=>assistantStepLabel(flow,step.step_id||step.id)).filter(Boolean):[];
+ let filtered=original.slice(),sortIndex=-1,ascending=true;
+ const displayValue=value=>service&&typeof value==='boolean'?(value?'是':'否'):value;
+ function resultStatus(query){
+  if(result.suppressed)return calculation||aggregateService?'低于最小交付门槛':'结果受当前权限保护';
+  if(calculation)return '汇总交付';
+  if(aggregateService){
+   if(!original.length)return '没有可交付分组';
+   return query?`显示 ${filtered.length} / ${original.length} ${aggregateUnit}`:`汇总交付 · ${original.length} ${aggregateUnit}`;
+  }
+  const returned=query?`显示 ${filtered.length} / ${original.length} 条`:`返回 ${original.length} 条`;
+  return grouped?returned:returned+` · ${columns.length} 个字段`;
+ }
+ const tables=groups.map((group,index)=>`<section data-result-group="${index}"${grouped?' class="assistant-result-group"':''}>
+  ${group.title?`<h3>${esc(group.title)}</h3>`:''}
+  <div class="table-scroll"><table class="result-table"><thead><tr>${group.indices.map(i=>
+   `<th aria-sort="none"><button data-sort="${i}" title="按${esc(resultLabel(columns[i]))}排序">${esc(resultLabel(columns[i]))}<span aria-hidden="true">↕</span></button></th>`
+  ).join('')}</tr></thead><tbody></tbody></table></div></section>`).join('');
+ $('#results').innerHTML=`<section class="panel result-panel">
+  <div class="result-head"><div><h2>查询结果预览 <span class="status ok">已完成</span></h2><small id="result-count">${resultStatus('')}</small></div>
+   <div class="result-tools"><input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
+    <button id="copy-result" class="button small">${icon('copy')}复制</button>
+    ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次完整结果">${icon('download')}下载表格</button>`:''}
+    ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
+   </div></div>
+  ${snapshotLines.length?`<div class="result-sources">${snapshotLines.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
+  ${skipped.length?`<p class="result-sources">${esc(skipped.join('、'))}已跳过，因为上一步没有返回所需记录。</p>`:''}
+  ${tables}<div id="empty-result" class="empty" hidden></div>
+  <div class="result-foot"><span>${calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
   <dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>`;
- function paint(){const q=$('#result-search').value.toLocaleLowerCase();filtered=original.filter(row=>row.some(v=>String(v??'').toLocaleLowerCase().includes(q)));if(sortIndex>=0)filtered.sort((a,b)=>{const av=a[sortIndex],bv=b[sortIndex];const order=av==null?1:bv==null?-1:typeof av==='number'&&typeof bv==='number'?av-bv:String(av).localeCompare(String(bv),'zh-CN',{numeric:true});return ascending?order:-order;});$('#result-rows').innerHTML=filtered.map(row=>'<tr>'+row.map(v=>`<td>${v==null?'<span title="缺失值">—</span>':esc(v)}</td>`).join('')+'</tr>').join('');$('#result-count').textContent=resultStatus(q);const empty=$('#empty-result');empty.hidden=filtered.length>0;empty.textContent=result.message||(original.length?'当前筛选没有匹配记录，试试其他关键词。':'查询已执行，当前数据源没有满足本次筛选与关联条件的记录。');}
- $('#result-search').oninput=paint;document.querySelectorAll('[data-sort]').forEach(el=>el.onclick=()=>{const i=Number(el.dataset.sort);ascending=sortIndex===i?!ascending:true;sortIndex=i;document.querySelectorAll('[data-sort] span').forEach(s=>s.textContent='↕');el.querySelector('span').textContent=ascending?'↑':'↓';paint();});paint();
+ function paint(){
+  const query=$('#result-search').value.toLocaleLowerCase();
+  filtered=original.filter(row=>row.some(value=>String(displayValue(value)??'').toLocaleLowerCase().includes(query)));
+  if(sortIndex>=0)filtered.sort((first,second)=>{
+   const a=first[sortIndex],b=second[sortIndex];
+   if(a==null||b==null)return Number(a==null)-Number(b==null);
+   const order=typeof a==='number'&&typeof b==='number'?a-b:String(a).localeCompare(String(b),'zh-CN',{numeric:true});
+   return ascending?order:-order;
+  });
+  groups.forEach((group,index)=>{
+   const section=$(`[data-result-group="${index}"]`);
+   const rows=grouped?filtered.filter(row=>row[sectionIndex]===group.key):filtered;
+   section.hidden=grouped&&!rows.length;
+   section.querySelector('tbody').innerHTML=rows.map(row=>`<tr>${group.indices.map(i=>
+    `<td>${row[i]==null?'<span title="缺失值">—</span>':esc(displayValue(row[i]))}</td>`
+   ).join('')}</tr>`).join('');
+  });
+  $('#result-count').textContent=resultStatus(query);
+  const empty=$('#empty-result');
+  empty.hidden=filtered.length>0;
+  const noRecords=result.suppressed?'本次统计受最小交付门槛保护。'
+   :aggregateService?'当前范围内没有可交付的汇总统计。'
+    :service?'查询已完成，工具没有返回符合条件的记录。':'查询已执行，当前数据源没有满足本次筛选与关联条件的记录。';
+  empty.textContent=result.message||(original.length?'当前筛选没有匹配记录，试试其他关键词。':noRecords);
+ }
+ $('#result-search').oninput=paint;
+ const sortButtons=[...$('#results').querySelectorAll('[data-sort]')];
+ sortButtons.forEach(button=>button.onclick=()=>{
+  const index=Number(button.dataset.sort);
+  ascending=sortIndex===index?!ascending:true;
+  sortIndex=index;
+  for(const header of sortButtons){
+   const active=Number(header.dataset.sort)===sortIndex;
+   header.closest('th').setAttribute('aria-sort',active?(ascending?'ascending':'descending'):'none');
+   header.querySelector('span').textContent=active?(ascending?'↑':'↓'):'↕';
+  }
+  paint();
+ });
+ paint();
  if(result.suppressed&&canRecount){
   $('#empty-result').insertAdjacentHTML('afterend','<div class="actions"><button class="button small" id="recount">按最新规则重新统计</button></div>');
   button('recount',async()=>{
@@ -283,12 +669,16 @@ function renderResult(){const result=delivery.result||{},columns=result.columns|
   });
  }
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
- button('result-code',()=>{
-  const url=new URL('/user',location.origin);
-  url.search=new URLSearchParams({page:flow.query_mode==='professional'?'query':'ask',flow:flow.id,delivery:delivery.delivery_id});
-  return showResultCode($('#result-code-dialog'),url,delivery.expires_at);
+ button('result-code',async()=>{
+  const dialog=$('#result-code-dialog');
+  const link=await queryAction(flow.id,'download-link',{delivery_id:delivery.delivery_id});
+  if(!dialog.isConnected)return;
+  if(typeof link.url!=='string'||!link.url)throw Error('平台未返回有效的下载链接');
+  const url=new URL(link.url,location.origin);
+  if(!['http:','https:'].includes(url.protocol))throw Error('平台未返回有效的下载链接');
+  await showResultCode(dialog,url,link.expires_at);
  });
- button('export-result',async()=>{const r=await fetch('/api/portal/deliveries/'+encodeURIComponent(delivery.delivery_id)+'/download',{method:'GET',headers:headers()});if(!r.ok){let reason;try{reason=(await r.json()).error;}catch{}throw Error(reason||'当前结果不允许导出');}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='查询结果.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+ button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id));
 }
 const quote=value=>'"'+String(value).replaceAll('"','""')+'"';
 function builderTables(){return [catalog.find(t=>t.id===builder.table),catalog.find(t=>t.id===builder.join)].filter(Boolean);}
@@ -305,6 +695,6 @@ function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fi
  document.querySelectorAll('[data-filter-field]').forEach(el=>el.onchange=()=>{builder.filters[Number(el.dataset.filterField)].field=el.value;changed();});document.querySelectorAll('[data-filter-value]').forEach(el=>el.oninput=()=>{builder.filters[Number(el.dataset.filterValue)].value=el.value;changed();});document.querySelectorAll('[data-remove]').forEach(el=>el.onclick=()=>{builder.filters.splice(Number(el.dataset.remove),1);builder.sqlOverride=null;renderBuilder();});$('#add-filter').onclick=()=>{if(builder.filters.length>=20||!fields.length)return;builder.filters.push({field:fields[0].id,value:''});builder.sqlOverride=null;renderBuilder();};$('#sort-field').onchange=()=>{builder.order=$('#sort-field').value;changed();};$('#sort-direction').onchange=()=>{builder.direction=$('#sort-direction').value;changed();};$('#row-limit').onchange=()=>{builder.limit=Number($('#row-limit').value);changed();};$('#sql-editor').oninput=()=>{builder.sqlOverride=$('#sql-editor').value;$('#pro-preview').replaceChildren();};$('#regenerate-sql').onclick=()=>{builder.sqlOverride=null;$('#sql-editor').value=buildSQL();$('#pro-preview').replaceChildren();};
  button('preview-query',async()=>{if(builder.sqlOverride===null&&builder.filters.some(f=>!String(f.value).trim()))throw Error('请填写筛选值，或删除空白条件');const sql=buildSQL();if(!sql.trim())throw Error('请选择输出字段和筛选条件');$('#pro-error').replaceChildren();try{const r=await api('/api/portal/professional/preview',{sql});$('#pro-preview').innerHTML=`<div class="answer-card"><h2>查询已准备好</h2><p>从 ${esc(r.tables.join(' + '))} 按 ${r.filters.length} 个条件${r.calculation?'计算汇总值':'筛选，最多返回 '+r.max_rows+' 条'}。</p><div class="chips">${r.outputs.map(f=>`<span class="chip">${esc(f.label)}</span>`).join('')}</div><details class="details"><summary>核对查询 SQL</summary><pre>${esc(r.sql)}</pre></details><div class="actions"><button id="save-pro" class="button primary">确认意图并执行</button></div></div>`;button('save-pro',async()=>{const saved=await api('/api/portal/professional',{sql:r.sql,confirmed:true});const executed=await api('/api/portal/queries/'+encodeURIComponent(saved.flow.id)+'/execute',{expected_version:saved.flow.version,confirmed:true});await useFlow(executed.flow);});$('#pro-preview').scrollIntoView({behavior:'smooth',block:'nearest'});}catch(error){$('#pro-error').innerHTML=errorBox(error);throw error;}});
 }
-async function renderRoute(){voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const id=new URL(location.href).searchParams.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(new URLSearchParams(location.search).get('question')||'');else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}}
+async function renderRoute(askDraft){voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'');else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}}
 bindRole();
 try{await ready();const principal=currentAccess().principal||{},name=principal.display_name||principal.username||'当前账户';setText('#identity',name);setText('#avatar',name.slice(0,1));if($('#connection'))$('#connection').innerHTML='<span class="status-dot"></span>工作空间已连接';await renderRoute();}catch(error){setText('#connection','连接暂不可用');$('#main').innerHTML=errorBox(error);}

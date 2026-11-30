@@ -195,6 +195,8 @@ class IntakeLLM:
                     raise DomainError('DeepSeek 未配置完整；请由管理员设置服务器端 DeepSeek 接口配置',503)
                 raise DomainError('通义千问未配置完整；请由管理员检查服务器端模型接口配置',503)
             raise DomainError('Ollama 模型地址或名称未配置',503)
+        options = dict(options or {})
+        think = options.pop('think', None)
         if self.provider=='openai_compatible':
             payload={'model':self.model,'stream':False,'messages':messages,
                      'response_format':{'type':'json_object'}}
@@ -211,6 +213,8 @@ class IntakeLLM:
         else:
             payload={'model':self.model,'stream':False,'format':schema or 'json','keep_alive':'10m',
                      'messages':messages}
+            if think is not None:
+                payload['think'] = think
             if options:
                 payload['options']=options
             headers={'Content-Type':'application/json'}
