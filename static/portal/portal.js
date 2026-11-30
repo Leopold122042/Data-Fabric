@@ -282,10 +282,11 @@ function operationSummary(f){
   return path+`<div class="notice operation-summary"><strong>统计方式 · ${esc(calculation)}</strong><p>${esc(scope||'整张表')}</p><p>${minimum===0?'本次交付实际'+esc(calculation)+'。':`本次交付一个汇总值。少于 ${minimum} 时隐藏具体数量。`}</p></div>`;
  }
  const order=shape.order_by?.map(x=>`${label(x.field)}${x.direction==='desc'?'降序':'升序'}`).join('、');
+ const distinct=shape.distinct?'<p>按结果表的全部列比较，完全相同的行只保留一条。</p>':'';
  const range=f.dataset_service
   ?`交付符合条件的记录。超过 ${shape.max_rows} 条时需要缩小查询范围。`
   :`最多返回 ${shape.max_rows} 条，不足时返回实际记录。`;
- return path+`<div class="notice operation-summary"><strong>实际查询条件（同时满足）</strong><p>${esc(conditions)}</p><p>${order?'排序：'+esc(order)+'；':''}${range}</p></div>`;
+ return path+`<div class="notice operation-summary"><strong>实际查询条件（同时满足）</strong><p>${esc(conditions)}</p>${distinct}<p>${order?'排序：'+esc(order)+'；':''}${range}</p></div>`;
 }
 const serviceColumnLabels={
  result_section:'结果分组',work_id:'OpenAlex 文献 ID',title:'文献标题',doi:'DOI',

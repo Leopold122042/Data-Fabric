@@ -73,7 +73,7 @@ confirmed_links 是平台已登记可执行的关系。输出、过滤和排序�
 summary_scopes 是目录登记的汇总口径。使用这种表统计人数时，只支持用 cohort_field 等于一个登记值筛选。口径未确定时，filters 留空，唯一问题使用 question_keys=["filter.summary_scope"]。如果用户还要求此表无法应用的其他条件，保留这些条件并明确说明限制；不要用固定汇总代替有额外条件的统计。
 筛选具体诊断时使用目录登记的诊断编码或名称字段。diagnosis_scopes 是术语参考范围，只有用户意图与口径一致时才能使用。编码或诊断名称有歧义时提供不同范围的可点选选项。找不到可靠编码时可询问是否按原诊断名称查找。去重患者人数需要实际诊断条件与已登记的人员关联，不能用其他诊断汇总或全库人数代替。
 集合使用op=in和数组，例如["E10","E11"]。闭区间使用op=between和两个端点。编码前缀使用op=prefix和前缀文字，value里不写通配符。保留用户指定的上下界及是否包含端点。
-用户要年龄时优先选择目录中由出生日期计算的age_years，age_basis说明是否估算。如果要按人列出结果且关联会产生重复记录，选人员编号和所需字段并设distinct=true。
+用户要年龄时优先选择目录中由出生日期计算的age_years，age_basis说明是否估算。明细去重比较所有输出列，整行完全相同时合并。保留用户要求的所有输出字段。用于筛选、关联或排序的隐藏字段不参与整行比较。
 没有指定条数默认200并说明；最近N条必须找到记录自身的时间字段，降序且limit=N；不足N条返回实际记录。
 “最近”必须按具有时间语义的字段排序，绝不能按patient_id等标识符代替时间排序。没有文书时间或就诊关联不能借用其他记录时间排序；询问用户，不能任意选N条。用户明确允许全量无序时移除排序条件。
 性别等枚举值遵循字段定义；没有映射时保留用户原值，不编造编码。
@@ -631,6 +631,19 @@ def try_link_resolution(intent, store, visible_tables):
     return intent,None
 
 
+def with_result_distinct(intent, text, clarifications, complete_dataset):
+    """Apply the output grain consistently to model plans and confirmed choices."""
+    if intent.get('selection') in ('count','count_people','analysis') or 'analysis' in intent:
+        return intent
+    for wording in [*(item['answer'] for item in reversed(clarifications)), text]:
+        if re.search(r'(?:不|别|不要|无需|不用)去重|保留(?:所有|全部)?重复(?:行|记录)?',wording):
+            return {**intent,'distinct':False}
+        if re.search(r'去重|去掉重复|去除重复|删除重复|合并(?:相同|重复)(?:行|记录)',wording):
+            return {**intent,'distinct':True}
+    # An explicitly requested complete dataset preserves its source grain.
+    return {**intent,'distinct':not complete_dataset}
+
+
 def legacy_diabetes_choice(flow, catalog):
     """Restore a scope only from explicit prior answers for the known age-to-count handoff."""
     if (flow.get('query_mode')!='semantic' or flow.get('state')!='awaiting_chain_confirmation'
@@ -779,7 +792,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     if selected_intent is not None:
         if not any(table['name'].casefold()==str(selected_intent.get('entity')).casefold() for table in catalog):
             raise DomainError('当前账户可用目录已变化，请重新发起这项统计。',409)
-        intent=selected_intent
+        intent=with_result_distinct(selected_intent,text,clarifications,complete_dataset)
         try:
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
@@ -843,6 +856,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                 if 'analysis' in intent:
                     from management.intake.analysis import normalize_analysis_intent
                     intent=normalize_analysis_intent(intent)
+                intent=with_result_distinct(intent,text,clarifications,complete_dataset)
                 if str(intent.get('entity','')).casefold() in fixed_cohort_tables:
                     raise DomainError('当前规划引用了固定诊断范围的预汇总视图。请使用目录中的诊断明细字段及人员关联，并保留实际诊断和其他筛选。')
                 intent,options=published_scope_choice(intent,option_catalog,clarifications)

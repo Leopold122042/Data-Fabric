@@ -148,6 +148,47 @@ class SemanticQueryTest(PortalTest):
         self.assertTrue(all(r['review_status']=='pending' for r in f['resources']))
         self.assertEqual(self.finish(f),[[2.0],[1.0]])
 
+    def test_distinct_rows_use_all_delivered_columns_after_joining(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("CREATE TABLE patient (patient_id TEXT PRIMARY KEY, gender TEXT);"
+                             "INSERT INTO patient VALUES ('P1','男');")
+        self._install_coverage_demo()
+        for field in self.m.catalog.objects(kind='field',source_id='his'):
+            if field['name'] in ('gender','diagnosis_code'):
+                self.m.catalog.annotate(field['id'],{'expected_version':field['version'],
+                    'classification':'health'},'demo-platform')
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany('INSERT INTO visit VALUES (?,?,?,?,?)',[
+                (16,'P1','E11.9','2025-06-02 08:00','外科'),
+                (17,'P1','I10','2025-06-03 08:00','内科'),
+            ])
+        with closing(sqlite3.connect(self.data/'lis.db')) as db, db:
+            db.executemany('INSERT INTO result (test_no,item_code,value_num,unit) VALUES (?,?,?,?)',[
+                ('T1','CREA',75.0,'umol/L'), ('T1-NEW','CREA',82.0,'umol/L'),
+            ])
+        intent=self.intent(entity='result',outputs=['visit.patient_id','patient.gender','visit.dept','visit.diagnosis_code'],
+            filters=[{'field':'result.item_code','op':'=','value':'CREA'}],order_by=[],limit=20,distinct=False)
+        question='查做过血肌酐的患者编号、性别、就诊科室和诊断编码'
+        flow=self.ask(intent,question)
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation',flow['clarification_questions'])
+        self.assertTrue(flow['professional_preview']['distinct'])
+        self.assertCountEqual(self.run_analysis(flow)['rows'],[
+            ['P1','男','内科','E11.9'], ['P1','男','外科','E11.9'], ['P1','男','内科','I10'],
+        ])
+        repeated=self.ask({**intent,'distinct':True},question+'，保留重复行')
+        self.assertFalse(repeated['professional_preview'].get('distinct'))
+        self.assertEqual(len(self.run_analysis(repeated)['rows']),6)
+
+    def test_sorted_distinct_rows_keep_first_occurrence_before_limiting(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.execute("INSERT INTO observations VALUES ('A',1,'2026-01-04')")
+        intent=self.intent(outputs=['observations.cohort','observations.value'],distinct=False,
+            filters=[{'field':'observations.cohort','op':'=','value':'A'}],
+            order_by=[{'field':'observations.observed_at','direction':'desc'}])
+        flow=self.ask(intent,'查询 A 组和数值，按记录时间降序，整行去重后取两条')
+        self.assertTrue(flow['professional_preview']['distinct'])
+        self.assertEqual(self.run_analysis(flow)['rows'],[['A',1.0],['A',3.0]])
+
     def test_assistant_uses_previous_work_id_and_delivers_both_steps(self):
         from management.catalog.openalex import SEARCH, DETAIL
         works = [

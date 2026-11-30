@@ -359,7 +359,8 @@ class Queries:
                     wal=Path(str(path)+'-wal');wal_stamp=wal.stat().st_mtime_ns if wal.exists() else 0
                 stamp.append((sid,table,source_stamp,[(f['id'],f['version']) for f in fields],wal_stamp))
             pseudonym_key_id=hashlib.sha256(pseudonymizer.key).hexdigest() if pseudonymizer else None
-            key=hashlib.sha256(json.dumps(['sqlite-types-v4',view['id'],view['version'],stamp,mode,min_group,max_rows,constraints,
+            cache_format='sqlite-types-v5' if view.get('distinct') else 'sqlite-types-v4'
+            key=hashlib.sha256(json.dumps([cache_format,view['id'],view['version'],stamp,mode,min_group,max_rows,constraints,
                 sorted(set(authorized_health_fields)),sorted(set(authorized_identifier_fields)),pseudonym_key_id],sort_keys=True).encode()).hexdigest()
             cached=self.store.get('materialization',key)
         if cached and cached['expires_epoch']>time.time():
@@ -415,7 +416,8 @@ class Queries:
                         if (sid=='emr' and
                                 str(byid[current_id].get('name','')).casefold()=='patient_id'):
                             emr_patient_candidates.append(values)
-                source_budget=min(10000,max_rows) if mode=='object' and len(sources)==1 and not view.get('row_limit') else 10000
+                source_budget=(min(10000,max_rows) if mode=='object' and len(sources)==1
+                               and not view.get('row_limit') and not view.get('distinct') else 10000)
                 sql='SELECT '+','.join(quote(f['name']) for f in fields)+' FROM '+quote(table)+(' WHERE '+' AND '.join(where) if where else '')+' LIMIT '+str(source_budget+1)
                 sql_types={'integer':' BIGINT','number':' DOUBLE','boolean':' BOOLEAN','string':' VARCHAR'}
                 types=[field_type(f) for f in fields]
@@ -477,7 +479,9 @@ class Queries:
             names=[name if names.count(name)==1 else name+'_'+str(i) for i,name in enumerate(names)]
             if mode=='aggregate':names=['count_group' if name=='count' else name for name in names]
             bound=[]
-            projection=[compile_expression(projections.get(oid,{'expression':{'field':oid}})['expression'],locations,bound)+' AS '+quote(name) for oid,name in zip(selected,names)]
+            output_expressions=[compile_expression(
+                projections.get(oid,{'expression':{'field':oid}})['expression'],locations,bound) for oid in selected]
+            projection=[expr+' AS '+quote(name) for expr,name in zip(output_expressions,names)]
             metric='COUNT(*)'
             if calculation and calculation['kind']=='person_count':
                 field_id=calculation['field']
@@ -486,11 +490,20 @@ class Queries:
                     value="NULLIF(TRIM("+value+"), '')"
                 metric='COUNT(DISTINCT '+value+')'
             if mode=='aggregate':projection.append(metric+' AS count')
-            sql='SELECT '+('DISTINCT ' if view.get('distinct') else '')+','.join(projection)+' FROM '+tables+(' WHERE '+' AND '.join(predicates) if predicates else '')
+            order_by=view.get('order_by',[])
+            ordering=','.join(locations[item['field']]+' '+item['direction'].upper()+
+                (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST') for item in order_by)
+            ordered_distinct=(mode=='object' and view.get('distinct')
+                              and any(item['field'] not in selected for item in order_by))
+            sql='SELECT '+('DISTINCT ' if view.get('distinct') and not ordered_distinct else '')+','.join(projection)+' FROM '+tables+(' WHERE '+' AND '.join(predicates) if predicates else '')
             if mode=='aggregate':sql+=(' GROUP BY '+','.join(str(i+1) for i in range(len(selected))) if selected else '')+' HAVING '+metric+' >= '+str(int(min_group))
-            if view.get('order_by'):
-                sql+=' ORDER BY '+','.join(locations[item['field']]+' '+item['direction'].upper()+
-                    (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST') for item in view['order_by'])
+            if ordered_distinct:
+                # Compare only delivered columns. The first row in the requested
+                # order determines the rank of each distinct output row.
+                sql+=' QUALIFY ROW_NUMBER() OVER (PARTITION BY '+','.join(output_expressions)+' ORDER BY '+ordering+') = 1'
+                bound.extend(bound[:])
+            if ordering:
+                sql+=' ORDER BY '+ordering
             sql+=' LIMIT '+str(row_budget+1 if complete_dataset else requested_limit or QUERY_MAX_ROWS+1)
             if analytic:
                 sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201)
