@@ -4,10 +4,11 @@ from execution.security.output_policy import field_classification, name_classifi
 from management.intake.calculations import (person_identifier, summary_count_kind, SUMMARY_SCOPES,
     validate_summary_scope)
 from management.catalog.query_links import MAX_JOIN_TABLES, executable_links, describe_links
+from contracts.execution.constraints import DATASET_MAX_ROWS, QUERY_MAX_ROWS
 from contracts.execution.filters import filter_values
 
 
-def professional_shape(sql, store):
+def professional_shape(sql, store, *, complete_dataset=False):
     import sqlglot
     from sqlglot import exp
     from management.catalog.field_library import FieldLibrary
@@ -129,6 +130,11 @@ def professional_shape(sql, store):
     outputs = [] if calculation else [resolve(x) for x in tree.expressions]
     if not calculation and (not 1 <= len(outputs) <= 10 or len({x['id'] for x in outputs}) != len(outputs)):
         raise DomainError('请选择 1 至 10 个不重复的输出字段')
+    if complete_dataset:
+        if calculation:
+            raise DomainError('组合数据集需要选择明细字段，统计查询请使用统计交付')
+        if len({field['name'].casefold() for field in outputs}) != len(outputs):
+            raise DomainError('数据集输出列名需要唯一，请在同名字段中选择一项')
     for field in outputs:
         if field['id'] not in definitions:
             raise DomainError('字段定义待管理员确认：' + field['name'])
@@ -192,14 +198,19 @@ def professional_shape(sql, store):
         ordering.append({'field': field['id'], 'direction': 'desc' if item.args.get('desc') else 'asc',
                          'nulls_first': bool(item.args.get('nulls_first'))})
     limit = tree.args.get('limit')
-    try: count = int(limit.expression.this) if limit and isinstance(limit.expression, exp.Literal) else 200
-    except (ValueError, TypeError): raise DomainError('返回条数必须是整数')
-    if limit and (not isinstance(limit.expression, exp.Literal) or limit.expression.is_string):
-        raise DomainError('返回条数必须是整数')
-    if not 1 <= count <= 200: raise DomainError('每次查询可返回 1 至 200 条')
-    if calculation and not calculation.get('groups'):
-        count=1
-    tree = tree.limit(count)
+    if complete_dataset:
+        if limit:
+            raise DomainError('完整数据集按筛选范围交付，请去掉 LIMIT 并保留明确的 WHERE 条件')
+        count = DATASET_MAX_ROWS
+    else:
+        try: count = int(limit.expression.this) if limit and isinstance(limit.expression, exp.Literal) else QUERY_MAX_ROWS
+        except (ValueError, TypeError): raise DomainError('返回条数必须是整数')
+        if limit and (not isinstance(limit.expression, exp.Literal) or limit.expression.is_string):
+            raise DomainError('返回条数必须是整数')
+        if not 1 <= count <= QUERY_MAX_ROWS: raise DomainError(f'每次查询可返回 1 至 {QUERY_MAX_ROWS} 条')
+        if calculation and not calculation.get('groups'):
+            count=1
+        tree = tree.limit(count)
     required = list(dict.fromkeys([x['id'] for x in outputs] + [x['field'] for x in filters]
                     + [x['field'] for x in ordering] + [x for pair in joins for x in pair]
                     + ([measure_field['id']] if measure_field else [])
@@ -217,6 +228,7 @@ def professional_shape(sql, store):
             'output_field': outputs[0] if outputs else None, 'output_fields': outputs, 'filters': filters, 'fields': required,
             'filter_names': [store.require('object', x['field'])['name'] for x in filters],
             'max_rows': count, 'order_by': ordering, 'row_limit': count,
+            **({'complete_dataset':True} if complete_dataset else {}),
             **({'calculation':calculation} if calculation else {}),
             **({'analysis_columns':analysis_columns} if analysis_columns else {})}
 
@@ -238,4 +250,5 @@ def workbench_policy(shape, allow_missing=False):
         return {**common,'scope':{'kind':'aggregate_lookup','filters':shape['filters'],'all_rows':not shape['filters']},
                 'output_mode':'aggregate','calculation':calculation}
     return {**common,'scope':{'kind':'lookup','filters':shape['filters']},'output_mode':'object',
+            **({'complete_dataset':True} if shape.get('complete_dataset') else {}),
             'field_outputs':[f['id'] for f in shape['output_fields']]}

@@ -1,11 +1,16 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import medsim
+from contracts.execution.constraints import COMPLETE_DATASET_NOTICE, DATASET_MAX_ROWS, QUERY_MAX_ROWS
+from execution.query.intake_plan import create_field_plan
+from management.catalog.field_library import FieldLibrary
+from management.intake.professional import professional_shape, workbench_policy
 from platform_core.bootstrap import create_app
 from platform_core.storage import DomainError
 from management.catalog.sources import SQLiteSource
@@ -80,6 +85,93 @@ class ExecutionConstraintTests(unittest.TestCase):
 
     def execute(self, plan, grant):
         return self.e.run(self.e.submit(plan['id'], plan['version'], grant['id'], 'demo-platform'))
+
+    def test_complete_dataset_cross_table_delivery_checks_the_approved_row_budget(self):
+        with closing(sqlite3.connect(self.source / 'his.db')) as db, db:
+            db.execute('CREATE TABLE sites (site_code TEXT PRIMARY KEY, site_label TEXT)')
+            db.execute('CREATE TABLE sample_events (site_code TEXT REFERENCES sites(site_code), cohort TEXT, reading INTEGER)')
+            db.execute("INSERT INTO sites VALUES ('E', 'east')")
+            db.executemany('INSERT INTO sample_events VALUES (?,?,?)',
+                           [('E', 'A', i) for i in range(DATASET_MAX_ROWS)] + [('E', 'B', DATASET_MAX_ROWS)])
+        self.m.catalog.ingest('his', SQLiteSource(self.source / 'his.db').snapshot())
+        library = FieldLibrary(self.m.store)
+        library.sync()
+        for field in self.m.catalog.objects(kind='field'):
+            self.m.catalog.annotate(field['id'], {'classification': 'public',
+                'expected_version': field['version']}, 'demo-platform')
+        for field in library.items():
+            draft = library.save(field['id'], {'expected_version': field['version'],
+                'label': field['name'], 'definition': 'Test field', 'basis': 'Synthetic fixture'}, 'demo-platform')
+            library.save(field['id'], {'expected_version': draft['version'],
+                'confirmation_note': 'Fixture reviewed'}, 'demo-platform', confirm=True)
+
+        statement = ('SELECT e.reading, s.site_label FROM sample_events AS e '
+                     'INNER JOIN sites AS s ON e.site_code = s.site_code WHERE ')
+        sql = statement + "e.cohort = 'A' ORDER BY e.reading"
+        ordinary = professional_shape(sql, self.m.store)
+        self.assertEqual(ordinary['max_rows'], QUERY_MAX_ROWS)
+        self.assertFalse(workbench_policy(ordinary).get('complete_dataset'))
+        for invalid in (sql + ' LIMIT 50', 'SELECT COUNT(*) FROM sample_events',
+                        'SELECT reading FROM sample_events'):
+            with self.subTest(invalid=invalid), self.assertRaises(DomainError):
+                professional_shape(invalid, self.m.store, complete_dataset=True)
+
+        def dataset_plan(query, identifier, service=None):
+            shape = professional_shape(query, self.m.store, complete_dataset=True)
+            self.assertNotIn(' LIMIT ', shape['sql'])
+            clock = datetime.now(timezone.utc)
+            demand = self.m.intake.save({'title': 'Research dataset', 'object_scope': 'Cohort filter',
+                'time_start': (clock - timedelta(minutes=1)).isoformat(),
+                'time_end': (clock + timedelta(days=1)).isoformat(),
+                'deadline': (clock + timedelta(days=1)).isoformat(), 'purpose': 'research',
+                'quality': '完整', 'delivery': '对象级',
+                'service_ids': [service['id']] if service else [],
+                'execution_constraints': workbench_policy(shape)}, 'demo-platform')
+            spec = self.m.intake.confirm(demand['id'], {'expected_version': demand['version'],
+                'confirmations': dict.fromkeys(('content', 'attachments', 'gaps', 'execution_constraints'), True),
+                'note': 'Read-only research query reviewed', 'query_sql_confirmed': True,
+                'query_draft': shape['sql']}, 'demo-platform')
+            flow = {'id': identifier, 'query_mode': 'professional', 'query_draft': shape['sql'],
+                    'resources': [{**table, 'review_status': 'human_confirmed'} for table in shape['tables']]}
+            with self.assertRaisesRegex(DomainError, '数据集交付方式'):
+                create_field_plan(self.app.state.runtime, flow, spec, 'demo-platform')
+            service_reference = ({'id': service['id'], 'version': service['version']}
+                                 if service else {'id': None})
+            _, plan, _ = create_field_plan(self.app.state.runtime,
+                {**flow, 'dataset_service': service_reference}, spec, 'demo-platform')
+            return plan
+
+        reviewed = professional_shape(sql, self.m.store, complete_dataset=True)
+        definitions = library.confirmed()
+        service = self.m.store.save('service', 'SVC-DATASET-FIXTURE', {
+            'name': 'Research dataset', 'lifecycle': 'published',
+            'source_objects': [table['id'] for table in reviewed['tables']],
+            'dataset_definition': {'sql': reviewed['sql'],
+                'bindings': {field_id: [self.m.store.require('object', field_id)['version'],
+                                        definitions[field_id]['version']] for field_id in reviewed['fields']}},
+        }, 0, 'demo-platform', 'Reviewed fixture')
+        plan = dataset_plan(sql, 'DATASET-A', service)
+        grant = self.grant(plan)
+        self.assertEqual(grant['max_rows'], DATASET_MAX_ROWS)
+        job = self.execute(plan, grant)
+        self.assertEqual(job['state'], 'success', job.get('error'))
+        delivered = self.e.delivery.read(job['delivery_id'], 'demo-platform', plan)
+        result = delivered['result']
+        self.assertEqual(result['notice'], COMPLETE_DATASET_NOTICE)
+        self.assertEqual(result['rows'], [[i, 'east'] for i in range(DATASET_MAX_ROWS)])
+        self.assertEqual(delivered['receipt']['service_versions'], {service['id']: service['version']})
+        queued = self.e.submit(plan['id'], plan['version'], grant['id'], 'demo-platform')
+        self.m.store.save('service', service['id'], {**service, 'lifecycle': 'retired'},
+                          service['version'], 'demo-platform', 'Retired fixture')
+        retired = self.e.run(queued)
+        self.assertEqual(retired['state'], 'failed')
+        self.assertIsNone(retired['delivery_id'])
+        self.assertIn('服务版本已变化或退出', retired['error'])
+        overflow = dataset_plan(statement + "e.cohort IN ('A', 'B')", 'DATASET-OVERFLOW')
+        job = self.execute(overflow, self.grant(overflow))
+        self.assertEqual(job['state'], 'failed')
+        self.assertIsNone(job['delivery_id'])
+        self.assertIn('完整数据集的授权上限', job['error'])
 
     def test_confirmed_scope_and_dates_filter_source_before_aggregation(self):
         plan = self.plan()

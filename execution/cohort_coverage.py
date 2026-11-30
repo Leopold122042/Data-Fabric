@@ -9,11 +9,16 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date
 
+from contracts.execution.constraints import QUERY_MAX_ROWS
 from platform_core.storage import DomainError
 
 
 COVERAGE_COLUMNS = {'statistic': 'string', 'value': 'number', 'unit': 'string'}
 COVERAGE_COLUMN_LABELS = {'statistic': '统计项', 'value': '结果', 'unit': '单位'}
+HBA1C_DATASET_COLUMNS = {'admission_time': 'string', 'dept': 'string', 'has_result': 'boolean',
+                         'value_num': 'number', 'unit': 'string'}
+HBA1C_DATASET_LABELS = {'admission_time': '就诊日期', 'dept': '就诊科室', 'has_result': '是否有有效 HbA1c 结果',
+                        'value_num': 'HbA1c 结果数值', 'unit': '结果单位'}
 
 _TOTAL = '入组就诊数'
 _PEOPLE = '入组去重患者数'
@@ -58,11 +63,11 @@ METRIC_LABELS = frozenset({
 _PARAMETERS = {'diagnosis_prefix', 'lab_code', 'start_date', 'end_date', 'department'}
 _DATE_LABELS = {'start_date': '开始日期', 'end_date': '结束日期'}
 
-# A single read statement preserves the cohort even when a visit lacks a
-# result. Only a temporary patient rank, measurement and unit leave SQLite.
-_QUERY = """
+# Both products preserve the cohort, including visits without results. The query
+# variants below explicitly project the fields permitted for each product.
+_VISIT_CTES = """
 WITH cohort AS (
-    SELECT visit_id, patient_id
+    SELECT visit_id, patient_id, date(admission_time) AS admission_day, dept
     FROM main.visit
     WHERE substr(upper(trim(diagnosis_code)), 1, length(:diagnosis_prefix)) = :diagnosis_prefix
       AND (:department IS NULL OR dept = :department)
@@ -82,10 +87,19 @@ WITH cohort AS (
       AND typeof(r.value_num) IN ('integer', 'real')
       AND r.value_num BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
 )
+"""
+_QUERY = _VISIT_CTES + """
 SELECT CASE WHEN trim(c.patient_id) <> '' THEN dense_rank() OVER (ORDER BY c.patient_id) END,
        r.value_num, r.unit
 FROM cohort AS c
 LEFT JOIN candidates AS r ON r.visit_id = c.visit_id AND r.preference = 1
+"""
+_DATASET_QUERY = _VISIT_CTES + """
+SELECT c.admission_day, c.dept, r.value_num IS NOT NULL, r.value_num, r.unit
+FROM cohort AS c
+LEFT JOIN candidates AS r ON r.visit_id = c.visit_id AND r.preference = 1
+ORDER BY c.admission_day, c.visit_id
+LIMIT :row_budget
 """
 
 
@@ -121,7 +135,14 @@ def validate_coverage_params(params):
     return normalized
 
 
-def _read_visits(runtime, params):
+def validate_hba1c_dataset_params(params):
+    if not isinstance(params, dict) or set(params) - {'start_date', 'end_date', 'department'}:
+        raise DomainError('HbA1c 数据集只接受已登记的日期和科室条件')
+    checked = validate_coverage_params({**params, 'diagnosis_prefix': 'E11', 'lab_code': 'HBA1C'})
+    return {name: checked[name] for name in params}
+
+
+def _read_visits(runtime, params, query=_QUERY):
     sources = runtime.management.catalog.sources
     try:
         his_path = sources.resolve_path('his.db')
@@ -135,9 +156,21 @@ def _read_visits(runtime, params):
             db.execute('PRAGMA query_only=ON')
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             args = dict.fromkeys(_PARAMETERS) | params
-            return db.execute(_QUERY, args).fetchall()
+            return db.execute(query, args).fetchall()
     except sqlite3.Error:
         raise DomainError('就诊检验数据无法读取，请核对源表结构或缩小统计范围', 503) from None
+
+
+def run_hba1c_dataset(runtime, params):
+    checked = validate_hba1c_dataset_params(params)
+    records = _read_visits(runtime, {**checked, 'diagnosis_prefix': 'E11', 'lab_code': 'HBA1C',
+                                     'row_budget': QUERY_MAX_ROWS + 1}, _DATASET_QUERY)
+    if len(records) > QUERY_MAX_ROWS:
+        raise DomainError(f'符合条件的就诊超过 {QUERY_MAX_ROWS} 次，请缩小日期范围或指定科室后再生成完整数据集', 409)
+    rows = [[admission_day, dept, bool(present), value, unit]
+            for admission_day, dept, present, value, unit in records]
+    return {'columns': list(HBA1C_DATASET_COLUMNS), 'rows': rows,
+            'scope': '本地合成 HIS 与 LIS · 2 型糖尿病就诊 · 同次最新有效 HbA1c', 'synced_at': None}
 
 
 def _people(records):

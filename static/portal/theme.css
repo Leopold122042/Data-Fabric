@@ -273,6 +273,11 @@
 .query-service-template {white-space: nowrap}
 .fabric-portal .composer-foot .query-service-hint {font-size: 12px; line-height: 1.5; color: var(--fabric-blue-hover)}
 .fabric-portal .composer-foot .query-service-status {font-size: 12px; color: var(--fabric-muted)}
+.composer-options .mini-check {margin-top: 2px}
+.dataset-parameters {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 8px}
+.dataset-parameters label, .dataset-service-dialog label {display: grid; gap: 5px; color: var(--fabric-ink); font-size: 12px}
+.dataset-parameters input {font-size: 12px}
+.builder-card .dataset-builder-note {margin: 8px 0 0}
 .composer-actions {display: flex; align-items: center; flex-wrap: wrap; gap: 10px}
 .fabric-portal .voice-button[aria-pressed="true"] {
   background: var(--fabric-sky);
@@ -461,6 +466,17 @@
 .result-code-link {display: grid; gap: 6px; font-size: 12px; color: var(--fabric-ink)}
 .result-code-link input {font-size: 12px}
 .result-code-actions {display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px}
+.dataset-service-dialog form {display: grid; gap: 10px}
+.dataset-service-dialog form > p, .dataset-service-dialog .result-code-actions {margin: 0}
+.dataset-service-dialog [role="alert"] {color: var(--fabric-blue-hover)}
+.dataset-service-dialog [role="alert"]:empty {display: none}
+.dataset-service-dialog .mini-check {display: flex; align-items: center; margin: 0}
+.dataset-dictionary {margin: 0; padding: 12px 22px}
+.dataset-dictionary li {margin-block: 6px; overflow-wrap: anywhere}
+.dataset-dictionary small {display: block; margin-top: 4px}
+.dataset-preview-pager {display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 10px 18px}
+.dataset-preview-pager[hidden] {display: none}
+.dataset-preview-pager span {font-size: .85rem}
 
 .assistant-details summary {color: var(--fabric-blue-hover); font-size: 13px}
 .assistant-details ol {margin: 14px 0; padding-inline-start: 22px}

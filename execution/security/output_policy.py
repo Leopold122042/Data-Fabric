@@ -6,6 +6,8 @@ check, not a substitute for the source classification and projection lineage.
 import re
 import unicodedata
 
+from contracts.execution.constraints import COMPLETE_DATASET_NOTICE
+
 
 def normalized(value):
     return unicodedata.normalize('NFKC', str(value)).casefold().strip()
@@ -43,6 +45,7 @@ METADATA_VALUES = {
         '部分分组未满足输出条件', '部分分组可能未满足输出条件',
         '本地对象级结果',
         '源库实时读取',
+        COMPLETE_DATASET_NOTICE,
     },
     'fixture': {'新建虚构样例；仅用于本地演示'},
 }
@@ -209,6 +212,14 @@ def _safe_content(value):
     return not any(pattern.search(value) for pattern in CONTENT_PATTERNS)
 
 
+def _reviewed_clinical_transform(output_name, rule, source):
+    projection = (output_name, rule.get('type'), source.get('source_id'), source.get('table'), source.get('name'))
+    return ((rule.get('transform') == 'hba1c_result_presence_v1'
+             and projection == ('has_result', 'boolean', 'lis', 'result', 'value_num'))
+            or (rule.get('transform') == 'hba1c_admission_date_v1'
+                and projection == ('admission_time', 'string', 'his', 'visit', 'admission_time')))
+
+
 def output_authorization_requirements(plan):
     """Return exact health and raw patient-ID fields requiring platform approval."""
     policy = policy_for(plan)
@@ -226,10 +237,12 @@ def output_authorization_requirements(plan):
             continue
         sources = rule.get('source_fields')
         if (not isinstance(sources, list) or len(sources) != 1
-                or not isinstance(sources[0], dict) or rule.get('transform')
-                or output_name != sources[0].get('name')):
+                or not isinstance(sources[0], dict)):
             return None
         source = sources[0]
+        if not ((not rule.get('transform') and output_name == source.get('name'))
+                or (classification == 'health' and _reviewed_clinical_transform(output_name, rule, source))):
+            return None
         field_id = source.get('id')
         if not isinstance(field_id, str) or not field_id:
             return None
@@ -302,8 +315,8 @@ def _safe_column(name, rule, origin, authorized_health_fields=(), authorized_ide
                 and isinstance(sources[0].get('id'), str)
                 and sources[0]['id'] in authorized_health_fields
                 and field_classification(sources[0]) == 'health'
-                and name == sources[0].get('name')
-                and rule.get('transform') is None
+                and ((name == sources[0].get('name') and rule.get('transform') is None)
+                     or _reviewed_clinical_transform(name, rule, sources[0]))
                 and rule.get('type') in ('string', 'integer', 'number', 'boolean'))
     if classification not in ('public', 'internal') or not sources:
         return False

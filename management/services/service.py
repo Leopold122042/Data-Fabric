@@ -16,10 +16,13 @@ def fingerprint(data):
 class Services:
     def __init__(self,store):self.store=store;self.validator=None;self.plan_reader=None;self.evidence=None
 
-    def save(self,body,actor):
+    def save(self,body,actor,*,dataset=False):
         if not str(body.get('name','')).strip():raise DomainError('服务名称必填')
         oid=body.get('id') or new_id('SVC');old=self.store.get('service',oid)
         if old and old.get('lifecycle') in ('published','review','trial','retired'):raise DomainError('请先进入调整状态；已退出服务不可修改',409)
+        if (not dataset and ('dataset_definition' in body or 'dataset_builtin' in body
+                or (old and (old.get('dataset_definition') or old.get('dataset_builtin'))))):
+            raise DomainError('请从数据集服务入口创建或编辑此服务')
         data={k:v for k,v in body.items() if k not in ('validation_id','validated','legacy_seed')}
         data['lifecycle']='draft';data['legacy_seed']=False
         result=self.store.save('service',oid,data,body.get('expected_version',0),actor,'编辑服务草稿')

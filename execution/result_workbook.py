@@ -1,5 +1,6 @@
 """Serialize a projected query result to one Excel worksheet."""
 
+from collections import Counter
 from collections.abc import Mapping
 from io import BytesIO
 from math import isfinite
@@ -26,7 +27,7 @@ def _write_cell(cell, value):
         raise DomainError('结果包含无法写入 Excel 的值', 422)
 
 
-def result_workbook(result, *, labels: Mapping[str, str] | None = None) -> bytes:
+def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None) -> bytes:
     """Encode the table already projected for the caller's account."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -43,13 +44,19 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None) -> bytes
 
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = '查询结果'
+    sheet.title = '数据集' if dataset else '查询结果'
     sheet.freeze_panes = 'A2'
     heading_font = Font(bold=True, color='FFFFFF')
     heading_fill = PatternFill(fill_type='solid', fgColor='224869')
-    for index, name in enumerate(columns, 1):
+    def header(name):
         label = labels.get(name) if labels else None
-        label = label if isinstance(label, str) and label else name
+        return label if isinstance(label, str) and label else name
+
+    headings = Counter(header(name).casefold() for name in columns)
+    for index, name in enumerate(columns, 1):
+        label = header(name)
+        if dataset and headings[label.casefold()] > 1:
+            label = f'{label}（{name}）'
         cell = sheet.cell(1, index)
         _write_cell(cell, label)
         cell.font = heading_font
@@ -64,6 +71,41 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None) -> bytes
 
     if rows:
         sheet.auto_filter.ref = sheet.dimensions
+    if dataset:
+        notes = workbook.create_sheet('取数说明')
+        notes.freeze_panes = 'B2'
+        notes.column_dimensions['A'].width = 22
+        notes.column_dimensions['B'].width = 96
+        joins = dataset.get('joins', [])
+        filters = dataset.get('filters', [])
+        metadata_rows = [
+            ('项目', '内容'),
+            ('数据集', dataset['name']),
+            ('服务版本', dataset.get('version')),
+            ('生成时间', dataset.get('issued_at')),
+            ('结果行数', len(rows)),
+            ('数据粒度', dataset['grain']),
+            ('数据来源', '、'.join(dataset.get('sources', []))),
+            ('关联规则', '\n'.join(
+                link if isinstance(link, str) else
+                f'{link["from_table"]}.{link["from_field"]} = {link["to_table"]}.{link["to_field"]}'
+                for link in joins)),
+            ('筛选条件', '\n'.join(f'{item["field"]} {item["op"]} {item["value"]}' for item in filters)),
+            ('空值处理', dataset.get('missing_values')),
+        ]
+        metadata_rows.extend((f'{column["label"]}（{column["name"]}）', ' · '.join(value for value in
+                              (column.get('definition'), column.get('type'), column.get('source')) if value))
+                             for column in dataset.get('columns', []) if column['name'] in columns)
+        from openpyxl.styles import Alignment
+
+        for row_index, values in enumerate(metadata_rows, 1):
+            for column_index, value in enumerate(values, 1):
+                cell = notes.cell(row_index, column_index)
+                _write_cell(cell, value)
+                cell.alignment = Alignment(vertical='top', wrap_text=True)
+                if row_index == 1:
+                    cell.font = heading_font
+                    cell.fill = heading_fill
     with BytesIO() as output:
         workbook.save(output)
         return output.getvalue()

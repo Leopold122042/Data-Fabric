@@ -306,6 +306,12 @@ def create_router(runtime,identity):
                 raise DomainError('只能复用全部来源服务均属于本方的组合',403)
         return m.services.compose(body,user['id'])
 
+    @router.post('/dataset-services')
+    async def save_dataset(request:Request):
+        principal=who(request,action='service.create')
+        from management.services.datasets import save_dataset_service
+        return save_dataset_service(runtime,await request.json(),principal)
+
     @router.post('/designs')
     async def designs(request:Request):
         user=who(request,action='external_design.create');return m.register_design(await request.json(),user['id'])
@@ -1086,8 +1092,12 @@ def create_router(runtime,identity):
                 flow['version'],user['id'],'用户读取受控查询交付结果')
         grant=runtime.execution.store.require('grant',delivery['grant_id'])
         response.headers['Cache-Control']='no-store'
+        permissions=download_permissions(plan,user)
+        if flow.get('dataset_service'):
+            permissions={**permissions,'can_download':permissions['can_download'] and level_for(user)>=2,
+                         'can_share':False}
         return {'flow':flow,'delivery_id':delivery['id'],
-                **download_permissions(plan,user),
+                **permissions,
                 'result':project_result(delivery['result'],user,grant.get('min_group_size',5),
                                         calculation=plan.get('execution_policy',{}).get('calculation')),
                 'issued_at':delivery['receipt']['issued_at'],'expires_at':delivery['receipt']['expires_at'],

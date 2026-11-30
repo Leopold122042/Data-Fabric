@@ -401,9 +401,7 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(ready['state'], 'waiting_manual_spec_confirmation')
         self.assertNotIn('job_id', ready)
 
-    def test_assistant_coverage_uses_same_visit_and_delivers_aggregate(self):
-        from management.catalog.cohort_coverage import COVERAGE_SERVICE, register_coverage_service
-
+    def _install_coverage_demo(self):
         with closing(sqlite3.connect(self.data/'his.db')) as db, db:
             db.execute('CREATE TABLE visit (visit_id INTEGER PRIMARY KEY, patient_id TEXT, '
                        'diagnosis_code TEXT, admission_time TEXT, dept TEXT)')
@@ -425,6 +423,13 @@ class SemanticQueryTest(PortalTest):
                            [('T13','HBA1C',7.2,'%'),('BAD8','HBA1C',8.2,'%'),('T1-NEW','HBA1C',5.0,'%')])
         for source in ('his','lis'):
             self.m.catalog.ingest(source,SQLiteSource(self.data/(source+'.db')).snapshot())
+        for field in self.m.catalog.objects(kind='field'):
+            if (field['source_id'],field['table'],field['name']) in {
+                ('his','visit','admission_time'),('his','visit','dept'),
+                ('lis','result','value_num'),('lis','result','unit'),
+            }:
+                self.m.catalog.annotate(field['id'],{'expected_version':field['version'],
+                    'classification':'health'},'demo-platform')
         library=FieldLibrary(self.m.store)
         library.sync()
         for field in library.items():
@@ -434,6 +439,11 @@ class SemanticQueryTest(PortalTest):
                 'definition':'Synthetic research fixture','basis':'Test catalog'},'demo-platform')
             library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'Fixture reviewed'},
                          'demo-platform',confirm=True)
+
+    def test_assistant_coverage_uses_same_visit_and_delivers_aggregate(self):
+        from management.catalog.cohort_coverage import COVERAGE_SERVICE, register_coverage_service
+
+        self._install_coverage_demo()
         register_coverage_service(self.runtime)
         reader=self.client.get('/api/portal/services',headers={'X-Demo-Role':'requester'})
         self.assertEqual(reader.status_code,200,reader.text)
@@ -484,6 +494,55 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(result['columns'],['statistic','value','unit'])
         self.assertEqual([row[1] for row in result['rows'][:7]],[12,12,6,6,6,6,50.0])
         self.assertEqual(next(row[1] for row in result['rows'] if '中位数' in row[0]),6.5)
+
+    def test_hba1c_dataset_delivers_complete_authorized_encounters(self):
+        from execution.security.output_policy import output_authorization_requirements
+        from management.catalog.cohort_coverage import HBA1C_DATASET_SERVICE, register_hba1c_dataset_service
+
+        self._install_coverage_demo()
+        register_hba1c_dataset_service(self.runtime)
+        validation = self.post('/api/management/services/'+HBA1C_DATASET_SERVICE+'/validate',{})
+        self.assertTrue(validation['passed'],validation['checks'])
+        self.assertNotIn('rows',validation)
+        request = {'text': '生成 2025 年内科就诊的 HbA1c 数据集', 'service_id': HBA1C_DATASET_SERVICE,
+                   'dataset_parameters': {'start_date':'2025-01-01','end_date':'2025-12-31','department':'内科'}}
+        denied = self.client.post('/api/portal/queries',json=request,headers={'X-Demo-Role':'requester'})
+        self.assertEqual(denied.status_code,403)
+        with patch('management.intake.semantic_query.interpret') as model:
+            preview = self.post('/api/portal/queries',request)['flow']
+            model.assert_not_called()
+        self.assertEqual(preview['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',preview)
+        url = '/api/portal/queries/' + preview['id']
+        flow = self.post(url+'/execute',{'confirmed':True,'expected_version':preview['version']})['flow']
+        plan = self.e.get(flow['execution_plan_id'],flow['execution_plan_version'])
+        self.assertEqual(plan['circulation_mode'],'controlled_compute')
+        required = output_authorization_requirements(plan)
+        self.assertIn('value_num',{item['field_name'] for item in required['health'].values()})
+        self.assertFalse(required['identifier'])
+        job = self.e.run(self.e.store.require('job',flow['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        self.client.get(url,headers={'X-Demo-Role':'platform'})
+        result = self.post(url+'/result',{})['result']
+        self.assertEqual(result['notice'],'完整数据集')
+        self.assertEqual(result['columns'],['admission_time','dept','has_result','value_num','unit'])
+        self.assertEqual(len(result['rows']),12)
+        self.assertEqual(sum(row[2] for row in result['rows']),6)
+        self.assertEqual(result['rows'][0],['2025-06-01','内科',True,5.0,'%'])
+        self.assertEqual(result['rows'][7],['2025-06-01','内科',False,None,None])
+
+    def test_hba1c_dataset_refuses_partial_delivery_over_row_budget(self):
+        from contracts.execution.constraints import QUERY_MAX_ROWS
+        from execution.cohort_coverage import run_hba1c_dataset
+
+        self._install_coverage_demo()
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany('INSERT INTO visit VALUES (?,?,?,?,?)',[
+                (index,f'X{index}','E11','2025-06-01 08:00','内科')
+                for index in range(1000,1000 + QUERY_MAX_ROWS)
+            ])
+        with self.assertRaisesRegex(DomainError,r'超过 '+str(QUERY_MAX_ROWS)):
+            run_hba1c_dataset(self.runtime,{'department':'内科'})
 
     def test_operations_services_require_review_and_read_the_bound_source(self):
         from management.catalog.operations_statistics import OPERATIONS_RECIPES, register_operations_services

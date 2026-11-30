@@ -6,7 +6,7 @@ import medsim
 from platform_core.storage import DomainError,new_id
 from execution.query.expressions import compile_expression,mapping_expression
 from execution.security.output_policy import field_type,field_classification
-from contracts.execution.constraints import validate_calculation
+from contracts.execution.constraints import COMPLETE_DATASET_NOTICE, DATASET_MAX_ROWS, QUERY_MAX_ROWS, validate_calculation
 from management.intake.calculations import person_identifier, summary_count_kind, SUMMARY_SCOPES, validate_summary_scope
 from contracts.execution.filters import bind_filter, filter_values
 
@@ -79,7 +79,7 @@ def load_emr(db,path,table,fields,deadline,candidate_ids=()):
 
 class Queries:
     def __init__(self,management,store):self.management,self.store=management,store
-    def define(self,body,actor):
+    def define(self,body,actor,*,complete_dataset=False):
         selected=list(body.get('fields',[]));mapping_versions={};projections={};joins=list(body.get('joins',[]))
         for cid in body.get('concept_ids',[]):
             resolved=self.management.semantic.resolve(cid)
@@ -165,11 +165,12 @@ class Queries:
                 raise DomainError('人数汇总仅可使用已登记的汇总视图')
             data['calculation']=calculation
         if 'row_limit' in body or 'order_by' in body:
-            row_limit=body.get('row_limit',200);ordering=body.get('order_by',[])
+            row_limit=body.get('row_limit',QUERY_MAX_ROWS);ordering=body.get('order_by',[])
             analytic=data.get('calculation',{}).get('kind')=='analysis'
+            row_cap=DATASET_MAX_ROWS if complete_dataset else QUERY_MAX_ROWS
             if ((data['output_mode']!='object' and not analytic) or (analytic and ordering)
-                    or type(row_limit) is not int or not 1<=row_limit<=200):
-                raise DomainError('返回条数为1至200，组合统计按分组字段排序')
+                    or type(row_limit) is not int or not 1<=row_limit<=row_cap):
+                raise DomainError(f'返回条数为1至{row_cap}，组合统计按分组字段排序')
             if not isinstance(ordering,list) or len(ordering)>10:
                 raise DomainError('排序字段最多10个')
             for item in ordering:
@@ -178,6 +179,11 @@ class Queries:
                         or type(item['nulls_first']) is not bool):
                     raise DomainError('排序字段或方向不合法')
             data.update(row_limit=row_limit,order_by=ordering)
+        if complete_dataset:
+            if (data['output_mode']!='object' or data.get('calculation') or not data.get('row_limit')
+                    or not output_fields or projections or pseudonymize_fields):
+                raise DomainError('完整数据集需要已选定的原始目录字段和对象级行数预算')
+            data['complete_dataset']=True
         if pseudonymize_fields:
             if data['output_mode']!='object':raise DomainError('患者伪名ID只允许对象级受控输出')
             by_id={f['id']:f for f in fields}
@@ -295,7 +301,7 @@ class Queries:
             'source_id':source_id,'table':table,'connector':'doris' if remote else 'local',
             'pushed_filters':len(conditions)}]}
 
-    def execute(self,view,mode,min_group=5,constraints=None,max_rows=200,authorized_health_fields=(),
+    def execute(self,view,mode,min_group=5,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
                 authorized_identifier_fields=()):
         import duckdb
         if mode!=view['output_mode']:raise DomainError('视图输出粒度与授权不一致',403)
@@ -303,10 +309,18 @@ class Queries:
         constraints=constraints or {}
         calculation=view.get('calculation')
         analytic=(calculation or {}).get('kind')=='analysis'
+        complete_dataset=view.get('complete_dataset') is True
+        requested_limit=view.get('row_limit')
+        if complete_dataset != (constraints.get('complete_dataset') is True):
+            raise DomainError('视图的数据集完整交付要求与授权查询条件不一致',403)
+        if complete_dataset and (mode!='object' or calculation or not constraints.get('filters')
+                or type(requested_limit) is not int or not 1<=requested_limit<=DATASET_MAX_ROWS):
+            raise DomainError('完整数据集的筛选或交付预算无效',403)
         if calculation and not analytic and len(sources)==1:
             return self.calculate(view,sources,constraints,min_group)
-        requested_limit=view.get('row_limit')
-        if requested_limit and requested_limit>max_rows:raise DomainError('查询条数超过当前授权上限',403)
+        if not complete_dataset and requested_limit and requested_limit>max_rows:
+            raise DomainError('查询条数超过当前授权上限',403)
+        row_budget=min(requested_limit,max_rows) if complete_dataset else min(QUERY_MAX_ROWS,max_rows)
         selective_fields={condition['field'] for condition in view['filters']+constraints.get('filters',[])}
         if constraints.get('time_field'):selective_fields.add(constraints['time_field'])
         sources.sort(key=lambda source:(
@@ -408,7 +422,8 @@ class Queries:
                 if sid.startswith('doris-'):
                     remote_order=[]
                     remote_limit=source_budget+1
-                    if mode=='object' and len(sources)==1 and requested_limit and not view.get('distinct'):
+                    if (mode=='object' and len(sources)==1 and requested_limit
+                            and not view.get('distinct') and not complete_dataset):
                         remote_order=[(byid[item['field']]['name'],item['direction'],item['nulls_first'])
                                       for item in view.get('order_by',[])]
                         remote_limit=requested_limit
@@ -476,7 +491,7 @@ class Queries:
             if view.get('order_by'):
                 sql+=' ORDER BY '+','.join(locations[item['field']]+' '+item['direction'].upper()+
                     (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST') for item in view['order_by'])
-            sql+=' LIMIT '+str(requested_limit or 201)
+            sql+=' LIMIT '+str(row_budget+1 if complete_dataset else requested_limit or QUERY_MAX_ROWS+1)
             if analytic:
                 sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201)
             physical_plan=con.execute('EXPLAIN '+sql,bound).fetchall()[-1][-1]
@@ -484,7 +499,10 @@ class Queries:
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()
             try:cursor=con.execute(sql,bound);rows=cursor.fetchall();columns=[x[0] for x in cursor.description]
             finally:timer.cancel()
-            if len(rows)>min(200,max_rows):raise DomainError('结果超过本次授权行数或交付预算，请缩小查询范围')
+            if len(rows)>row_budget:
+                if complete_dataset:
+                    raise DomainError(f'筛选结果超过完整数据集的授权上限 {row_budget} 条，请缩小日期或业务范围后重新执行',409)
+                raise DomainError('结果超过本次授权行数或交付预算，请缩小查询范围')
             output_rows=[list(r) for r in rows]
             if pseudonymize_fields:
                 for field_id in pseudonymize_fields:
@@ -492,6 +510,8 @@ class Queries:
                     index=selected.index(field_id)
                     output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
             result={'columns':columns,'rows':output_rows,'notice':'部分分组可能未满足输出条件' if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
+            if complete_dataset:
+                result['notice']=COMPLETE_DATASET_NOTICE
             if not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
                     authorized_identifier_fields=authorized_identifier_fields):
                 raise DomainError('查询输出未通过字段分类或敏感内容检查，未缓存结果',403)

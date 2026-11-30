@@ -236,12 +236,23 @@ def field_query_shape(sql, catalog_store, approved_resource_ids=()):
 
 
 def create_field_plan(runtime,flow,specification,actor):
-    """Create a fixed plan for one catalog field; never read source rows here."""
+    """Create a fixed plan for confirmed catalog fields; never read source rows here."""
     spec_body=specification.get('specification') or {};policy=spec_body.get('execution_constraints') or {}
     scope=policy.get('scope') or {}
     expected_outputs=policy.get('field_outputs') or ([policy.get('field_output')] if policy.get('field_output') else [])
     calculation=policy.get('calculation')
     mode=policy.get('output_mode')
+    dataset = flow.get('dataset_service')
+    complete_dataset = isinstance(dataset, dict) and bool(dataset)
+    if (complete_dataset != (policy.get('complete_dataset') is True)
+            or (complete_dataset and flow.get('query_mode') not in ('professional','semantic'))):
+        raise DomainError('数据集交付方式与已确认规格不一致',403)
+    dataset_ref = None
+    if complete_dataset and dataset.get('id') is not None:
+        if (not isinstance(dataset['id'], str) or not dataset['id']
+                or type(dataset.get('version')) is not int):
+            raise DomainError('数据集服务缺少已确认版本',403)
+        dataset_ref = {'id':dataset['id'], 'version':dataset['version']}
     if not (scope.get('kind')=='lookup' and mode=='object' and expected_outputs
             or scope.get('kind')=='aggregate_lookup' and mode=='aggregate' and calculation):
         raise DomainError('先确认精确匹配和输出字段规格，才能生成固定方案',409)
@@ -249,14 +260,16 @@ def create_field_plan(runtime,flow,specification,actor):
         if item.get('review_status')=='human_confirmed']
     if flow.get('query_mode') in ('professional','semantic'):
         from management.intake.professional import professional_shape
-        shape=professional_shape(spec_body.get('query_draft'),runtime.management.store)
+        shape=professional_shape(spec_body.get('query_draft'),runtime.management.store,
+                                 complete_dataset=complete_dataset)
         if not {table['id'] for table in shape['tables']}<=set(approved_ids):
             raise DomainError('专业查询表尚未确认',409)
     else:
         shape=field_query_shape(spec_body.get('query_draft'),runtime.management.store,approved_ids)
     if (scope.get('filters')!=shape['filters'] or calculation!=shape.get('calculation')
             or policy.get('max_rows',0)<shape['max_rows']
-            or set(expected_outputs)!={field['id'] for field in shape['output_fields']}):
+            or set(expected_outputs)!={field['id'] for field in shape['output_fields']}
+            or (complete_dataset and flow.get('query_draft')!=shape['sql'])):
         raise DomainError('规格范围或行数上限与已确认SQL不一致',403)
     view_id='VIEW-'+flow['id']+'-FIELD';old_view=runtime.execution.store.get('view',view_id)
     view_body={'id':view_id,'expected_version':old_view['version'] if old_view else 0,
@@ -282,10 +295,12 @@ def create_field_plan(runtime,flow,specification,actor):
         and old_view.get('projections')=={} and old_view.get('output_mode')==mode
         and old_view.get('calculation')==calculation
         and old_view.get('join_validation')==view_body.get('join_validation')
+        and bool(old_view.get('complete_dataset'))==complete_dataset
         and old_view.get('distinct')==view_body.get('distinct')
         and old_view.get('order_by')==view_body.get('order_by')
         and old_view.get('row_limit')==view_body.get('row_limit'))
-    view=old_view if view_matches else runtime.execution.queries.define(view_body,actor)
+    view=old_view if view_matches else runtime.execution.queries.define(
+        view_body,actor,complete_dataset=complete_dataset)
     plan_id='PLAN-'+flow['id']+'-FIELD';old_plan=runtime.execution.store.get('plan',plan_id)
     from contracts.execution.constraints import normalize,fingerprint
     policy_digest=fingerprint(normalize(spec_body));old_nodes=(old_plan or {}).get('nodes',[])
@@ -297,6 +312,7 @@ def create_field_plan(runtime,flow,specification,actor):
         and old_plan.get('spec_version')==specification['version']
         and old_plan.get('view_versions',{}).get(view['id'])==view['version']
         and old_plan.get('output_mode')==mode
+        and old_plan.get('service_versions')==({dataset_ref['id']:dataset_ref['version']} if dataset_ref else {})
         and old_plan.get('execution_policy_digest')==policy_digest
         and old_plan.get('output_node')=='field-lookup'
         and len(old_nodes)==1 and old_nodes[0].get('operation')=='view'
@@ -309,5 +325,5 @@ def create_field_plan(runtime,flow,specification,actor):
         'output_mode':mode,'circulation_mode':policy.get('circulation_modes',['controlled_compute'])[0],
         'quality_min_complete':policy.get('quality_min_complete',1),
         'nodes':[{'id':'field-lookup','operation':'view','view_id':view['id'],'depends_on':[],'params':{}}],
-        'output_node':'field-lookup'},actor)
+        'output_node':'field-lookup'},actor,**({'dataset_service':dataset_ref} if dataset_ref else {}))
     return view,plan,shape

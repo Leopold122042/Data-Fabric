@@ -80,6 +80,11 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
               for column in step.get('outputs', [])}
     labels.update({column['name']:column['label']
                    for column in (flow.get('professional_preview') or {}).get('analysis_columns', [])})
+    if dataset := flow.get('dataset_service'):
+        if anonymous or level_for(principal) < 2:
+            raise DomainError('当前账户仅可查看授权范围内的统计，无法下载完整数据集', 403)
+        labels.update({column['name']: column['label'] for column in dataset['columns']})
+        delivery = {**delivery, 'dataset_metadata': {**dataset, 'issued_at': delivery['receipt']['issued_at']}}
     return delivery, result, labels
 
 

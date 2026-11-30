@@ -196,7 +196,7 @@ def person_count_field(store, start, required, tables, fields, visible_tables, s
     raise DomainError('已在可用目录中查找人员标识，缺少连接当前数据集与人员表的已登记关联。',409)
 
 
-def compile_intent(intent, store, visible_tables=None):
+def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False):
     from sqlglot import exp
     if 'analysis' in intent:
         from management.intake.analysis import normalize_analysis_intent
@@ -231,6 +231,8 @@ def compile_intent(intent, store, visible_tables=None):
     selection=intent.get('selection') or ('latest' if re.search('最近|最新',intent['summary']) else 'records')
     analytical=selection=='analysis'
     aggregate=selection in ('count','count_people','analysis')
+    if complete_dataset and (aggregate or selection != 'records' or intent['limit'] != 200):
+        raise DomainError('科研数据集需要明确范围内的完整明细。请指定时间或业务条件；指定前几条或汇总请使用普通查询。')
     if 'analysis' in intent and not analytical:
         raise DomainError('包含分组或计算量的意图需要使用组合统计')
     if not aggregate and selection not in ('records','latest','earliest'):
@@ -343,9 +345,10 @@ def compile_intent(intent, store, visible_tables=None):
                           expression=exp.column(rfield['name'],table=name,quoted=True)),join_type='INNER')
     if predicates:query=query.where(exp.and_(*predicates))
     if groups:query=query.group_by(*groups)
-    query=query.limit(1 if aggregate and not groups else intent['limit'])
+    if not complete_dataset:
+        query=query.limit(1 if aggregate and not groups else intent['limit'])
     if ordering:query=query.order_by(*ordering)
-    return professional_shape(query.sql(dialect='duckdb'),store)
+    return professional_shape(query.sql(dialect='duckdb'),store,complete_dataset=complete_dataset)
 
 
 def supported_diabetes_services(catalog):
@@ -708,10 +711,14 @@ def route_choices(preferred, reason):
 
 
 def prepare(runtime, text, actor, catalog, existing=None, provider=None, permission_context=None,
-            selected_intent=None, clarifications=(), recorded_by=None, tools=(), requested_service_id=None):
+            selected_intent=None, clarifications=(), recorded_by=None, tools=(), requested_service_id=None,
+            complete_dataset=False):
     from management.intake.assistant_services import PLAN_ROUTE_KEY, PLAN_ROUTE_LABELS, PlanRouteConflict
 
     store=runtime.management.store
+    complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service'))
+    if complete_dataset:
+        tools=[tool for tool in tools if tool.get('dataset_builtin')]
     requested_service_id=requested_service_id or (existing or {}).get('requested_service_id')
     if requested_service_id:
         tools=[tool for tool in tools if tool['id']==requested_service_id]
@@ -737,13 +744,13 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         pair=[field['table']+'.'+field['name'] for field in fields]
         for field in fields:
             by_id[field['parent_id']]['confirmed_links'].append(pair)
-    use_preset=selected_intent is None and not clarifications and not requested_service_id
-    preset,options=diabetes_details_question(text,catalog,clarifications) if selected_intent is None and not requested_service_id else (None,[])
+    use_preset=selected_intent is None and not clarifications and not requested_service_id and not complete_dataset
+    preset,options=diabetes_details_question(text,catalog,clarifications) if selected_intent is None and not requested_service_id and not complete_dataset else (None,[])
     stop_reason=None
     option_catalog=catalog
     # A bare coding system does not select a diagnosis or add a filter.
     coding_system_only=all(re.fullmatch(r'ICD[\s‑–—-]*10[。 ]*',item['answer'],re.I) for item in clarifications)
-    if selected_intent is None and not preset and not requested_service_id and coding_system_only:
+    if selected_intent is None and not preset and not requested_service_id and coding_system_only and not complete_dataset:
         diagnosis=diagnosis_request(text,QUERY_VERBS,PEOPLE_MEASURE,PEOPLE_TOTAL)
         if diagnosis:
             def validate_count(intent):
@@ -774,7 +781,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             raise DomainError('当前账户可用目录已变化，请重新发起这项统计。',409)
         intent=selected_intent
         try:
-            shape=compile_intent(intent,store,set(by_id))
+            shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
                 raise DomainError('当前目录无法按已选择的口径生成查询，请重新选择。',409)
         except (FieldReferenceChoice,JoinPathChoice) as exc:
@@ -790,7 +797,9 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                          if not any(ref.split('.',1)[0] in fixed_cohort_tables for ref in link)]}
                         for table in catalog if table['name'] not in fixed_cohort_tables]
         model_table_ids={table['id'] for table in option_catalog}
-        feedback=None
+        feedback=('用户选择生成完整科研数据集。优先匹配口径完全一致的已登记数据集服务；否则使用明细 records。'
+                  '范围内保留全部行，limit 填默认 200。只在字段、关联、粒度或范围会改变结果且缺失时提问。'
+                  if complete_dataset else None)
         selected_route=next((route for item in reversed(clarifications) if item.get('decision_key')==PLAN_ROUTE_KEY
                              for route,label in PLAN_ROUTE_LABELS.items() if item.get('answer')==label),None)
         force_route=selected_route
@@ -826,7 +835,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     if force_route:
                         intent['execution_preference']='review'
                     return save_flow(runtime,text,actor,client,intent,steps,tools,existing,clarifications,recorded_by,
-                                     requested_service_id=requested_service_id)
+                                     requested_service_id=requested_service_id, complete_dataset=complete_dataset)
                 if intent.pop('service_steps', None):
                     raise PlanRouteConflict()
                 if force_route:
@@ -842,8 +851,8 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     break
                 # The model may identify the fields and still try to delegate a join.
                 intent,shape=try_link_resolution(intent,store,model_table_ids)
-                if not shape:
-                    shape=compile_intent(intent,store,model_table_ids)
+                if not shape or complete_dataset:
+                    shape=compile_intent(intent,store,model_table_ids,complete_dataset=complete_dataset)
                 if shape and re.search('多少人|几个人|患者人数|去重人数',text.split('\n')[0]):
                     calculation=shape.get('calculation') or {}
                     distinct_people=any(item['op']=='count_distinct' and person_identifier(
@@ -940,10 +949,19 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         verified=(f"当前账户为{permission_context.get('level','未知')}级；当前可见目录未形成唯一匹配。"
                   '尚未执行查询；仅凭目录结果无法区分权限范围外与字段未登记。')
     now=datetime.now(ZoneInfo('Asia/Shanghai')).date();end=now+timedelta(days=7)
-    policy=workbench_policy(shape) if shape else None
+    policy=workbench_policy(shape,allow_missing=complete_dataset) if shape else None
+    dataset_info=None
+    if complete_dataset:
+        from management.services.datasets import dataset_metadata
+
+        dataset_info={'id':None,'version':None,'name':'科研查询数据集',
+                      'grain':'每行是一条满足筛选和关联条件的结果'}
+        if shape:
+            dataset_info=dataset_metadata(shape,store,name=dataset_info['name'],grain=dataset_info['grain'])
     draft={'title':text.split('\n')[0][:80],'entry':'goal','object_scope':intent['summary'],
         'time_start':now.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
-        'purpose':'按用户需求查询数据','quality':'完整率' if shape and shape.get('analysis_columns') else '完整',
+        'purpose':'生成科研数据集' if complete_dataset else '按用户需求查询数据',
+        'quality':'完整率' if complete_dataset or (shape and shape.get('analysis_columns')) else '完整',
         'delivery':'汇总' if shape and shape.get('calculation') else '对象级',
         'execution_constraints':policy,'cost':'','attachments':[],'service_ids':[],
         'query_draft':shape['sql'] if shape else None}
@@ -961,6 +979,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     'candidates':[],'options':options or clarification_options(intent,i,store,option_catalog)}
                    for i,q in enumerate(questions)] if not stop_reason else [])
         data={'demand_id':demand['id'],'created_by':actor,'request_text':text,'query_mode':'semantic',
+            **({'dataset_service':dataset_info} if dataset_info else {}),
             **({'requested_service_id':requested_service_id} if requested_service_id else {}),
             'ai_provider':client.provider_id,'ai_model':client.model,
             'semantic_intent':intent,'user_guidance':guidance,'verified_guidance':verified,

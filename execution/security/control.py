@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import threading
 from platform_core.storage import DomainError, new_id, now
-from contracts.execution.constraints import fingerprint,instant,number
+from contracts.execution.constraints import DATASET_MAX_ROWS, QUERY_MAX_ROWS, fingerprint,instant,number
 
 
 def timestamp(value):
@@ -14,7 +14,8 @@ def timestamp(value):
 
 
 class Security:
-    def __init__(self,store):self.store=store;self.lock=threading.RLock();self.plan_validator=None
+    def __init__(self,store,*,catalog_store=None):
+        self.store=store;self.lock=threading.RLock();self.plan_validator=None;self.catalog_store=catalog_store
     def grant(self,body,actor,health_output_authorization=None,identifier_output_authorization=None,account_level=None):
         if self.store.environment!='demo':raise DomainError('真实授权适配器尚未接入，拒绝签发演示授权',503)
         if not all(body.get(k) for k in ('subject','purpose','plan_id','plan_version','expires_at')):raise DomainError('授权缺少主体、用途、方案版本或期限')
@@ -62,7 +63,8 @@ class Security:
         if timestamp(body['expires_at'])>instant(policy['deadline_at']):raise DomainError('授权期限不得超过规格交付时限',403)
         minimum=policy['min_group_size']
         min_group=number(body.get('min_group_size',minimum),'最小分组记录数',0,100000,True)
-        max_rows=number(body.get('max_rows',policy['max_rows']),'最大交付行数',1,200,True)
+        row_cap=DATASET_MAX_ROWS if policy.get('complete_dataset') is True else QUERY_MAX_ROWS
+        max_rows=number(body.get('max_rows',policy['max_rows']),'最大交付行数',1,row_cap,True)
         if min_group<minimum or max_rows>policy['max_rows']:raise DomainError('授权不得放宽规格的分组或行数限制',403)
         data={k:body[k] for k in ('subject','purpose','plan_id','plan_version','expires_at')}
         data.update(mode=mode,status='active',scope='local-demo',min_group_size=min_group,max_rows=max_rows,
@@ -122,7 +124,7 @@ class Security:
                 if grant.get('execution_policy_digest')!=plan.get('execution_policy_digest'):raise DomainError('授权缺少匹配的执行条件，请重新授权',403)
                 if self.plan_validator:self.plan_validator(plan)
                 from execution.constraints import verify_plan_policy
-                policy=verify_plan_policy(plan)
+                policy=verify_plan_policy(plan,catalog_store=self.catalog_store)
                 minimum=policy['min_group_size']
                 if timestamp(grant['expires_at'])>instant(policy['deadline_at']) or grant['max_rows']>policy['max_rows'] or grant['min_group_size']<minimum:
                     raise DomainError('授权放宽了规格的期限或输出限制',403)

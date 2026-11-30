@@ -16,7 +16,7 @@ class Execution:
     def __init__(self,runtime):
         self.runtime=runtime;self.management=runtime.management
         self.evidence=self.management.evidence;self.store=self.evidence.store
-        self.security=Security(self.store);self.delivery=Delivery(self.store,self.security);self.queries=Queries(self.management,self.store)
+        self.security=Security(self.store,catalog_store=self.management.store);self.delivery=Delivery(self.store,self.security);self.queries=Queries(self.management,self.store)
         self.lock=threading.RLock();self.security.lock=self.lock;self.stop=threading.Event();self.workers=[]
         self.security.plan_validator=self.current
     def start(self):
@@ -34,7 +34,7 @@ class Execution:
     def snapshot(self,kind,obj,dependencies):
         return self.management.register_design({'object_kind':kind,'object_id':obj['id'],'object_version':obj['version'],
             'environment':self.store.environment,'definition':obj,'dependencies':dependencies})
-    def plan(self,body,actor):
+    def plan(self,body,actor,*,dataset_service=None):
         sid=body.get('spec_id');spec=None
         if sid:
             spec=self.management.store.require('spec',sid,body.get('spec_version'))
@@ -71,6 +71,22 @@ class Execution:
         ids=[n.get('id') for n in nodes]
         if any(not isinstance(i,str) or not i for i in ids) or len(set(ids))!=len(ids):raise DomainError('节点编号为空或重复')
         services={};views={};compiled=[];output_policies={}
+        complete_dataset = bool(policy and policy.get('complete_dataset') is True)
+        if dataset_service is not None or complete_dataset:
+            service_ids = (spec['specification'].get('service_ids') or []) if spec else []
+            if dataset_service is not None:
+                if not complete_dataset or service_ids != [dataset_service['id']] or len(nodes) != 1:
+                    raise DomainError('数据集服务依赖与已确认规格不一致',403)
+                service = self.management.store.require('service',dataset_service['id'])
+                if (service.get('version') != dataset_service['version']
+                        or service.get('lifecycle') != 'published' or not service.get('dataset_definition')):
+                    raise DomainError('数据集服务版本已变化或退出，请重新确认服务',409)
+                from management.services.datasets import check_dataset_definition
+
+                check_dataset_definition(self.management.store, service)
+                services[service['id']] = service['version']
+            elif service_ids:
+                raise DomainError('完整数据集方案缺少对应的已确认服务版本',403)
         for n in nodes:
             service=view=None
             op=n.get('operation')
@@ -106,7 +122,7 @@ class Execution:
             compiled.append(node)
         if service_chain:
             ordered = ids
-            output_policies[ordered[-1]] = service_chain_output_policy(nodes)
+            output_policies[ordered[-1]] = service_chain_output_policy(nodes, self.management.store)
         else:
             ordered=[];pending=compiled.copy()
             while pending:
@@ -165,7 +181,7 @@ class Execution:
         if definition['circulation_mode'] not in ('controlled_compute','api','download'):raise DomainError('流通模式非法')
         from contracts.execution.constraints import number
         number(definition['quality_min_complete'],'完整率',0,1)
-        verify_plan_policy(definition,spec['specification'] if spec else None)
+        verify_plan_policy(definition,spec['specification'] if spec else None,catalog_store=self.management.store)
         plan=self.store.save('plan',oid,definition,body.get('expected_version',0),actor,'生成待确认方案；不自动执行')
         flow=self.store.save('workflow',plan['workflow_id'],{'name':definition['name']+' · 执行流程','created_by':definition['created_by'],'plan_id':oid,'plan_version':plan['version'],'nodes':compiled,'order':ordered,'max_workers':2,'failure_strategy':'block_downstream'},(old or {}).get('version',0),actor,'编译固定版本执行DAG')
         self.snapshot('workflow',flow,list(services)+list(views))
@@ -180,8 +196,8 @@ class Execution:
         if plan.get('spec_id'):
             spec=self.management.store.require('spec',plan['spec_id']);demand=self.management.store.require('demand',spec['demand_id'])
             if spec['version']!=plan['spec_version'] or demand['state']!='confirmed' or demand.get('spec_version')!=spec['version']:raise DomainError('需求或规格变化，需重新生成并确认方案',409)
-            verify_plan_policy(plan,spec['specification'])
-        else:verify_plan_policy(plan)
+            verify_plan_policy(plan,spec['specification'],catalog_store=self.management.store)
+        else:verify_plan_policy(plan,catalog_store=self.management.store)
         service_chain = plan['execution_policy']['scope']['kind'] == 'service_chain'
         if service_chain:
             from execution.service_chain import require_service_source
@@ -289,7 +305,9 @@ class Execution:
                                     result=invoke_tool(self.runtime,service_id,params,
                                                        min_group_size=grant['min_group_size'])
                                     synced_at=result.get('synced_at')
-                                    if not synced_at and tool_descriptor(service_id)['output_mode'] == 'object':
+                                    descriptor=tool_descriptor(service_id)
+                                    if (not synced_at and descriptor['output_mode']=='object'
+                                            and not descriptor.get('dataset_builtin')):
                                         raise DomainError('OpenAlex 返回的快照更新时间无法核对',503)
                                     if service_snapshot and synced_at!=service_snapshot:
                                         raise DomainError('执行期间 OpenAlex 快照已更新，请重新运行整条流程',409)

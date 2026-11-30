@@ -12,6 +12,11 @@ from platform_core.storage import DomainError
 from contracts.execution.filters import filter_values
 
 
+QUERY_MAX_ROWS = 200
+DATASET_MAX_ROWS = 1000
+COMPLETE_DATASET_NOTICE = '完整数据集'
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
@@ -100,7 +105,7 @@ def normalize(specification):
         raise DomainError('规格缺少已确认的执行条件，请在需求受理页补充范围、时间字段和交付规则后重新确认', 409)
     allowed = {'scope', 'time_field', 'output_mode', 'circulation_modes',
                'quality_min_complete', 'max_rows', 'min_group_size', 'identifier_output', 'field_output',
-               'field_outputs', 'calculation', 'service_steps'}
+               'field_outputs', 'calculation', 'service_steps', 'complete_dataset'}
     if set(raw) - allowed:
         raise DomainError('存在尚不支持的执行条件，不能忽略后继续执行')
     scope = raw.get('scope')
@@ -170,6 +175,10 @@ def normalize(specification):
     field_output=raw.get('field_output')
     field_outputs=raw.get('field_outputs')
     identifier_output=raw.get('identifier_output')
+    complete_dataset = raw.get('complete_dataset', False)
+    if (type(complete_dataset) is not bool or
+            (complete_dataset and (kind != 'lookup' or not field_outputs or identifier_output is not None))):
+        raise DomainError('完整数据集只支持已明确筛选范围和直接输出字段的对象级查询')
     if field_output is not None and field_outputs is not None:
         raise DomainError('普通输出字段请使用field_output或field_outputs之一')
     if kind == 'lookup':
@@ -223,9 +232,12 @@ def normalize(specification):
               'deadline_at': deadline.isoformat(), 'purpose': specification['purpose'],
               'output_mode': mode, 'circulation_modes': sorted(set(modes)),
               'quality_min_complete': quality,
-              'max_rows': number(raw.get('max_rows', 200), '最大交付行数', 1, 200, True),
+              'max_rows': number(raw.get('max_rows', DATASET_MAX_ROWS if complete_dataset else QUERY_MAX_ROWS),
+                                 '最大交付行数', 1, DATASET_MAX_ROWS if complete_dataset else QUERY_MAX_ROWS, True),
               'min_group_size': min_group_size,
               'source_specification_digest': fingerprint(specification)}
+    if complete_dataset:
+        policy['complete_dataset'] = True
     if not quality_is_completeness:
         # Preserve the request in the immutable execution policy while making clear
         # that the current executor does not measure accuracy, freshness, or other

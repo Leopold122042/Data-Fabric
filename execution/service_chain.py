@@ -1,8 +1,9 @@
 """Compile and connect reviewed read tools inside the normal execution queue."""
 import re
 
-from execution.service_tools import (COVERAGE_SERVICE, tool_descriptor, tool_output_policy,
-                                     tool_source_fields, validate_args)
+from contracts.execution.constraints import COMPLETE_DATASET_NOTICE
+from execution.service_tools import (COVERAGE_SERVICE, HBA1C_DATASET_SERVICE, hba1c_dataset_policy,
+                                     tool_descriptor, tool_output_policy, tool_source_fields, validate_args)
 from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from platform_core.storage import DomainError
 
@@ -66,6 +67,10 @@ def validate_service_steps(steps):
             if len(steps) != 1 or set(outputs) != set(descriptor['columns']):
                 raise DomainError('受控统计应单独执行，并交付完整的已审核汇总表')
             outputs = list(descriptor['columns'])
+        if service_id == HBA1C_DATASET_SERVICE:
+            if len(steps) != 1 or set(outputs) != set(descriptor['columns']):
+                raise DomainError('HbA1c 就诊数据集须单独执行并交付全部已登记字段')
+            outputs = list(descriptor['columns'])
         dependencies = list(dict.fromkeys([*dependencies, *(binding['node'] for binding in parsed_bindings.values())]))
         validated[node_id] = {
             'id': node_id, 'operation': 'service', 'service_id': service_id,
@@ -97,7 +102,11 @@ def service_chain_columns(nodes):
     return columns
 
 
-def service_chain_output_policy(nodes):
+def service_chain_output_policy(nodes, store=None):
+    if len(nodes) == 1 and nodes[0]['service_id'] == HBA1C_DATASET_SERVICE:
+        if store is None:
+            raise DomainError('HbA1c 数据集缺少可核对的目录字段分类', 403)
+        return hba1c_dataset_policy(store)
     mode, _ = service_chain_delivery(nodes)
     return tool_output_policy(service_chain_columns(nodes), aggregate=mode == 'aggregate')
 
@@ -114,11 +123,13 @@ def require_service_source(store, service_id):
     if (service.get('lifecycle') != 'published' or service.get('handler_id') != service_id
             or not tool_descriptor(service_id) or not isinstance(source_ids, list) or not source_ids):
         raise DomainError('数据服务的发布状态或来源绑定已发生变化', 409)
-    if service_id == COVERAGE_SERVICE:
+    if service_id in (COVERAGE_SERVICE, HBA1C_DATASET_SERVICE):
         from management.catalog.cohort_coverage import coverage_source_ids
 
         if sorted(source_ids) != sorted(coverage_source_ids(store)):
             raise DomainError('科研统计服务的数据表绑定已变化，请重新审核', 409)
+        if service_id == HBA1C_DATASET_SERVICE and service.get('dataset_builtin') != tool_descriptor(service_id)['dataset_builtin']:
+            raise DomainError('科研数据集的输出定义已变化，请重新审核', 409)
         return service
     if service_id in OPERATIONS_RECIPES:
         from management.catalog.operations_statistics import operations_source_ids
@@ -175,4 +186,6 @@ def combined_service_result(nodes, results, max_rows):
                 label if column == SECTION_COLUMN else row[selected[column]] if column in selected else None
                 for column in columns
             ])
-    return {'columns': columns, 'rows': rows}
+    complete = (len(nodes) == 1 and nodes[0]['service_id'] == HBA1C_DATASET_SERVICE
+                and results[nodes[0]['id']] is not None)
+    return {'columns': columns, 'rows': rows, **({'notice': COMPLETE_DATASET_NOTICE} if complete else {})}

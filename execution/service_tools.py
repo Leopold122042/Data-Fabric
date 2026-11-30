@@ -4,9 +4,11 @@ import math
 import sqlite3
 from datetime import datetime
 
+from contracts.execution.constraints import QUERY_MAX_ROWS
 from management.catalog.openalex import DETAIL, SEARCH, SERVICES, STATS, TABLES, validate_params
 from management.catalog.cohort_coverage import (COVERAGE_MIN_GROUP_SIZE, COVERAGE_NAME,
-                                               COVERAGE_SERVICE, COVERAGE_SOURCE_FIELDS)
+                                               COVERAGE_SERVICE, COVERAGE_SOURCE_FIELDS,
+                                               HBA1C_DATASET_GRAIN, HBA1C_DATASET_NAME, HBA1C_DATASET_SERVICE)
 from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from platform_core.storage import DomainError
 
@@ -97,6 +99,69 @@ def coverage_descriptor():
     }
 
 
+def hba1c_dataset_descriptor():
+    from execution.cohort_coverage import HBA1C_DATASET_COLUMNS, HBA1C_DATASET_LABELS
+
+    supported = {'start_date': '起始就诊日期', 'end_date': '结束就诊日期', 'department': '就诊科室'}
+    standard = coverage_descriptor()['parameters']['properties']
+    return {
+        'id': HBA1C_DATASET_SERVICE, 'name': HBA1C_DATASET_NAME,
+        'description': '从本地合成 HIS 与 LIS 生成 2 型糖尿病就诊及同次 HbA1c 检验的行级数据集，保留没有有效结果的就诊。',
+        'method_steps': [
+            '以 HIS 中诊断编码前缀 E11 的就诊为范围，可按就诊日期和科室筛选。',
+            '同时核对就诊编号与患者编号，按检验单号匹配 HbA1c，取同次就诊最新有效数值。',
+            '保留每次入组就诊。没有有效结果时，结果数值与单位留空。',
+        ],
+        'parameters': {'type': 'object', 'additionalProperties': False, 'required': [],
+                       'properties': {key: standard[key] for key in supported}},
+        'columns': dict(HBA1C_DATASET_COLUMNS), 'column_labels': dict(HBA1C_DATASET_LABELS),
+        'output_mode': 'object', 'min_group_size': 0, 'source_label': '本地合成 HIS 与 LIS 数据',
+        'dataset_builtin': {
+            'grain': HBA1C_DATASET_GRAIN, 'max_rows': QUERY_MAX_ROWS,
+            'columns': [{'name': name, 'label': HBA1C_DATASET_LABELS[name], 'type': dtype}
+                        for name, dtype in HBA1C_DATASET_COLUMNS.items()],
+            'parameters': [{'key': key, 'label': label, 'default': '',
+                            'type': 'date' if key in ('start_date', 'end_date') else 'string'}
+                           for key, label in supported.items()],
+        },
+    }
+
+
+def hba1c_dataset_policy(store):
+    from execution.security.output_policy import field_classification, field_type
+    from management.catalog.cohort_coverage import coverage_source_ids
+
+    source_ids = coverage_source_ids(store)
+    descriptor = hba1c_dataset_descriptor()
+    output_sources = {
+        'admission_time': ('his', 'visit', 'admission_time', 'hba1c_admission_date_v1'),
+        'dept': ('his', 'visit', 'dept', None),
+        'has_result': ('lis', 'result', 'value_num', 'hba1c_result_presence_v1'),
+        'value_num': ('lis', 'result', 'value_num', None),
+        'unit': ('lis', 'result', 'unit', None),
+    }
+    fields = {(field.get('source_id'), field.get('table'), field.get('name')): field
+              for field in store.list('object') if field.get('kind') == 'field'
+              and field.get('parent_id') in source_ids and field.get('status') == 'active'}
+    columns = {}
+    for name, dtype in descriptor['columns'].items():
+        source_id, table, field_name, transform = output_sources[name]
+        field = fields.get((source_id, table, field_name))
+        if field is None:
+            raise DomainError('HbA1c 数据集字段已变化，请维护目录后再执行', 409)
+        classification = field_classification(field)
+        if (classification not in ('health', 'internal', 'public')
+                or (name != 'dept' and classification != 'health')
+                or field_type(field) != ('number' if name == 'has_result' else dtype)):
+            raise DomainError('HbA1c 数据集字段分类或类型已变化，请维护目录后再执行', 409)
+        source = {'id': field['id'], 'name': field_name, 'classification': classification,
+                  'source_id': source_id, 'table': table}
+        columns[name] = {'type': dtype, 'classification': classification, 'source_fields': [source]}
+        if transform:
+            columns[name]['transform'] = transform
+    return {'version': 1, 'origin': 'catalog', 'columns': columns}
+
+
 def operations_descriptor(service_id):
     from execution.operations_statistics import MIN_GROUP_SIZE, OPERATIONS_COLUMNS, OPERATIONS_COLUMN_LABELS
 
@@ -127,6 +192,8 @@ def tool_descriptor(service_id):
         return None
     if service_id == COVERAGE_SERVICE:
         return coverage_descriptor()
+    if service_id == HBA1C_DATASET_SERVICE:
+        return hba1c_dataset_descriptor()
     if service_id in OPERATIONS_RECIPES:
         return operations_descriptor(service_id)
     if service_id not in _COLUMNS:
@@ -160,7 +227,7 @@ def tool_descriptor(service_id):
 
 
 def tool_source_fields(service_id):
-    if service_id == COVERAGE_SERVICE:
+    if service_id in (COVERAGE_SERVICE, HBA1C_DATASET_SERVICE):
         return COVERAGE_SOURCE_FIELDS
     return {('openalex', table): () for table in SERVICES[service_id][3]}
 
@@ -192,6 +259,12 @@ def validate_args(service_id, params, references=()):
         if bound:
             raise DomainError('就诊与检验统计参数应按本次研究条件直接指定')
         return validate_coverage_params(params)
+    if service_id == HBA1C_DATASET_SERVICE:
+        from execution.cohort_coverage import validate_hba1c_dataset_params
+
+        if bound:
+            raise DomainError('请直接指定 HbA1c 数据集的日期和科室')
+        return validate_hba1c_dataset_params(params)
     if service_id in OPERATIONS_RECIPES:
         from execution.operations_statistics import validate_operations_params
 
@@ -298,6 +371,10 @@ def invoke_tool(runtime, service_id, params, *, min_group_size=0):
         from execution.cohort_coverage import run_coverage
 
         return run_coverage(runtime, checked, min_group_size=max(COVERAGE_MIN_GROUP_SIZE, min_group_size))
+    if service_id == HBA1C_DATASET_SERVICE:
+        from execution.cohort_coverage import run_hba1c_dataset
+
+        return run_hba1c_dataset(runtime, checked)
     if service_id in OPERATIONS_RECIPES:
         from execution.operations_statistics import run_operations
 

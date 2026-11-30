@@ -8,6 +8,9 @@ COVERAGE_SERVICE = 'SVC-RESEARCH-VISIT-LAB-COVERAGE'
 COVERAGE_NAME = '就诊检验覆盖率与结果分布'
 COVERAGE_DESCRIPTION = '按诊断编码前缀筛选本地合成就诊，匹配同次就诊的检验数值并返回覆盖率及单位内分布。'
 COVERAGE_MIN_GROUP_SIZE = 5
+HBA1C_DATASET_SERVICE = 'SVC-RESEARCH-HBA1C-DATASET'
+HBA1C_DATASET_NAME = '2 型糖尿病就诊与 HbA1c 数据集'
+HBA1C_DATASET_GRAIN = '每次符合条件的 2 型糖尿病就诊一行'
 COVERAGE_SOURCE_FIELDS = {
     ('his', 'visit'): ('visit_id', 'patient_id', 'diagnosis_code', 'admission_time', 'dept'),
     ('lis', 'test_order'): ('test_no', 'visit_id', 'patient_id', 'report_time'),
@@ -86,3 +89,42 @@ def register_coverage_service(runtime):
             'params': params, 'input_schema': input_schema, 'output_schema': output_schema,
             'tags': ['科研数据', '合成数据', '检验覆盖率'],
         }, 0, 'demo-platform', '登记合成医疗就诊检验统计服务')
+
+
+def register_hba1c_dataset_service(runtime):
+    """Publish the protected encounter-level counterpart of coverage statistics once."""
+    from execution.service_tools import hba1c_dataset_descriptor, hba1c_dataset_policy
+
+    catalog = runtime.management.catalog
+    store = catalog.store
+    if store.environment != 'demo' or store.get('service', HBA1C_DATASET_SERVICE):
+        return
+    with store.atomic():
+        if store.get('service', HBA1C_DATASET_SERVICE):
+            return
+        try:
+            source_ids = coverage_source_ids(store)
+            for filename in ('his.db', 'lis.db'):
+                catalog.sources.resolve_path(filename)
+            policy = hba1c_dataset_policy(store)
+        except DomainError:
+            return
+        descriptor = hba1c_dataset_descriptor()
+        dataset = descriptor['dataset_builtin']
+        params = [{'k': item['key'], 'label': item['label'], 'type': 'string', 'req': False}
+                  for item in dataset['parameters']]
+        store.save('service', HBA1C_DATASET_SERVICE, {
+            'name': HBA1C_DATASET_NAME, 'desc': descriptor['description'], 'description': descriptor['description'],
+            'handler_id': HBA1C_DATASET_SERVICE, 'source_objects': source_ids,
+            'service_type': 'query', 'mode': 'regular', 'lifecycle': 'published',
+            'visibility': 'internal', 'provider': 'demo-platform',
+            'purpose': '2 型糖尿病同次就诊检验研究', 'output': '就诊级科研数据集',
+            'audience': '具备来源表和健康信息受控查看权限的工作台用户',
+            'conditions': HBA1C_DATASET_GRAIN,
+            'source_scope': '本地合成 HIS 和 LIS', 'update_period': '执行时读取本地现有数据',
+            'quality_commitment': '保留全部入组就诊及缺失的检验结果，超出交付行数时要求缩小范围',
+            'restrictions': '通过工作台授权后受控查看就诊明细',
+            'metering': '记录固定方案、运行及交付凭证',
+            'params': params, 'input_schema': descriptor['parameters'], 'output_schema': policy['columns'],
+            'dataset_builtin': dataset, 'tags': ['科研数据', '合成数据', '糖化血红蛋白'],
+        }, 0, 'demo-platform', '登记合成医疗 HbA1c 就诊数据集服务')

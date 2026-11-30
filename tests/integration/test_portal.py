@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing, contextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -109,6 +110,60 @@ class PortalTest(unittest.TestCase):
         before=len(self.m.store.list('intake_flow'))
         self.post('/api/portal/professional/preview',{'sql':"SELECT value FROM observations WHERE cohort='A' LIMIT 2"})
         self.assertEqual(len(self.m.store.list('intake_flow')),before)
+
+    def test_dataset_delivery_can_be_registered_and_rerun_with_reviewed_conditions(self):
+        from openpyxl import load_workbook
+
+        def run(flow):
+            self.assertEqual(flow['state'], 'waiting_manual_spec_confirmation')
+            invoked = self.post('/api/portal/queries/'+flow['id']+'/execute',
+                                {'confirmed': True, 'expected_version': flow['version']})
+            job = self.e.run(self.e.store.require('job', invoked['job']['id']))
+            self.assertEqual(job['state'], 'success', job.get('error'))
+            self.client.get('/api/portal/queries/'+flow['id'], headers={'X-Demo-Role':'platform'})
+            return self.post('/api/management/intake/flows/'+flow['id']+'/read-delivery', {})
+
+        sql = "SELECT observed_at, value FROM observations WHERE cohort = 'A' ORDER BY observed_at"
+        initial = self.post('/api/portal/professional', {'sql': sql, 'dataset': True, 'confirmed': True})['flow']
+        first = run(initial)
+        self.assertEqual(len(first['result']['rows']), 3)
+        self.assertTrue(first['can_download'])
+        self.assertFalse(first['can_share'])
+        response = self.client.get('/api/portal/queries/'+initial['id']+'/download',
+                                   params={'delivery_id': first['delivery_id']}, headers={'X-Demo-Role':'platform'})
+        self.assertEqual(response.status_code, 200, response.text[:100] if not response.is_success else '')
+        workbook = load_workbook(BytesIO(response.content), read_only=True)
+        self.assertEqual(workbook.sheetnames, ['数据集', '取数说明'])
+        self.assertEqual(len(list(workbook['数据集'].values)), 4)
+        self.assertIn(('数据来源', 'his.observations'), list(workbook['取数说明'].values))
+        workbook.close()
+
+        service = self.post('/api/portal/queries/'+initial['id']+'/dataset-service',
+                            {'name': '观测数据集', 'description': '用于复现观测值', 'grain': '一条观测', 'adjustable': True})
+        admin = '/api/management/services/'+service['id']
+        val = self.post(admin+'/validate', {})
+        self.assertTrue(val['passed'])
+        for target in ('review', 'trial', 'published'):
+            service = self.post(admin+'/transition', {'target': target, 'reason': '已检查',
+                'expected_version': service['version'], 'validation_id': val['id']})
+        tools = self.client.get('/api/portal/services', headers={'X-Demo-Role':'platform'}).json()['query_tools']
+        self.assertTrue(any(tool['id']==service['id'] and tool['dataset_service'] for tool in tools))
+        query = self.post('/api/portal/queries', {'text': '运行观测数据集', 'service_id': service['id'],
+                                                  'dataset_parameters': {'p1': 'B'}, 'auto_execute': True})['flow']
+        self.assertEqual(run(query)['result']['rows'], [['2026-01-04', 4.0]])
+
+    def test_natural_language_dataset_keeps_all_rows_and_waits_for_confirmation(self):
+        intent = {'summary':'获取 A 组的全部观测值', 'entity':'observations','selection':'records',
+                  'outputs':['observations.value'], 'filters':[{'field':'observations.cohort','op':'=','value':'A'}],
+                  'order_by':[], 'limit':200, 'questions':[]}
+        with patch('management.intake.semantic_query.interpret',return_value=intent):
+            flow = self.post('/api/portal/queries', {'text':'生成 A 组观测数据集',
+                                                   'dataset':True,'auto_execute':True})['flow']
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('LIMIT',flow['query_draft'])
+        self.assertTrue(flow['draft']['execution_constraints']['complete_dataset'])
+        self.assertEqual(flow['dataset_service']['sources'],['his.observations'])
+        self.assertFalse(self.e.store.list('job'))
 
     def test_count_delivery_distinguishes_records_people_and_small_samples(self):
         with closing(sqlite3.connect(self.data/'his.db')) as db, db:

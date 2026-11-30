@@ -17,9 +17,9 @@ _FILE_HEADERS = {'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-re
 _XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 
-def _response(delivery_id, result, labels):
+def _response(delivery_id, result, labels, *, dataset=None):
     filename = ''.join(c for c in delivery_id if c.isascii() and (c.isalnum() or c in '-_'))
-    return Response(result_workbook(result, labels=labels), media_type=_XLSX, headers={
+    return Response(result_workbook(result, labels=labels, dataset=dataset), media_type=_XLSX, headers={
         **_FILE_HEADERS, 'Content-Disposition': f'attachment; filename="query-result-{filename}.xlsx"',
     })
 
@@ -37,7 +37,7 @@ def create_router(runtime, identity):
         principal = identity.principal(request)
         with runtime.execution.lock, runtime.management.store.lock:
             delivery, result, labels = read_download(runtime, flow_id, delivery_id, principal)
-        return _response(delivery['id'], result, labels)
+        return _response(delivery['id'], result, labels, dataset=delivery.get('dataset_metadata'))
 
     @router.post('/api/portal/queries/{flow_id}/download-link')
     async def create_link(flow_id: str, request: Request):

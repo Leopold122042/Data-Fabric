@@ -56,8 +56,9 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 field_migration=confirm_current_demo_fields(runtime,root/'security'/'field-confirmation-v1.json')
                 if not field_migration['already_applied']:
                     print('[permissions] confirmed current demo field definitions:', field_migration['changed'], flush=True)
-                from management.catalog.cohort_coverage import register_coverage_service
+                from management.catalog.cohort_coverage import register_coverage_service, register_hba1c_dataset_service
                 register_coverage_service(runtime)
+                register_hba1c_dataset_service(runtime)
                 if environment=='demo' and os.environ.get('MEDFABRIC_DEMO_SCENARIOS','1')!='0':
                     from platform_core.healthcare_scenarios import seed_healthcare
                     from platform_core.scenario_replacement import replace_legacy_scenarios

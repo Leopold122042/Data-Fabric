@@ -121,6 +121,7 @@ SERVICE_PROMPT = '''
 - 只保留用户所需且工具声明的输出列，默认文献列表返回标题、DOI、发表日期。保留关键词、年份、开放获取状态、条数和顺序。OpenAlex 检索匹配文献原文，用户按主题检索时使用准确的常用英文检索词，明确引用的原词、姓名、机构和标识保留原样。
 - 按各发表年份汇总是分组。原需求未指定年份时省略 publication_year；没有其他参数则 arguments=[]。可选参数未指定时省略。
 - 用户问诊断队列的检验覆盖率、同次就诊检验的数值分布时，优先选择已登记的“就诊检验覆盖率与结果分布”服务。它按同次就诊统计，只有一个服务步骤，输出 statistic、value、unit。2 型糖尿病使用 diagnosis_prefix="E11"，糖化血红蛋白或 HbA1c 使用 lab_code="HBA1C"。用户可以指定其他已登记的单个诊断前缀、检验项目、时间区间或科室。用户未指定日期或科室时省略对应参数，使用现有数据范围。用户指定年份（如 2025 年）时传该自然年起止日。无法唯一确定所指的诊断或检验时询问对应口径。该服务仅按就诊统计并交付汇总，不使用患者姓名或 ID 作为参数。
+- 用户要求 2 型糖尿病就诊与 HbA1c 的科研数据集、逐次就诊明细且范围和字段均符合已登记的数据集服务时，可使用该服务。只传用户指定的起始日期、结束日期或科室。仅调用一个步骤并选择该服务的全部输出字段。要求服务之外的筛选条件、字段或粒度时，提出具体问题或使用可核验的目录查询。
 - 用户要慢病随访完成情况、科研入组分层、影像报告签发时效、检验报告核验质量，从已登记工具中选择对应统计服务。四种服务都按登记维度汇总记录数，用一个服务步骤，outputs=["campus","category","status","count"]。固定分组不需要额外参数。用户给了年月时传自然月起止日，给了课题编号、随访项目、影像模态或检验类别时，传相应的精确参数。没给可选范围时省略参数，使用现有数据全部范围；遇到当前分组和统计量不支持的分析时请说明并澄清。
 - 用户要工具不支持的排序、跨业务源关联或条件时，解释具体缺口并询问选择；不得丢弃已指定条件。不要将患者信息发送给文献工具。
 - 无法安全绑定条件时只给必要的 questions（可给可选 choices），service_steps 为空。仅使用已登记工具，不写 SQL、代码、网络地址或任意执行动作。
@@ -131,7 +132,7 @@ def available_tools(runtime, principal):
     """Only published tools backed by approved catalog objects in the user's scope."""
     from execution.service_chain import require_service_source
     from execution.service_tools import tool_descriptor
-    from platform_core.access import can_read_management, require_object_scope
+    from platform_core.access import can_read_management, level_for, require_object_scope
 
     store = runtime.management.store
     tools = []
@@ -141,6 +142,8 @@ def available_tools(runtime, principal):
                 or service.get('lifecycle') != 'published'
                 or service.get('visibility') == 'approval'
                 or not can_read_management(runtime, 'service', service, principal)):
+            continue
+        if tool.get('dataset_builtin') and level_for(principal)<2:
             continue
         try:
             sources = require_service_source(store, service['id'])['source_objects']
@@ -257,7 +260,7 @@ def validate_proposal(intent, tools, request_text='', clarifications=()):
                 raise DomainError('服务参数必须是一个固定值或一个明确的上游引用')
         params = normalize_service_args(params, inputs, allowed[sid]['parameters'], request, single_step=len(raw)==1)
         outputs = step['outputs']
-        if allowed[sid]['output_mode'] == 'aggregate' and isinstance(outputs, list) and all(
+        if (allowed[sid]['output_mode'] == 'aggregate' or allowed[sid].get('dataset_builtin')) and isinstance(outputs, list) and all(
                 isinstance(column, str) and column in allowed[sid]['columns'] for column in outputs):
             outputs = list(allowed[sid]['columns'])
         steps.append({'id': step['id'], 'service_id': sid, 'operation': 'service',
@@ -267,7 +270,7 @@ def validate_proposal(intent, tools, request_text='', clarifications=()):
 
 
 def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clarifications, recorded_by,
-              *, requested_service_id=None):
+              *, requested_service_id=None, complete_dataset=False):
     from execution.service_chain import service_chain_delivery
     from management.intake.semantic_query import decision_key
 
@@ -291,16 +294,18 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
     service_ids = list(dict.fromkeys(step['service_id'] for step in steps))
     mode, minimum = service_chain_delivery(steps) if steps else ('object', 0)
     research = mode == 'aggregate'
-    source_label = tool_index[steps[0]['service_id']].get('source_label') if research else None
+    first_tool = tool_index[steps[0]['service_id']] if steps else {}
+    dataset = first_tool.get('dataset_builtin')
+    source_label = first_tool.get('source_label') if (research or dataset) else None
     scope = {'scope': {'kind': 'service_chain'}, 'service_steps': steps, 'output_mode': mode,
-             'circulation_modes': ['download'], 'quality_min_complete': 0,
+             'circulation_modes': ['controlled_compute' if dataset else 'download'], 'quality_min_complete': 0,
              'max_rows': 200, 'min_group_size': minimum} if steps else None
     today = datetime.now(ZoneInfo('Asia/Shanghai')).date()
     end = today + timedelta(days=7)
     draft = {
         'title': text.split('\n')[0][:80], 'entry': 'service', 'object_scope': summary,
         'time_start': today.isoformat(), 'time_end': end.isoformat(), 'deadline': end.isoformat(),
-        'purpose': (tool_index[steps[0]['service_id']]['name'] if research
+        'purpose': (first_tool['name'] if (research or dataset)
                     else '按用户需求调用公开学术数据服务'),
         'quality': '完整率', 'delivery': '汇总' if research else '对象级',
         'execution_constraints': scope, 'cost': '', 'attachments': [], 'service_ids': service_ids,
@@ -333,13 +338,30 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
         data = {
             'demand_id': demand['id'], 'created_by': actor, 'request_text': text, 'query_mode': 'assistant_service',
             **({'requested_service_id': requested_service_id} if requested_service_id else {}),
-            'ai_provider': client.provider_id, 'ai_model': client.model,
+            'ai_provider': client.provider_id if client else None, 'ai_model': client.model if client else None,
+            **({'dataset_service': {**dataset, 'id':first_tool['id'], 'version':first_tool['version'],
+                                   'name':first_tool['name'], 'sources':['his.visit','lis.test_order','lis.result'],
+                                   'joins':[{'from_table':'visit','from_field':'visit_id',
+                                             'to_table':'test_order','to_field':'visit_id'},
+                                            {'from_table':'visit','from_field':'patient_id',
+                                             'to_table':'test_order','to_field':'patient_id'},
+                                            {'from_table':'test_order','from_field':'test_no',
+                                             'to_table':'result','to_field':'test_no'}],
+                                   'filters':[{'field':'诊断编码前缀','op':'=','value':'E11'},
+                                              {'field':'检验项目','op':'=','value':'HBA1C'},
+                                              *[{'field':param['label'],'op':{'start_date':'>=','end_date':'<='}.get(param['key'],'='),
+                                                 'value':steps[0]['params'][param['key']]}
+                                                for param in dataset['parameters']
+                                                if param['key'] in steps[0]['params']]],
+                                   'missing_values':'保留所有入组就诊，未匹配到有效检验时数值与单位留空。'},
+                'dataset_parameters':steps[0]['params']}
+               if dataset else {'dataset_service':{'name':'科研查询数据集'}} if complete_dataset else {}),
             'execution_preference': 'review' if intent.get('execution_preference') == 'review' else None,
             'assistant_plan': {'summary': summary, 'steps': preview_steps, 'output_mode': mode},
             'service_versions': {sid: tool_index[sid]['version'] for sid in service_ids},
             'draft': draft, 'resources': [store.require('object', oid) for oid in sources],
             'state': state, 'execution_authorized': False,
-            'user_guidance': (f'请先核对统计范围和执行流程。确认后将读取{source_label}。' if research
+            'user_guidance': (f'请先核对范围和执行流程。确认后将读取{source_label}。' if (research or dataset)
                               else '已安排公开学术数据服务。结果基于 OpenAlex 当前同步快照。')
                              if steps else '请补充本次服务需要的条件。',
             'clarification_answers': list(clarifications), 'clarification_questions': questions,

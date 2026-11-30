@@ -2,6 +2,7 @@
 import hashlib,hmac,json,os,secrets,math
 from pathlib import Path
 from datetime import datetime,timezone
+from contracts.execution.constraints import COMPLETE_DATASET_NOTICE
 from platform_core.storage import DomainError,new_id,now
 from execution.security.control import timestamp
 from execution.security.output_policy import sensitive_output_allowed,policy_for
@@ -34,6 +35,8 @@ class Delivery:
             if isinstance(value,dict):return all(finite(x) for x in value.values())
             return True
         shape=shape and finite(rows)
+        if (plan.get('execution_policy') or {}).get('complete_dataset') is True:
+            shape=shape and result.get('notice')==COMPLETE_DATASET_NOTICE
         authorized_health_fields=(grant.get('health_output_authorization') or {}).get('field_ids',[])
         authorized_identifier_fields=(grant.get('identifier_output_authorization') or {}).get('field_ids',[])
         sensitive=sensitive_output_allowed(result,plan,authorized_health_fields,

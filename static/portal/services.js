@@ -44,10 +44,10 @@ async function load() {
     groups.set(service.category, items);
   }
   const order = new Map([
-    ['医疗运营统计', 0], ['科研统计', 1], ['实时统计', 2], ['医疗小模型', 4]
+    ['科研数据集', 0], ['医疗运营统计', 1], ['科研统计', 2], ['实时统计', 3], ['医疗小模型', 5]
   ]);
   const sections = Array.from(groups).sort(([left], [right]) =>
-    (order.get(left) ?? 3) - (order.get(right) ?? 3));
+    (order.get(left) ?? 4) - (order.get(right) ?? 4));
   main.innerHTML = `
     <section class="service-intro">
       <p class="eyebrow">DATA FABRIC SERVICES</p>
@@ -63,11 +63,13 @@ async function load() {
             <h2>${esc(service.name)}</h2>
             <p>${esc(service.description)}</p>
             <div class="service-meta">
-              <span>输入 ${esc(service.input)}</span>
-              ${service.live_call || service.query_text ? '' : `<span>${esc(service.id)}</span>`}
+              <span>${service.dataset_service ? '输出科研数据集' : '输入 ' + esc(service.input)}</span>
+              ${service.dataset_service || service.live_call || service.query_text ? '' : `<span>${esc(service.id)}</span>`}
             </div>
             ${service.source_label ? `<p>数据来源 ${esc(service.source_label)}</p>` : ''}
-            ${service.query_text ? `<p><a class="button small" href="/user?page=ask&question=${encodeURIComponent(service.query_text)}${selectable.has(service.id) ? '&service='+encodeURIComponent(service.id) : ''}">打开统计</a>
+            ${service.dataset_service && service.dataset_grain ? `<p>数据粒度 ${esc(service.dataset_grain)}</p>` : ''}
+            ${service.dataset_service ? (selectable.has(service.id) ? `<p><a class="button small" href="/user?page=ask&amp;service=${encodeURIComponent(service.id)}">生成数据集</a> · 确认流程后执行</p>` : '')
+             : service.query_text ? `<p><a class="button small" href="/user?page=ask&question=${encodeURIComponent(service.query_text)}${selectable.has(service.id) ? '&service='+encodeURIComponent(service.id) : ''}">打开统计</a>
               ${service.preview_before_execute ? ' · 确认流程后执行' : ''}</p>` : ''}
             ${service.live_call ? `
               <p><button type="button" data-live-service="${esc(service.id)}">实时查询</button></p>

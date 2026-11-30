@@ -31,6 +31,12 @@ def compile_node(policy, node, view=None, service=None):
             raise DomainError('受控视图不接受覆盖范围的节点参数或上游输入')
         if policy.get('calculation')!=view.get('calculation'):
             raise DomainError('视图统计口径与已确认规格不一致',403)
+        complete_dataset = policy.get('complete_dataset') is True
+        if complete_dataset != (view.get('complete_dataset') is True):
+            raise DomainError('视图的数据集完整交付要求与已确认规格不一致',403)
+        if complete_dataset and (view.get('row_limit') != policy['max_rows']
+                or view.get('filters') or view.get('output_fields') != policy['field_outputs']):
+            raise DomainError('数据集视图的输出字段、范围或行数预算与已确认规格不一致',403)
         required = {c['field'] for c in policy['scope']['filters']}
         if policy.get('time_field'):
             required.add(policy['time_field'])
@@ -48,7 +54,8 @@ def compile_node(policy, node, view=None, service=None):
         if not required <= set(view['field_versions']):
             raise DomainError('视图缺少规格要求的范围字段或时间字段，不能执行', 409)
         return {'filters': policy['scope']['filters'], 'time_field': policy.get('time_field'),
-                'time_start': policy['time_start'], 'time_end_exclusive': policy['time_end_exclusive']}
+                'time_start': policy['time_start'], 'time_end_exclusive': policy['time_end_exclusive'],
+                **({'complete_dataset': True} if complete_dataset else {})}
     if node['operation'] != 'service' or (service or {}).get('handler_id', node.get('service_id')) != 'SVC-META-CATALOG':
         raise DomainError('当前元数据快照规则只能调用目录服务，不能替代业务数据查询', 409)
     if node['params'] or set(node['inputs']) - {'previous'}:
@@ -68,7 +75,7 @@ def metadata_result(result):
     return {'columns': ['source', 'source_name', 'table_count'], 'rows': rows}
 
 
-def verify_plan_policy(plan, specification=None):
+def verify_plan_policy(plan, specification=None, *, catalog_store=None):
     policy = plan.get('execution_policy')
     if not policy:
         raise DomainError('方案缺少执行条件，请重新生成并确认方案', 409)
@@ -94,7 +101,7 @@ def verify_plan_policy(plan, specification=None):
                 or plan['order'] != [step['id'] for step in steps]
                 or plan['output_node'] != steps[-1]['id']
                 or set(plan['service_versions']) != {step['service_id'] for step in steps}
-                or plan['output_policy'] != service_chain_output_policy(steps)):
+                or plan['output_policy'] != service_chain_output_policy(steps, catalog_store)):
             raise DomainError('服务方案与已确认流程或交付范围不一致', 403)
     check_window(policy, 'execution')
     return policy

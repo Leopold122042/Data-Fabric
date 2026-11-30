@@ -15,9 +15,11 @@ from management.intake.professional import professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.diagnosis_statistics import diagnosis_fields
 from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools
-from management.catalog.cohort_coverage import COVERAGE_SERVICE
+from management.catalog.cohort_coverage import COVERAGE_SERVICE, HBA1C_DATASET_SERVICE
 from management.catalog.openalex import SEARCH as OPENALEX_SEARCH, STATS as OPENALEX_STATS
 from management.catalog.operations_statistics import OPERATIONS_RECIPES
+from management.services.datasets import (check_dataset_definition, dataset_metadata, dataset_service_shape,
+    save_dataset_service)
 from execution.security.output_policy import field_classification
 
 
@@ -64,6 +66,35 @@ def create_router(runtime, identity):
         return (flow['state']=='query_completed' and flow.get('created_by')==principal['id']
                 and policy.get('min_group_size',5)>0 and bool(shape.get('calculation')))
 
+    def dataset_template(service):
+        return '运行「'+service['name']+'」并生成科研数据集'
+
+    def dataset_card(service):
+        definition=service.get('dataset_definition') or service['dataset_builtin']
+        return {'id':service['id'],'name':service['name'],'category':'科研数据集',
+                'description':service['description'],'status':'确认后运行',
+                'input':'可调整已登记的筛选条件' if definition['parameters'] else '按已登记范围取数',
+                'dataset_service':True,'dataset_grain':definition['grain'],'preview_before_execute':True,
+                'query_text':dataset_template(service)}
+
+    def dataset_option(service):
+        definition=service.get('dataset_definition') or service['dataset_builtin']
+        return {'id':service['id'],'name':service['name'],'category':'科研数据集',
+                'dataset_service':True,'template':dataset_template(service),
+                'input_hint':'核对取数方案后运行。可预览结果，具备权限时下载完整数据集。',
+                'parameters':[{key:param[key] for key in ('key','label','default','type') if key in param}
+                              for param in definition['parameters']]}
+
+    def can_register_dataset(flow, principal):
+        if (flow.get('created_by')!=principal['id'] or flow.get('state')!='query_completed'
+                or not flow.get('dataset_service') or not flow.get('query_draft')):
+            return False
+        try:
+            require_action(principal,'service.create')
+        except DomainError:
+            return False
+        return True
+
     @router.get('/services')
     def services(request:Request):
         principal=user(request);require_resource(principal,'demand')
@@ -89,7 +120,16 @@ def create_router(runtime, identity):
                 except DomainError:in_scope=False
             elif level_for(principal)<4:in_scope=False
             if item.get('lifecycle')=='published' and can_read_management(runtime,'service',item,principal) and in_scope:
-                if item['id']==COVERAGE_SERVICE or item['id'] in OPERATIONS_RECIPES:
+                if item.get('dataset_definition'):
+                    try:
+                        check_dataset_definition(store,item)
+                    except DomainError:
+                        continue
+                    registered.append(dataset_card(item))
+                elif item.get('dataset_builtin'):
+                    if any(tool['id']==item['id'] for tool in tools):
+                        registered.append(dataset_card(item))
+                elif item['id']==COVERAGE_SERVICE or item['id'] in OPERATIONS_RECIPES:
                     tool=preview_services.get(item['id'])
                     if not tool:continue
                     recipe=OPERATIONS_RECIPES.get(item['id'])
@@ -133,7 +173,7 @@ def create_router(runtime, identity):
                            OPENALEX_STATS:'统计 OpenAlex 在 2026 年的文献数和引用次数。'}
         query_tools=[]
         for tool in tools:
-            if not set(tool['source_objects'])<=connected_ids:
+            if tool.get('dataset_builtin') or not set(tool['source_objects'])<=connected_ids:
                 continue
             item=registered_by_id.get(tool['id'],{})
             example=item.get('query_text') or openalex_examples.get(tool['id'])
@@ -141,6 +181,11 @@ def create_router(runtime, identity):
                                 'category':item.get('category','已发布数据服务') if tool['output_mode']=='aggregate' else 'OpenAlex 文献',
                                 **({'example':example} if example else {}),
                                 **SERVICE_QUERY_TEMPLATES.get(tool['id'],{})})
+        for item in registered:
+            if item.get('dataset_service'):
+                service=store.require('service',item['id'])
+                if set(service['source_objects'])<=connected_ids:
+                    query_tools.append(dataset_option(service))
         return {'services':builtins+registered,
                 'query_tools':query_tools,
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
@@ -286,12 +331,24 @@ def create_router(runtime, identity):
                     step={**steps[0],'method_steps':coverage_descriptor()['method_steps']}
                     flow={**flow,'assistant_plan':{**assistant_plan,'steps':[step]}}
         elif flow.get('query_draft'):
-            shape=professional_shape(flow['query_draft'],store)
+            shape=professional_shape(flow['query_draft'],store,complete_dataset=bool(flow.get('dataset_service')))
             require_table_scope(principal,shape['tables'])
         return {'flow':flow,'can_recount':can_recount(flow,principal),
+                'can_register_dataset_service':can_register_dataset(flow,principal),
                 'can_download':bool(plan and plan.get('circulation_mode')=='download'
                 and can_read_execution(runtime,'plan',plan,principal)),
                 'demand':store.require('demand',flow['demand_id'])}
+
+    @router.post('/queries/{flow_id}/dataset-service')
+    async def register_dataset_from_query(flow_id:str,request:Request):
+        principal=user(request,'service.create')
+        flow=owned(flow_id,principal)
+        if not can_register_dataset(flow,principal):
+            raise DomainError('请从已完成且属于当前账户的科研数据集登记服务',403)
+        body=await request.json()
+        if not isinstance(body,dict) or body.get('id'):
+            raise DomainError('请填写新的数据集服务定义')
+        return save_dataset_service(runtime,body,principal,sql=flow['query_draft'])
 
     @router.post('/queries')
     async def ask(request:Request):
@@ -303,10 +360,55 @@ def create_router(runtime, identity):
             raise DomainError('所选服务编号无效，请重新选择')
         from management.intake.semantic_query import prepare
         available=catalog(principal)
+        dataset=body.get('dataset',False)
+        if type(dataset) is not bool:
+            raise DomainError('请选择是否生成科研数据集')
+        selected=store.get('service',service_id) if service_id else None
+        if not service_id:
+            exact=[item for item in store.list('service')
+                   if (item.get('dataset_definition') or item.get('dataset_builtin'))
+                   and item.get('lifecycle')=='published'
+                   and can_read_management(runtime,'service',item,principal)
+                   and text.strip() in (dataset_template(item), '生成'+item['name'], item['name'])]
+            if len(exact)==1:
+                selected=exact[0]
+                service_id=selected['id']
+        if selected and selected['id']==HBA1C_DATASET_SERVICE:
+            from execution.service_chain import validate_service_steps
+            from management.intake.assistant_services import save_flow
+
+            with store.atomic():
+                tool=next((entry for entry in available_tools(runtime,principal)
+                           if entry['id']==service_id),None)
+                if not tool:
+                    raise DomainError('当前账户无权调用这项数据集服务，或该服务已下架',403)
+                if not set(tool['source_objects'])<={table['id'] for table in available if table['connected']}:
+                    raise DomainError('此数据集服务的来源当前未连接',503)
+                params=body.get('dataset_parameters',{})
+                steps=validate_service_steps([{'id':'dataset','operation':'service','service_id':service_id,
+                                              'params':params,'outputs':list(tool['columns'])}])
+                intent={'summary':'一行对应一次符合范围的就诊，保留没有同次有效 HbA1c 的就诊。',
+                        'questions':[],'execution_preference':'review'}
+                flow=save_flow(runtime,text.strip(),principal['id'],None,intent,steps,[tool],None,(),None,
+                               requested_service_id=service_id)
+                return {'flow':flow}
+        if selected and selected.get('dataset_definition'):
+            with store.atomic():
+                selected=store.require('service',service_id)
+                shape=dataset_service_shape(runtime,selected,principal,body.get('dataset_parameters',{}))
+                if not {table['id'] for table in shape['tables']}<={table['id'] for table in available if table['connected']}:
+                    raise DomainError('此数据集服务的来源当前未连接',503)
+                info=dataset_metadata(shape,store,name=selected['name'],
+                                      grain=selected['dataset_definition']['grain'],service=selected)
+                return {'flow':save_professional_flow(shape,principal,True,dataset_info=info,
+                            dataset_parameters=body.get('dataset_parameters',{}))}
+        if dataset and service_id:
+            raise DomainError('请选择科研数据集服务，或改为自动选择字段生成明细数据集')
         flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
-                                     tools=available_tools(runtime,principal),requested_service_id=service_id)
+                                     tools=available_tools(runtime,principal),requested_service_id=service_id,
+                                     complete_dataset=dataset)
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return await maybe_execute(flow,principal,available,body.get('auto_execute') is True)
@@ -377,7 +479,10 @@ def create_router(runtime, identity):
     @router.post('/professional/preview')
     async def preview(request:Request):
         principal=user(request,'demand.create');require_resource(principal,'object')
-        body=await request.json();shape=professional_shape(body.get('sql'),store)
+        body=await request.json()
+        dataset=body.get('dataset',False)
+        if type(dataset) is not bool:raise DomainError('请选择是否生成科研数据集')
+        shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
         require_table_scope(principal,shape['tables'])
         definitions=FieldLibrary(store).confirmed()
         calculation=shape.get('calculation')
@@ -388,7 +493,7 @@ def create_router(runtime, identity):
             outputs=shape['analysis_columns']
         return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,
             'filters':shape['filters'],'max_rows':shape['max_rows'],'tables':[t['name'] for t in shape['tables']],
-            'order_by':shape['order_by']}
+            'order_by':shape['order_by'],'complete_dataset':dataset}
 
     @router.post('/queries/{flow_id}/recount')
     async def recount(flow_id:str,request:Request):
@@ -423,11 +528,16 @@ def create_router(runtime, identity):
         if body.get('confirmed') is not True:raise DomainError('请先核对查询范围与输出字段')
         allow_missing=body.get('allow_missing',False)
         if type(allow_missing) is not bool:raise DomainError('请选择是否保留空值')
-        shape=professional_shape(body.get('sql'),store)
+        dataset=body.get('dataset',False)
+        if type(dataset) is not bool:raise DomainError('请选择是否生成科研数据集')
+        shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
         require_table_scope(principal,shape['tables'])
+        if dataset:
+            info=dataset_metadata(shape,store,name='科研查询数据集',grain='每行是一条满足筛选和关联条件的结果')
+            return {'flow':save_professional_flow(shape,principal,True,dataset_info=info)}
         return {'flow':save_professional_flow(shape,principal,allow_missing)}
 
-    def save_professional_flow(shape,principal,allow_missing=False):
+    def save_professional_flow(shape,principal,allow_missing=False,*,dataset_info=None,dataset_parameters=None):
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date();end=today+timedelta(days=7)
         policy=workbench_policy(shape,allow_missing)
         definitions=FieldLibrary(store).confirmed()
@@ -435,21 +545,40 @@ def create_router(runtime, identity):
         title=('统计'+CALCULATION_LABELS[calculation['kind']] if calculation else
                '查询 '+'、'.join(definitions[f['id']]['label'] for f in shape['output_fields']))
         scope=title if calculation else '按已确认 SQL 的条件筛选，最多返回 '+str(shape['max_rows'])+' 条'
+        if dataset_info:
+            title=dataset_info['name']
+            scope=dataset_info['grain']+'。在已确认范围内交付完整数据集。'
         draft={'title':title,'entry':'goal','object_scope':scope,
                'time_start':today.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
-               'purpose':'自主数据查询','quality':'完整率' if allow_missing or shape.get('analysis_columns') else '完整',
+               'purpose':'生成科研数据集' if dataset_info else '自主数据查询',
+               'quality':'完整率' if allow_missing or shape.get('analysis_columns') else '完整',
                'delivery':'汇总' if calculation else '对象级','execution_constraints':policy,
-               'cost':'','attachments':[],'service_ids':[],'query_draft':shape['sql']}
+               'cost':'','attachments':[],'service_ids':[dataset_info['id']] if dataset_info and dataset_info['id'] else [],
+               'query_draft':shape['sql']}
         demand=runtime.management.intake.save({**draft,'portal_mode':'professional'},principal['id'])
         resources=[{**store.require('object',oid),'review_status':'human_confirmed'}
                    for oid in dict.fromkeys([t['id'] for t in shape['tables']]+shape['fields'])]
         flow=store.save('intake_flow',new_id('FLOW'),{'demand_id':demand['id'],'created_by':principal['id'],
             'request_text':title,'query_mode':'professional','draft':draft,'resources':resources,
+            **({'dataset_service':dataset_info,'dataset_parameters':dataset_parameters or {},
+                'requested_service_id':dataset_info['id']} if dataset_info else {}),
             'state':'waiting_manual_spec_confirmation','query_draft':shape['sql'],'field_bindings':[],
             'clarification_questions':[],'query_validation':{'status':'valid_pending_human_confirmation','normalized_sql':shape['sql'],'errors':[]},
             'steps':[{'id':'query','capability':'data_query','label':'查询数据','status':'waiting_manual_spec_confirmation'}],
             'output_preference':'catalog_field','execution_authorized':False,'professional_preview':shape},0,principal['id'],'用户确认专业查询草案')
         return flow
+
+    def current_dataset_query(flow,principal):
+        dataset=flow.get('dataset_service') or {}
+        if dataset.get('id'):
+            service=store.require('service',dataset['id'])
+            if service['version']!=dataset['version'] or not service.get('dataset_definition'):
+                raise DomainError('数据集服务版本已变化，请重新选择服务并核对条件',409)
+            shape=dataset_service_shape(runtime,service,principal,flow.get('dataset_parameters',{}))
+            if shape['sql']!=flow['query_draft']:
+                raise DomainError('数据集方案与已登记的条件不一致，请重新准备',409)
+            return shape
+        return professional_shape(flow.get('query_draft'),store,complete_dataset=bool(dataset))
 
     @router.post('/queries/{flow_id}/confirm')
     @router.post('/professional/{flow_id}/confirm')
@@ -461,9 +590,10 @@ def create_router(runtime, identity):
             raise DomainError('请刷新后确认本次查询范围',409)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
-            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)})
+            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)},
+                                   complete_dataset=bool(flow.get('dataset_service')))
             if not checked or checked['sql']!=flow['query_draft']:raise DomainError('查询意图与草案不一致，请重新理解查询',409)
-        checked=professional_shape(flow['query_draft'],store)
+        checked=current_dataset_query(flow,principal)
         require_table_scope(principal,checked['tables'])
         flow={**flow,'resources':[{**r,'review_status':'human_confirmed'} for r in flow['resources']]}
         with store.atomic():
@@ -514,6 +644,8 @@ def create_router(runtime, identity):
         return None
 
     def automatic_allowed(flow, available):
+        if flow.get('dataset_service'):
+            return False
         if flow.get('state') != 'waiting_manual_spec_confirmation':
             return False
         if flow.get('query_validation', {}).get('status') not in ('valid_pending_human_confirmation', 'valid'):
@@ -569,10 +701,11 @@ def create_router(runtime, identity):
             raise DomainError('查询条件或范围已变化，请核对后执行', 409)
         if flow.get('query_mode') == 'assistant_service':
             return execute_service_chain(flow, principal, automatic)
-        shape=professional_shape(flow.get('query_draft'),store)
+        shape=current_dataset_query(flow,principal)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
-            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)})
+            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)},
+                                   complete_dataset=bool(flow.get('dataset_service')))
             if not checked or checked['sql']!=shape['sql']:
                 raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,shape['tables'])
@@ -616,7 +749,7 @@ def create_router(runtime, identity):
                 view,plan,shape=create_field_plan(runtime,flow_for_plan,spec,principal['id'])
                 if runtime.execution.store.require('plan_state',plan['id']).get('status')!='confirmed':
                     runtime.execution.confirm(plan['id'],plan['version'],principal['id'])
-            shape=professional_shape(flow.get('query_draft'),store)
+            shape=current_dataset_query(flow,principal)
             live_query=any(table['source_id'].startswith('doris-') for table in shape['tables'])
             updated, job = queue_plan(flow_for_plan, spec, plan, principal, automatic,
                                       view=view, preview=plan_preview(shape,plan), live=live_query)
