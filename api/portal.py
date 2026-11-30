@@ -21,6 +21,7 @@ from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from management.services.datasets import (check_dataset_definition, dataset_metadata, dataset_service_shape,
     save_dataset_service)
 from management.services import custom
+from management.services import discovery
 from execution.security.output_policy import field_classification
 
 
@@ -195,8 +196,16 @@ def create_router(runtime, identity):
                 service=store.require('service',item['id'])
                 if set(service['source_objects'])<=connected_ids:
                     query_tools.append(dataset_option(service))
-        custom_cards=[card for service in store.list(custom.KIND)
-                      if (card:=custom.service_card(store,service,principal))]
+        custom_cards=[]
+        saved_custom=store.list(custom.KIND)
+        signatures=discovery.DiscoveryCatalog(runtime).signatures if any(
+            service.get('source_signatures') for service in saved_custom) else {}
+        for service in saved_custom:
+            if not (card:=custom.service_card(store,service,principal)):
+                continue
+            if any(signatures.get(oid)!=digest for oid,digest in service.get('source_signatures',{}).items()):
+                card['status']='来源已变化 · 运行时重新核对'
+            custom_cards.append(card)
         return {'services':builtins+custom_cards+registered,
                 'query_tools':query_tools,
                 'can_prepare_custom_service':can_prepare_custom_service(principal),
@@ -370,12 +379,15 @@ def create_router(runtime, identity):
             if not context['trial']:
                 source_ids=set(service['source_objects'])
                 available=[table for table in available if table['id'] in source_ids]
+            elif 'candidate_scope' in context:
+                source_ids=set(context['candidate_scope'])
+                available=[table for table in available if table['id'] in source_ids]
         return available
 
     def planning_inputs(principal, context=None):
         available=planning_catalog(principal,context)
         tools=available_tools(runtime,principal)
-        if context and not context['trial']:
+        if context and (not context['trial'] or 'candidate_scope' in context):
             source_ids={table['id'] for table in available}
             tools=[tool for tool in tools if set(tool['source_objects'])<=source_ids]
         return available,tools
@@ -388,6 +400,76 @@ def create_router(runtime, identity):
                                      provider=provider,permission_context=query_permission_context(principal,available),
                                      clarifications=decisions,tools=tools,custom_service=context)
         require_table_scope(principal,(flow.get('professional_preview') or {}).get('tables',[]))
+        return {'flow':flow}
+
+    def discovery_access(principal):
+        tools=available_tools(runtime,principal)
+        allowed={table['id'] for table in store.list('object') if table.get('kind')=='table'
+                 and can_access_table(principal,table)}
+        return allowed,tools
+
+    @router.get('/service-discovery')
+    def service_discovery(request:Request):
+        principal=user(request);require_resource(principal,'demand')
+        allowed,tools=discovery_access(principal)
+        snapshot=discovery.DiscoveryCatalog(runtime)
+        versions={tool['id']:tool['version'] for tool in tools}
+        can_manage=principal.get('role')=='platform'
+        cards=[card for row in store.list(discovery.CANDIDATE)
+               if (card:=discovery.candidate_card(row,snapshot,allowed,versions,can_review_all=can_manage))]
+        cards.sort(key=lambda item:(item['status']!='ready',item['name']))
+        return {**runtime.service_discovery.status(),'candidates':cards,
+                'can_manage':can_manage,
+                'can_preview':can_prepare_custom_service(principal)}
+
+    @router.post('/service-discovery/run')
+    def run_service_discovery(request:Request):
+        principal=user(request,'object.scan')
+        runtime.service_discovery.queue(principal['id'])
+        return runtime.service_discovery.status()
+
+    @router.post('/service-discovery/schedule')
+    async def schedule_service_discovery(request:Request):
+        principal=user(request,'object.scan')
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请填写每日检查时间')
+        runtime.service_discovery.configure(body.get('daily_time'),principal['id'])
+        return runtime.service_discovery.status()
+
+    @router.post('/service-discovery/{candidate_id}/preview')
+    async def preview_discovered_service(candidate_id:str,request:Request):
+        principal=user(request,'demand.create');require_action(principal,'demand.understand')
+        body=await request.json()
+        row=store.require(discovery.CANDIDATE,candidate_id)
+        snapshot=discovery.DiscoveryCatalog(runtime)
+        allowed,tools=discovery_access(principal)
+        scope=set(row['table_ids'])
+        tools=[tool for tool in tools if set(tool['source_objects'])<=scope]
+        card=discovery.candidate_card(row,snapshot,allowed,{tool['id']:tool['version'] for tool in tools})
+        if not card:
+            raise DomainError('当前账户无法使用这项候选服务',403)
+        if not isinstance(body,dict) or type(body.get('expected_version')) is not int or body['expected_version']!=row['version']:
+            raise DomainError('候选方案已变化，请刷新后再试',409)
+        if card['status']!='ready':
+            raise DomainError(card['gap'],409)
+        proposal=row['proposal']
+        discovery._proposal_shape(proposal,snapshot,scope,tools)
+        context=custom.trial_context(store,{'name':proposal['name'],'description':proposal['description']},principal)
+        context['candidate_scope']=sorted(scope)
+        if proposal['operation']=='modules':
+            from management.intake.assistant_services import save_flow, validate_proposal
+            intent={'summary':proposal['description'],'questions':[],'execution_preference':'review',
+                    'service_steps':proposal['steps']}
+            steps=validate_proposal(intent,tools)
+            flow=save_flow(runtime,context['description'],principal['id'],None,intent,steps,tools,None,(),None,
+                           custom_service=context)
+        else:
+            from management.intake.semantic_query import prepare
+            available=[table for table in catalog(principal) if table['id'] in scope]
+            flow=await run_in_threadpool(prepare,runtime,context['description'],principal['id'],available,
+                    selected_intent=proposal['intent'],permission_context=query_permission_context(principal,available),
+                    complete_dataset=proposal['operation']=='dataset',custom_service=context)
         return {'flow':flow}
 
     @router.post('/custom-services/preview')
@@ -440,9 +522,11 @@ def create_router(runtime, identity):
             source_ids=sorted(table_ids_for_fields(store,[item['id'] for item in flow['resources']]))
             if not source_ids:
                 raise DomainError('试运行没有可核对的数据来源，无法保存服务',409)
+            signatures=discovery.DiscoveryCatalog(runtime).signatures
             service=store.save(custom.KIND,context['id'],{
                 **{key:context[key] for key in ('name','description','shared')},
                 'owner':principal['id'],'source_objects':source_ids,'trial_flow':flow_id,
+                'source_signatures':{oid:signatures[oid] for oid in source_ids if oid in signatures},
                 'decisions':flow.get('clarification_answers',[]),
             },context['version'],principal['id'],'保存已成功试运行的自定义服务')
         return {'service':custom.service_card(store,service,principal)}

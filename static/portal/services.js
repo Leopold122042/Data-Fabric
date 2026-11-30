@@ -1,6 +1,7 @@
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let customServices=new Map();
+let discoveryPoll;
 
 async function portalRequest(path,body) {
   const response=await fetch('/api/portal/'+path,{credentials:'same-origin',cache:'no-store',
@@ -55,6 +56,73 @@ function showCustomService(service={},trial=true) {
     }
   }).catch(()=>{});
 }
+
+function discoveryCard(item,canPreview) {
+  const status={ready:'可以试运行',needs_context:'待补充口径',needs_review:'依赖已变化',offline:'来源暂不可用'};
+  const plan=item.plan||{};
+  const lines=[
+    ['数据来源',item.sources],
+    ['字段',item.fields],
+    ['关联路径',(plan.join_path||[]).map(link=>link.from_table+'.'+link.from_field+' → '+link.to_table+'.'+link.to_field)],
+    ['筛选条件',(plan.filters||[]).map(filter=>filter.field+' '+filter.op+' '+filter.value)],
+    ['调用模块',plan.modules],
+    ['计算方式',plan.method],
+    ['输出字段',plan.outputs],
+    ['可核对的关联字段',(item.hints||[]).map(hint=>hint.join(' ↔ '))],
+  ].filter(([,values])=>values?.length);
+  return `<article class="service-card discovery-card">
+    <span class="status">${esc(status[item.status]||item.status)}</span>
+    <h3>${esc(item.name)}</h3><p>${esc(item.description)}</p>
+    ${item.reason?`<p>${esc(item.reason)}</p>`:''}
+    ${item.gap?`<p class="discovery-gap">${esc(item.gap)}</p>`:''}
+    <details><summary>查看数据与执行口径</summary><dl>${lines.map(([label,values])=>
+      `<dt>${label}</dt><dd>${esc(values.join('、'))}</dd>`).join('')}</dl></details>
+    ${item.status==='ready'&&canPreview?`<button type="button" class="button small" data-candidate="${esc(item.id)}" data-version="${item.version}">准备试运行</button>`:''}
+  </article>`;
+}
+
+async function loadDiscovery() {
+  const host=main.querySelector('#service-discovery');
+  if(!host)return;
+  clearTimeout(discoveryPoll);
+  try{
+    const data=await portalRequest('service-discovery');
+    const checking=['queued','running'].includes(data.phase);
+    const stamp=iso=>iso?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',
+      hour:'2-digit',minute:'2-digit'}).format(new Date(iso)):'—';
+    host.innerHTML=`<div class="discovery-heading">
+        <div><h2>候选服务</h2><p>${esc(data.message)} · 上次成功检查 ${esc(stamp(data.last_success_at))}</p>
+          ${!checking?`<p>下次计划检查 ${esc(stamp(data.next_check_at))}（上海时间）</p>`:''}</div>
+        ${data.can_manage?`<button id="run-service-discovery" class="button small" type="button" ${checking?'disabled':''}>${checking?'检查中…':'立即检查'}</button>`:''}
+      </div>
+      ${data.can_manage?`<form id="discovery-schedule"><label>每日检查时间（上海时间）
+        <input class="field-input" type="time" name="daily_time" value="${esc(data.daily_time)}" required></label>
+        <button class="button small" type="submit">保存时间</button></form>`:''}
+      <p id="discovery-error" role="alert" hidden></p>
+      ${data.candidates.length?`<div class="service-grid">${data.candidates.map(item=>discoveryCard(item,data.can_preview)).join('')}</div>`
+        :`<p class="discovery-empty">${checking?'正在分析当前目录。':'当前账户暂未有可见候选服务。'}</p>`}`;
+    if(checking)discoveryPoll=setTimeout(loadDiscovery,4000);
+  }catch(error){
+    host.innerHTML=`<h2>候选服务</h2><p role="alert">${esc(error.message)}</p>
+      <button class="button small" type="button" id="reload-service-discovery">重新加载</button>`;
+  }
+}
+
+async function discoveryAction(button,path,body,openTrial=false) {
+  const status=main.querySelector('#discovery-error');
+  button.disabled=true;
+  status.hidden=true;
+  try{
+    const response=await portalRequest(path,body);
+    if(openTrial)location.assign('/user?page=ask&flow='+encodeURIComponent(response.flow.id));
+    else await loadDiscovery();
+  }catch(error){
+    status.textContent=error.message;
+    status.hidden=false;
+  }finally{
+    button.disabled=false;
+  }
+}
 async function runLive(button) {
   const output = button.closest('article').querySelector('[data-live-result]');
   button.disabled = true;
@@ -91,6 +159,19 @@ main.addEventListener('click', event => {
     const service=customServices.get(action.dataset.customService);
     if(service)showCustomService(service,action.dataset.mode==='edit');
   }
+  if(event.target.closest('#reload-service-discovery'))loadDiscovery();
+  const scan=event.target.closest('#run-service-discovery');
+  if(scan)discoveryAction(scan,'service-discovery/run',{});
+  const candidate=event.target.closest('[data-candidate]');
+  if(candidate)discoveryAction(candidate,'service-discovery/'+encodeURIComponent(candidate.dataset.candidate)+'/preview',
+    {expected_version:Number(candidate.dataset.version)},true);
+});
+main.addEventListener('submit',event=>{
+  const form=event.target;
+  if(form.id!=='discovery-schedule')return;
+  event.preventDefault();
+  discoveryAction(form.querySelector('button'),'service-discovery/schedule',
+    {daily_time:new FormData(form).get('daily_time')});
 });
 
 async function load() {
@@ -117,6 +198,9 @@ async function load() {
         ${data.can_prepare_custom_service?'<button type="button" id="new-custom-service" class="button primary">新建自定义服务</button>':''}
       </div>
       <p>${esc(data.permission?.label || '按账户权限提供服务')}。目录按账户的数据权限显示。</p>
+    </section>
+    <section class="compose discovery" id="service-discovery" aria-label="候选服务">
+      <h2>候选服务</h2><p>正在读取候选服务…</p>
     </section>
     ${sections.map(([category, items]) => `
       <section>
@@ -150,6 +234,7 @@ async function load() {
       <p>数据助手会按当前账户的数据范围安排查询和服务步骤。</p>
     </section>
     <dialog id="custom-service-dialog" class="result-code-dialog dataset-service-dialog custom-service-dialog" aria-labelledby="custom-service-title"></dialog>`;
+  loadDiscovery();
   const resume=new URLSearchParams(location.search).get('trial');
   if(data.can_prepare_custom_service&&resume){
     const {flow}=await portalRequest('queries/'+encodeURIComponent(resume));

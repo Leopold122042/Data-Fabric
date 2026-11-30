@@ -37,6 +37,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     management.catalog.sources = SourceRegistry(management.store, medsim.DATA_DIR)
     management.catalog.doris = DorisSources(management.store)
     runtime=Runtime(management,simulate=(os.environ.get('MEDFABRIC_SIMULATE')=='1') if simulate is None else simulate)
+    from management.services.discovery import ServiceDiscovery
+    runtime.service_discovery=ServiceDiscovery(runtime)
     from management.catalog.openalex import OpenAlex, SERVICES as OPENALEX_SERVICES
     runtime.openalex=OpenAlex(management.catalog)
     for service_id in OPENALEX_SERVICES:
@@ -73,8 +75,10 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 runtime.external_governance.start()
                 runtime.openalex.start()
                 management.catalog.doris.start(management.catalog)
+                runtime.service_discovery.start()
             yield
         finally:
+            runtime.service_discovery.close()
             management.catalog.doris.close()
             if runtime.openalex is not None:
                 runtime.openalex.close()

@@ -248,6 +248,111 @@ class SemanticQueryTest(PortalTest):
         stale=self.client.post(run_url,json=run_payload,headers=headers)
         self.assertEqual(stale.status_code,409)
 
+    def test_scheduled_service_discovery_checks_changed_fields_and_reuses_the_candidate(self):
+        from datetime import datetime
+        from management.services.discovery import TZ
+
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("""
+                CREATE TABLE feature_diagnosis(patient_id TEXT, diagnosis_code TEXT);
+                CREATE TABLE feature_person(patient_id TEXT PRIMARY KEY, gender TEXT);
+                INSERT INTO feature_diagnosis VALUES ('p1','E11');
+                INSERT INTO feature_person VALUES ('p1','女');
+            """)
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        library=FieldLibrary(self.m.store)
+        fields={}
+        for field in library.items():
+            if field['table'] not in ('feature_diagnosis','feature_person'):
+                continue
+            obj=self.m.store.require('object',field['id'])
+            if field['name'] in ('gender','diagnosis_code'):
+                obj=self.m.catalog.annotate(obj['id'],{'expected_version':obj['version'],
+                    'classification':'health'},'demo-platform')
+            fields[field['table'],field['name']]=obj
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                'definition':'合成科研测试字段','basis':'测试目录'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'测试目录已确认'},
+                         'demo-platform',confirm=True)
+        proposal={'name':'诊断患者性别清单','description':'按登记的诊断编码筛选，返回性别。',
+                  'reason':'可以组合诊断条件与患者特征。','tables':['feature_diagnosis','feature_person'],
+                  'fields':['feature_diagnosis.diagnosis_code','feature_person.gender'],
+                  'operation':'query','steps':[],'gap':'',
+                  'intent':self.intent(entity='feature_diagnosis',outputs=['feature_person.gender'],
+                      filters=[{'field':'feature_diagnosis.diagnosis_code','op':'=','value':'E11'}],
+                      order_by=[],limit=100)}
+        worker=self.runtime.service_discovery
+        base='/api/portal/service-discovery'
+        headers={'X-Demo-Role':'platform'}
+        self.assertFalse(worker.run_due(datetime(2026,12,1,1,59,tzinfo=TZ)))
+        with patch.object(worker,'_propose',return_value=[proposal]) as model:
+            self.assertTrue(worker.run_due(datetime(2026,12,1,2,0,tzinfo=TZ)))
+            self.assertFalse(worker.run_due(datetime(2026,12,1,2,1,tzinfo=TZ)))
+        self.assertEqual(model.call_count,1)
+        cards=self.client.get(base,headers=headers).json()['candidates']
+        self.assertEqual(len(cards),1)
+        first=cards[0]
+        self.assertEqual(first['status'],'needs_context')
+        self.assertIn('关联',first['gap'])
+        self.assertTrue(first['hints'])
+        blocked=self.client.post(base+'/'+first['id']+'/preview',headers=headers,
+                                 json={'expected_version':first['version']})
+        self.assertEqual(blocked.status_code,409)
+        self.assertFalse(self.e.store.list('job'))
+
+        left=fields['feature_diagnosis','patient_id']
+        right=fields['feature_person','patient_id']
+        self.m.store.save('relation','fixture-discovery-link',{'status':'confirmed','type':'same_patient_id',
+            'source':left['id'],'target':right['id'],'field_versions':{left['id']:left['version'],
+            right['id']:right['version']}},0,'demo-platform','核对合成患者编号')
+        self.assertEqual(self.client.get(base,headers=headers).json()['candidates'][0]['status'],'needs_review')
+        self.post(base+'/run',{})
+        with patch.object(worker,'_propose',return_value=[{**proposal,'name':'诊断匹配性别清单'}]) as model:
+            self.assertTrue(worker.run_due(datetime(2026,12,1,2,2,tzinfo=TZ)))
+        self.assertEqual(model.call_count,1)
+        cards=self.client.get(base,headers=headers).json()['candidates']
+        self.assertEqual(len(cards),1)
+        ready=cards[0]
+        self.assertEqual(ready['id'],first['id'])
+        self.assertEqual(ready['status'],'ready',ready['gap'])
+        self.assertEqual(len(ready['plan']['join_path']),1)
+        self.assertFalse(self.e.store.list('job'))
+        anonymous_scope={'X-Demo-Role':'requester'}
+        self.assertEqual(self.client.get(base,headers=anonymous_scope).json()['candidates'],[])
+        self.assertEqual(self.client.post(base+'/run',json={},headers=anonymous_scope).status_code,403)
+        flow=self.post(base+'/'+ready['id']+'/preview',{'expected_version':ready['version']})['flow']
+        self.assertTrue(flow['custom_service']['trial'])
+        self.assertEqual(self.run_analysis(flow)['rows'],[['女']])
+
+        self.post(base+'/run',{})
+        with patch.object(worker,'_propose',side_effect=AssertionError('目录无变化')) as model:
+            self.assertTrue(worker.run_due(datetime(2026,12,1,2,3,tzinfo=TZ)))
+        self.assertFalse(model.called)
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.execute("ALTER TABLE feature_person ADD COLUMN age_band TEXT DEFAULT '成年'")
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        field=next(item for item in library.items() if item['table']=='feature_person' and item['name']=='age_band')
+        original=self.m.store.require('object',field['id'])
+        self.m.catalog.annotate(original['id'],{'expected_version':original['version'],
+            'classification':'internal'},'demo-platform')
+        saved=library.save(field['id'],{'expected_version':field['version'],'label':'年龄段',
+            'definition':'合成的年龄段字段','basis':'测试目录'},'demo-platform')
+        library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'测试目录已确认'},
+                     'demo-platform',confirm=True)
+        expanded={**proposal,'name':'诊断患者性别与年龄段清单',
+                  'fields':[*proposal['fields'],'feature_person.age_band'],
+                  'intent':{**proposal['intent'],'outputs':['feature_person.gender','feature_person.age_band']}}
+        self.post(base+'/run',{})
+        with patch.object(worker,'_propose',return_value=[expanded]) as model:
+            self.assertTrue(worker.run_due(datetime(2026,12,1,2,4,tzinfo=TZ)))
+        batch,snapshot,_,_,previous=model.call_args.args
+        self.assertTrue(any('feature_person.age_band' in change['new_fields']
+                            for change in snapshot.changes(batch,previous)))
+        cards=self.client.get(base,headers=headers).json()['candidates']
+        self.assertIn(('诊断患者性别与年龄段清单','ready'),[(card['name'],card['status']) for card in cards])
+        scheduled=self.post(base+'/schedule',{'daily_time':'03:15'})
+        self.assertEqual(scheduled['daily_time'],'03:15')
+
     def test_assistant_uses_previous_work_id_and_delivers_both_steps(self):
         from management.catalog.openalex import SEARCH, DETAIL
         works = [
