@@ -1,5 +1,60 @@
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let customServices=new Map();
+
+async function portalRequest(path,body) {
+  const response=await fetch('/api/portal/'+path,{credentials:'same-origin',cache:'no-store',
+    ...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw Error(data.error||data.detail||'服务暂时不可用，请稍后重试。');
+  return data;
+}
+
+function showCustomService(service={},trial=true) {
+  const dialog=main.querySelector('#custom-service-dialog');
+  const title=!trial?'运行自定义服务':service.version?'修改自定义服务':'新建自定义服务';
+  dialog.innerHTML=`<form>
+    <h2 id="custom-service-title">${title}</h2>
+    ${trial?`<label>服务名称<input class="field-input" name="name" maxlength="100" value="${esc(service.name)}" required></label>
+      <label>业务说明<textarea class="field-input" name="description" rows="6" maxlength="3000" required placeholder="例如：找出做过血肌酐检验的患者，返回患者 ID、性别和科室，按整行去重。">${esc(service.description)}</textarea></label>
+      <label class="mini-check"><input type="checkbox" name="shared" ${service.shared?'checked':''}>向具备来源数据权限的工作台用户共享此服务</label>`
+    :`<p><strong>${esc(service.name)}</strong></p><p class="custom-service-description">${esc(service.description)}</p>
+      <label>本次补充条件（选填）<textarea class="field-input" name="conditions" rows="3" maxlength="800" placeholder="例如：仅查 2025 年 1 月至 6 月的内分泌科记录。">${esc(service.conditions)}</textarea></label>`}
+    <label>AI 接口<select class="field-input" name="provider"><option value="">系统默认</option></select></label>
+    <p role="alert"></p>
+    <div class="result-code-actions"><button type="button" class="button" data-close>取消</button>
+      <button type="submit" class="button primary">生成方案</button></div>
+  </form>`;
+  const form=dialog.querySelector('form'),status=form.querySelector('[role="alert"]');
+  const submit=form.querySelector('[type="submit"]');
+  form.querySelector('[data-close]').onclick=()=>dialog.close();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    submit.disabled=true;
+    status.textContent='正在根据业务说明生成方案…';
+    const fields=new FormData(form),provider=fields.get('provider');
+    const body=trial?{name:fields.get('name'),description:fields.get('description'),shared:fields.has('shared'),
+      ...(service.version?{id:service.id,expected_version:service.version}:{})}
+      :{conditions:fields.get('conditions'),expected_version:service.version};
+    try{
+      const path=trial?'custom-services/preview':'custom-services/'+encodeURIComponent(service.id)+'/prepare';
+      const result=await portalRequest(path,{...body,...(provider?{provider}:{})});
+      if(dialog.open&&form.isConnected)location.assign('/user?page=ask&flow='+encodeURIComponent(result.flow.id));
+    }catch(error){
+      status.textContent=error.message;
+    }finally{
+      submit.disabled=false;
+    }
+  };
+  dialog.showModal();
+  portalRequest('ai/providers').then(data=>{
+    if(!form.isConnected)return;
+    const picker=form.elements.provider;
+    for(const option of data.providers||[]){
+      if(option.configured)picker.add(new Option([option.name,option.model].filter(Boolean).join(' · '),option.id));
+    }
+  }).catch(()=>{});
+}
 async function runLive(button) {
   const output = button.closest('article').querySelector('[data-live-result]');
   button.disabled = true;
@@ -30,12 +85,19 @@ async function runLive(button) {
 main.addEventListener('click', event => {
   const button = event.target.closest('[data-live-service]');
   if (button) runLive(button);
+  if(event.target.closest('#new-custom-service'))showCustomService();
+  const action=event.target.closest('[data-custom-service]');
+  if(action){
+    const service=customServices.get(action.dataset.customService);
+    if(service)showCustomService(service,action.dataset.mode==='edit');
+  }
 });
 
 async function load() {
   const response = await fetch('/api/portal/services', {credentials: 'same-origin'});
   if (!response.ok) throw Error('无法读取服务目录，请刷新后重试。');
   const data = await response.json();
+  customServices=new Map(data.services.filter(service=>service.custom_service).map(service=>[service.id,service]));
   const selectable = new Set((data.query_tools || []).map(tool => tool.id));
   const groups = new Map();
   for (const service of data.services) {
@@ -44,14 +106,16 @@ async function load() {
     groups.set(service.category, items);
   }
   const order = new Map([
-    ['科研数据集', 0], ['医疗运营统计', 1], ['科研统计', 2], ['实时统计', 3], ['医疗小模型', 5]
+    ['自定义服务', -1], ['科研数据集', 0], ['医疗运营统计', 1], ['科研统计', 2], ['实时统计', 3], ['医疗小模型', 5]
   ]);
   const sections = Array.from(groups).sort(([left], [right]) =>
     (order.get(left) ?? 4) - (order.get(right) ?? 4));
   main.innerHTML = `
     <section class="service-intro">
       <p class="eyebrow">DATA FABRIC SERVICES</p>
-      <h1>数据服务</h1>
+      <div class="service-intro-heading"><h1>数据服务</h1>
+        ${data.can_prepare_custom_service?'<button type="button" id="new-custom-service" class="button primary">新建自定义服务</button>':''}
+      </div>
       <p>${esc(data.permission?.label || '按账户权限提供服务')}。目录按账户的数据权限显示。</p>
     </section>
     ${sections.map(([category, items]) => `
@@ -62,10 +126,14 @@ async function load() {
             <span class="status">${esc(service.status)}</span>
             <h2>${esc(service.name)}</h2>
             <p>${esc(service.description)}</p>
-            <div class="service-meta">
+            ${service.custom_service?`<div class="custom-service-actions">
+              ${data.can_prepare_custom_service&&service.runnable?`<button type="button" class="button small" data-custom-service="${esc(service.id)}" data-mode="run">运行服务</button>`:''}
+              ${data.can_prepare_custom_service&&service.editable?`<button type="button" class="button small" data-custom-service="${esc(service.id)}" data-mode="edit">修改说明</button>`:''}
+              ${!service.runnable?'<span>当前数据范围有变化</span>':''}
+            </div>`:`<div class="service-meta">
               <span>${service.dataset_service ? '输出科研数据集' : '输入 ' + esc(service.input)}</span>
               ${service.dataset_service || service.live_call || service.query_text ? '' : `<span>${esc(service.id)}</span>`}
-            </div>
+            </div>`}
             ${service.source_label ? `<p>数据来源 ${esc(service.source_label)}</p>` : ''}
             ${service.dataset_service && service.dataset_grain ? `<p>数据粒度 ${esc(service.dataset_grain)}</p>` : ''}
             ${service.dataset_service ? (selectable.has(service.id) ? `<p><a class="button small" href="/user?page=ask&amp;service=${encodeURIComponent(service.id)}">生成数据集</a> · 确认流程后执行</p>` : '')
@@ -80,7 +148,14 @@ async function load() {
     <section class="compose">
       <h2>服务组合</h2>
       <p>数据助手会按当前账户的数据范围安排查询和服务步骤。</p>
-    </section>`;
+    </section>
+    <dialog id="custom-service-dialog" class="result-code-dialog dataset-service-dialog custom-service-dialog" aria-labelledby="custom-service-title"></dialog>`;
+  const resume=new URLSearchParams(location.search).get('trial');
+  if(data.can_prepare_custom_service&&resume){
+    const {flow}=await portalRequest('queries/'+encodeURIComponent(resume));
+    const draft=flow?.custom_service;
+    if(draft)showCustomService(draft,draft.trial);
+  }
 }
 
 load().catch(error => {

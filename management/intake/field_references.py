@@ -1,4 +1,7 @@
 """Resolve proposed field references within the active, permission-scoped catalog."""
+import re
+import unicodedata
+
 from management.catalog.query_links import shortest_paths
 from platform_core.storage import DomainError
 
@@ -42,6 +45,71 @@ def table_name(table):
 
 def field_ref(table, field):
     return f"{table_name(table)}.{field['name']}"
+
+
+_OUTPUT_CLAUSE = re.compile(r'(?:只要|只看|(?:只|仅)?(?:返回|显示|输出|列出|交付))(?:以下)?(?:字段|列)?\s*[：:]?')
+_OUTPUT_SEPARATOR = re.compile(r'[、，,]|以及|和|及|与')
+_DEDUP_SUFFIX = re.compile(
+    r'[，,、；;\s]*(?:请|然后|并|再|直接)*(?:按?整行)?(?:去重(?:后(?:返回|输出|显示)?|即可|就行了?)?|保留重复行)$')
+
+
+def _field_key(term):
+    return re.sub(r'\s+', '', unicodedata.normalize('NFKC',term)).strip('「」“”"').casefold()
+
+
+def named_projection(intent, text, catalog):
+    """Enforce a fully named output list against confirmed labels and aliases."""
+    outputs=intent.get('outputs')
+    if (not isinstance(outputs,list) or not outputs or intent.get('analysis')
+            or intent.get('selection') in ('count','count_people','analysis')):
+        return intent
+    request=text.strip().rstrip('。！？?!；;，,').strip()
+    request=_DEDUP_SUFFIX.sub('',request).strip()
+    clauses=list(_OUTPUT_CLAUSE.finditer(request))
+    tail=request[clauses[-1].end():] if clauses else request
+    terms=[_field_key(term) for term in _OUTPUT_SEPARATOR.split(tail) if term.strip()]
+    if not terms or len(terms)>10 or (not clauses and len(terms)<2):
+        return intent
+
+    aliases={}
+    fields={}
+    for table in catalog:
+        for field in table['fields']:
+            if field.get('status')!='confirmed':
+                continue
+            ref=_field_key(field_ref(table,field))
+            fields[ref]=(field_ref(table,field),field['name'],field['label'])
+            for term in (field['label'],field['name'],ref,*field.get('aliases',[])):
+                if key:=_field_key(term):
+                    aliases.setdefault(key,set()).add(ref)
+    if len(terms)>1 and terms[0] not in aliases:
+        suffixes=[key for key in aliases if len(key)>1 and terms[0].endswith(key)]
+        if not suffixes:
+            return intent
+        terms[0]=max(suffixes,key=len)
+    if any(term not in aliases for term in terms):
+        return intent
+
+    projection={}
+    for term in terms:
+        candidates=aliases[term]
+        names={fields[ref][1].casefold() for ref in candidates}
+        selected=[ref for ref in outputs if isinstance(ref,str)
+                  and (_field_key(ref) in candidates or _field_key(ref) in names)]
+        if len(selected)==1:
+            ref=selected[0]
+        elif len(candidates)==1:
+            ref=fields[next(iter(candidates))][0]
+        elif len(names)==1:
+            ref=next(iter(names))
+        else:
+            return intent
+        metadata=fields.get(_field_key(ref))
+        projection[ref]=metadata[2] if metadata else term
+    if list(projection)==outputs:
+        return intent
+    return {**intent,'outputs':list(projection),'summary':'查询'+'、'.join(projection.values())+'。',
+            'guidance':''}
 
 
 class FieldReferences:

@@ -62,6 +62,10 @@ function serviceOptions(tools){
   `<optgroup label="${esc(category)}">${items.map(item=>`<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</optgroup>`).join('');
 }
 function reviseAsk(f){
+ if(f.custom_service){
+  location.assign('/user/services?trial='+encodeURIComponent(f.id));
+  return;
+ }
  const text=(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0];
  go('ask',null,{text,serviceId:f.dataset_service?.id||f.requested_service_id||'',
   dataset:Boolean(f.dataset_service),parameters:f.dataset_parameters||{}});
@@ -370,6 +374,7 @@ function assistantTechnical(f){
   const columns=(step.outputs||[]).map(column=>column.label||serviceColumnLabel(column.name||column,f)).join('、');
   return `<li><strong>${esc(step.label)}</strong> <span class="assistant-step-status">${esc(status)}</span>
    ${step.description?`<p>${esc(step.description)}</p>`:''}
+   ${f.custom_service&&step.source_label?`<p>数据来源 ${esc(step.source_label)}</p>`:''}
    ${parents?`<p>接在「${esc(parents)}」之后执行</p>`:''}
    ${parameters?`<ul>${parameters}</ul>`:''}
    ${f.state!=='waiting_manual_spec_confirmation'?serviceMethodSteps(step):''}
@@ -377,7 +382,7 @@ function assistantTechnical(f){
    ${report.scope?`<p>${esc(report.scope)}${report.synced_at?' · 同步于 '+esc(date(report.synced_at)):''}</p>`:''}
    ${progress.detail?`<p>${esc(progress.detail)}</p>`:''}</li>`;
  }).join('');
- return `<details class="details assistant-details"><summary>查看执行步骤</summary>
+ return `<details class="details assistant-details"${f.custom_service&&f.state==='waiting_manual_spec_confirmation'?' open':''}><summary>查看执行步骤</summary>
   ${details?`<ol>${details}</ol>`:'<p>明确查询口径后会安排执行步骤。</p>'}
   <p>查询编号 ${esc(f.id)}</p></details>`;
 }
@@ -412,6 +417,9 @@ function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_runni
 function renderFlow(){
  const f=flow,outputs=outputFields(f),assistantService=isAssistantService(f);
  const dataset=f.dataset_service;
+ const custom=f.custom_service;
+ const customRunLabel=custom?(custom.trial?'试运行':'确认并运行'):null;
+ const customEditLabel=custom?(custom.trial?'修改说明':'修改条件'):null;
  const pending=(f.field_bindings||[]).filter(b=>b.status!=='suggested');
  const title=states[f.state]||'查询准备中';
  const briefText=assistantService
@@ -433,7 +441,10 @@ function renderFlow(){
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
  const queryPage=f.query_mode==='professional'&&!dataset?.id?'query':'ask';
  const datasetSummary=dataset?`<div class="chips"><span class="chip">${icon('database')}${esc(dataset.name||'科研数据集')}</span>${dataset.grain?`<span class="chip">数据粒度 ${esc(dataset.grain)}</span>`:''}</div>`:'';
- $('#main').innerHTML=heading(dataset?'科研数据集':f.query_mode==='professional'?'专业查询':'自然语言查询','查看理解摘要、必要确认和查询结果。',`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`)+`<section class="conversation"><div class="user-bubble">${esc((f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div><div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ const headingAction=custom?'<a class="button small" href="/user/services">返回数据服务</a>'
+  :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
+ const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
+ $('#main').innerHTML=heading(custom?.name||(dataset?'科研数据集':f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
  if(dataset&&f.state==='query_failed'&&/上限|超过|缩小/.test(f.query_error||'')){
   host.innerHTML=`${errorBox(f.query_error)}<p>可用更短的日期范围或按科室分批执行。</p><div class="actions">
@@ -481,7 +492,7 @@ function renderFlow(){
     <p>本次交付上限 ${esc(dataset.max_rows)} 条，超出时请调整范围。</p></div>`
     :aggregate?aggregateServiceReview(f)
      :steps.length?`<div class="notice operation-summary"><strong>安排的步骤</strong><ol>${steps.map(step=>`<li>${esc(step.label)}</li>`).join('')}</ol></div>`:'';
-   host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${dataset?'确认并生成数据集':aggregate?'确认并执行统计':'确认意图并执行'} ${icon('arrow')}</button><button class="button" id="revise">${dataset?'修改服务参数':'修改需求'}</button></div>`;
+   host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并生成数据集':aggregate?'确认并执行统计':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?'修改服务参数':'修改需求')}</button></div>`;
    button('confirm-intent',async()=>{
     const response=await queryAction(f.id,'execute',{expected_version:f.version,confirmed:true});
     captureAutoExecutionError(response);
@@ -494,7 +505,7 @@ function renderFlow(){
   const level=currentAccess().principal?.level||1;
   const quality=f.draft?.execution_constraints?.quality_min_complete===0
    ?'<p>空值按数据源的实际结果保留，以「—」显示。</p>':'';
-  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>${dataset?'请核对数据集的范围与输出字段，平台按本次授权交付。':'字段库中的现有字段已统一确认；这次只需确认查询意图。确认后平台会自动按你的权限执行。'}</p></div><div class="actions"><button class="button primary" id="confirm-intent">${dataset?'确认并生成数据集':'确认意图并执行'} ${icon('arrow')}</button><button class="button" id="revise">${dataset?.id?'修改服务参数':'修改需求'}</button></div>`;
+  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>${dataset?'请核对数据集的范围与输出字段，平台按本次授权交付。':'字段库中的现有字段已统一确认；这次只需确认查询意图。确认后平台会自动按你的权限执行。'}</p></div><div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并生成数据集':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?.id?'修改服务参数':'修改需求')}</button></div>`;
   button('confirm-intent',async()=>{const result=await api('/api/portal/queries/'+encodeURIComponent(f.id)+'/execute',{expected_version:f.version,confirmed:true});await useFlow(result.flow);});
   $('#revise').onclick=()=>{if(queryPage==='query'){builder.dataset=Boolean(dataset);builder.sqlOverride=f.query_draft;go('query');}else reviseAsk(f);};return;
  }
@@ -739,6 +750,7 @@ function renderResult(){
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}${dataset?'下载数据集 XLSX':'下载表格'}</button>`:''}
     ${dataset&&(delivery.can_register_dataset_service??canRegisterDatasetService)===true?`<button id="save-dataset-service" class="button small">${icon('plus')}保存为数据集服务</button>`:''}
+    ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
     ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
    </div></div>
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -826,6 +838,10 @@ function renderResult(){
   await showResultCode(dialog,url,link.expires_at);
  });
  button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id,Boolean(dataset)));
+ button('save-custom-service',async()=>{
+  await queryAction(flow.id,'custom-service',{expected_version:flow.version});
+  location.assign('/user/services');
+ });
  const saveDataset=$('#save-dataset-service');
  if(saveDataset)saveDataset.onclick=()=>showDatasetServiceForm(flow);
 }

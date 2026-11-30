@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from platform_core.storage import DomainError, new_id
-from platform_core.access import (require_action, require_resource, can_read_management,
+from platform_core.access import (require_action, require_resource, can_read_management, table_ids_for_fields,
     can_read_execution, can_access_table, require_table_scope, require_plan_scope,
     project_result, level_for, account_permission)
 from management.intake.flow import IntakeFlow
@@ -20,6 +20,7 @@ from management.catalog.openalex import SEARCH as OPENALEX_SEARCH, STATS as OPEN
 from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from management.services.datasets import (check_dataset_definition, dataset_metadata, dataset_service_shape,
     save_dataset_service)
+from management.services import custom
 from execution.security.output_policy import field_classification
 
 
@@ -91,6 +92,14 @@ def create_router(runtime, identity):
             return False
         try:
             require_action(principal,'service.create')
+        except DomainError:
+            return False
+        return True
+
+    def can_prepare_custom_service(principal):
+        try:
+            require_action(principal,'demand.create')
+            require_action(principal,'demand.understand')
         except DomainError:
             return False
         return True
@@ -186,8 +195,11 @@ def create_router(runtime, identity):
                 service=store.require('service',item['id'])
                 if set(service['source_objects'])<=connected_ids:
                     query_tools.append(dataset_option(service))
-        return {'services':builtins+registered,
+        custom_cards=[card for service in store.list(custom.KIND)
+                      if (card:=custom.service_card(store,service,principal))]
+        return {'services':builtins+custom_cards+registered,
                 'query_tools':query_tools,
+                'can_prepare_custom_service':can_prepare_custom_service(principal),
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
                 'doris_sources':doris.statuses() if level==4 and doris else [],
                 'doris_config_error':doris.config_error if level==4 and doris else None,
@@ -249,7 +261,8 @@ def create_router(runtime, identity):
             for field in fields_by_table[table['id']]:
                 definition=definitions.get(field['id'],{})
                 fields.append({'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
-                    'definition':definition.get('definition',''),'status':definition.get('status','draft'),
+                    'definition':definition.get('definition',''),'aliases':definition.get('aliases',[]),
+                    'status':definition.get('status','draft'),
                     'classification':field_classification(field),'type':field.get('structure',{}).get('type','unknown')})
             tables.append({'id':table['id'],'name':table.get('table') or table['name'],'source':table.get('source_id'),
                 'source_label':source_names.get(table.get('source_id')),
@@ -350,6 +363,90 @@ def create_router(runtime, identity):
             raise DomainError('请填写新的数据集服务定义')
         return save_dataset_service(runtime,body,principal,sql=flow['query_draft'])
 
+    def planning_catalog(principal, context=None):
+        available=catalog(principal)
+        if context:
+            service=custom.current_service(store,context,principal)
+            if not context['trial']:
+                source_ids=set(service['source_objects'])
+                available=[table for table in available if table['id'] in source_ids]
+        return available
+
+    def planning_inputs(principal, context=None):
+        available=planning_catalog(principal,context)
+        tools=available_tools(runtime,principal)
+        if context and not context['trial']:
+            source_ids={table['id'] for table in available}
+            tools=[tool for tool in tools if set(tool['source_objects'])<=source_ids]
+        return available,tools
+
+    async def prepare_custom(context, principal, provider, decisions=()):
+        from management.intake.semantic_query import prepare
+
+        available,tools=planning_inputs(principal,context)
+        flow=await run_in_threadpool(prepare,runtime,context['description'],principal['id'],available,
+                                     provider=provider,permission_context=query_permission_context(principal,available),
+                                     clarifications=decisions,tools=tools,custom_service=context)
+        require_table_scope(principal,(flow.get('professional_preview') or {}).get('tables',[]))
+        return {'flow':flow}
+
+    @router.post('/custom-services/preview')
+    async def preview_custom_service(request:Request):
+        principal=user(request,'demand.create');require_action(principal,'demand.understand')
+        body=await request.json()
+        context=custom.trial_context(store,body,principal)
+        return await prepare_custom(context,principal,body.get('provider'))
+
+    @router.post('/custom-services/{service_id}/prepare')
+    async def prepare_custom_service(service_id:str,request:Request):
+        principal=user(request,'demand.create');require_action(principal,'demand.understand')
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请填写本次服务条件')
+        service=store.require(custom.KIND,service_id)
+        custom.require_service_scope(store,service,principal)
+        if type(body.get('expected_version')) is not int or body['expected_version']!=service['version']:
+            raise DomainError('服务说明已更新，请刷新后再运行',409)
+        conditions=custom.text_value(body,'conditions','补充条件',800,optional=True)
+        context={key:service[key] for key in ('id','version','name','description','shared')}
+        context.update(trial=False,conditions=conditions)
+        decisions=list(service.get('decisions',[]))
+        if conditions:
+            decisions.append({'question':'本次调用追加的筛选条件（与服务说明同时满足）',
+                              'answer':conditions,'decision_key':'custom.run_conditions'})
+        return await prepare_custom(context,principal,body.get('provider'),decisions)
+
+    @router.post('/queries/{flow_id}/custom-service')
+    async def save_custom_service(flow_id:str,request:Request):
+        principal=user(request,'demand.create');require_action(principal,'delivery.read')
+        body=await request.json()
+        with store.atomic():
+            flow=owned(flow_id,principal)
+            context=flow.get('custom_service') or {}
+            if not context.get('trial') or flow.get('created_by')!=principal['id']:
+                raise DomainError('请从自己成功试运行的查询保存服务',403)
+            existing=store.get(custom.KIND,context['id'])
+            if existing and existing.get('trial_flow')==flow_id:
+                return {'service':custom.service_card(store,existing,principal)}
+            if not isinstance(body,dict) or type(body.get('expected_version')) is not int or body['expected_version']!=flow['version']:
+                raise DomainError('试运行记录已更新，请刷新后保存',409)
+            custom.current_service(store,context,principal)
+            job=runtime.execution.store.get('job',flow.get('job_id') or '')
+            if (flow.get('state')!='query_completed' or not job or job.get('state')!='success'
+                    or job.get('actor')!=principal['id'] or not job.get('delivery_id')):
+                raise DomainError('完成试运行后才能保存自定义服务',409)
+            plan=runtime.execution.store.require('plan',job['plan_id'],job['plan_version'])
+            require_plan_scope(principal,runtime,plan)
+            source_ids=sorted(table_ids_for_fields(store,[item['id'] for item in flow['resources']]))
+            if not source_ids:
+                raise DomainError('试运行没有可核对的数据来源，无法保存服务',409)
+            service=store.save(custom.KIND,context['id'],{
+                **{key:context[key] for key in ('name','description','shared')},
+                'owner':principal['id'],'source_objects':source_ids,'trial_flow':flow_id,
+                'decisions':flow.get('clarification_answers',[]),
+            },context['version'],principal['id'],'保存已成功试运行的自定义服务')
+        return {'service':custom.service_card(store,service,principal)}
+
     @router.post('/queries')
     async def ask(request:Request):
         principal=user(request,'demand.create');require_action(principal,'demand.understand')
@@ -442,12 +539,12 @@ def create_router(runtime, identity):
         history=[*history,*additions]
         if len(text)+sum(len(item['question'])+len(item['answer']) for item in history)>12000:
             raise DomainError('补充内容过长，请重新描述需求')
-        available=catalog(principal)
+        available,tools=planning_inputs(principal,flow.get('custom_service'))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
                                         provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
                                         selected_intent=selected_intent,clarifications=history,
-                                        tools=available_tools(runtime,principal))
+                                        tools=tools)
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
@@ -467,11 +564,11 @@ def create_router(runtime, identity):
             raise DomainError('请刷新当前查询后重试',409)
         from management.intake.semantic_query import prepare, query_dialogue
         text,history=query_dialogue(flow)
-        available=catalog(principal)
+        available,tools=planning_inputs(principal,flow.get('custom_service'))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
                                         provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
-                                        clarifications=history,tools=available_tools(runtime,principal))
+                                        clarifications=history,tools=tools)
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables',[]))
         return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
@@ -590,7 +687,8 @@ def create_router(runtime, identity):
             raise DomainError('请刷新后确认本次查询范围',409)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
-            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)},
+            available=planning_catalog(principal,flow.get('custom_service'))
+            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in available},
                                    complete_dataset=bool(flow.get('dataset_service')))
             if not checked or checked['sql']!=flow['query_draft']:raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         checked=current_dataset_query(flow,principal)
@@ -644,7 +742,7 @@ def create_router(runtime, identity):
         return None
 
     def automatic_allowed(flow, available):
-        if flow.get('dataset_service'):
+        if flow.get('dataset_service') or flow.get('custom_service'):
             return False
         if flow.get('state') != 'waiting_manual_spec_confirmation':
             return False
@@ -798,6 +896,8 @@ def create_router(runtime, identity):
         return execution_response(updated, job, principal)
 
     def queue_plan(flow, spec, plan, principal, automatic, *, view=None, preview=None, live=False):
+        if context:=flow.get('custom_service'):
+            custom.current_service(store,context,principal)
         require_plan_scope(principal,runtime,plan)
         if automatic:
             from execution.security.output_policy import output_authorization_requirements

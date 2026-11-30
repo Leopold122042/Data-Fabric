@@ -175,6 +175,15 @@ class SemanticQueryTest(PortalTest):
         self.assertCountEqual(self.run_analysis(flow)['rows'],[
             ['P1','男','内科','E11.9'], ['P1','男','外科','E11.9'], ['P1','男','内科','I10'],
         ])
+        extra={**intent,'outputs':[*intent['outputs'],'result.value_num']}
+        scoped=self.ask(extra,'查血肌酐患者 ID，性别，科室，按整行去重')
+        scoped_result=self.run_analysis(scoped)
+        self.assertEqual(scoped_result['columns'],['patient_id','gender','dept'])
+        self.assertCountEqual(scoped_result['rows'],[['P1','男','内科'],['P1','男','外科']])
+        requested=self.ask(extra,'查询血肌酐，返回患者编号、性别、科室及检验结果数值')
+        requested_result=self.run_analysis(requested)
+        self.assertEqual(requested_result['columns'],['patient_id','gender','dept','value_num'])
+        self.assertEqual({row[-1] for row in requested_result['rows']},{75.0,82.0})
         repeated=self.ask({**intent,'distinct':True},question+'，保留重复行')
         self.assertFalse(repeated['professional_preview'].get('distinct'))
         self.assertEqual(len(self.run_analysis(repeated)['rows']),6)
@@ -188,6 +197,56 @@ class SemanticQueryTest(PortalTest):
         flow=self.ask(intent,'查询 A 组和数值，按记录时间降序，整行去重后取两条')
         self.assertTrue(flow['professional_preview']['distinct'])
         self.assertEqual(self.run_analysis(flow)['rows'],[['A',1.0],['A',3.0]])
+
+    def test_custom_service_replans_with_the_saved_business_meaning(self):
+        preview='/api/portal/custom-services/preview'
+        meaning='取 A 组的数值，按数值降序，最多返回两条'
+        definition={'name':'A 组数值查询','description':meaning,'shared':True}
+        with patch('management.intake.semantic_query.interpret',return_value=self.intent()) as model:
+            trial=self.post(preview,definition)['flow']
+        self.assertEqual(model.call_args.args[0],meaning)
+        self.assertEqual(trial['state'],'waiting_manual_spec_confirmation')
+        self.assertTrue(trial['custom_service']['trial'])
+        self.assertFalse(self.e.store.list('job'))
+        headers={'X-Demo-Role':'platform'}
+        flow_url='/api/portal/queries/'+trial['id']
+        save_url=flow_url+'/custom-service'
+        premature=self.client.post(save_url,json={'expected_version':trial['version']},headers=headers)
+        self.assertEqual(premature.status_code,409)
+        self.assertEqual(self.run_analysis(trial)['rows'],[[2.0],[1.0]])
+        complete=self.client.get(flow_url,headers=headers).json()['flow']
+        saved=self.post(save_url,{'expected_version':complete['version']})['service']
+        self.assertEqual(saved['description'],meaning)
+        cards=self.client.get('/api/portal/services',headers=headers).json()['services']
+        self.assertIn(saved['id'],[card['id'] for card in cards])
+
+        run_url='/api/portal/custom-services/'+saved['id']+'/prepare'
+        scoped_intent=self.intent(filters=[{'field':'observations.cohort','op':'=','value':'A'},
+                                          {'field':'observations.value','op':'>','value':1}])
+        run_payload={'expected_version':saved['version'],'conditions':'只查数值大于 1 的记录'}
+        with patch('management.intake.semantic_query.interpret',return_value=scoped_intent) as model:
+            run=self.post(run_url,run_payload)['flow']
+        self.assertEqual(model.call_args.args[0],meaning)
+        self.assertEqual(model.call_args.kwargs['clarifications'][-1]['answer'],run_payload['conditions'])
+        self.assertEqual(run['state'],'waiting_manual_spec_confirmation')
+        self.assertFalse(run['custom_service']['trial'])
+        self.assertEqual(self.run_analysis(run)['rows'],[[3.0],[2.0]])
+        denied=self.client.post(run_url,json=run_payload,headers={'X-Demo-Role':'requester'})
+        self.assertEqual(denied.status_code,403)
+
+        edited={**definition,'description':'查询 A 组至多两条数值','id':saved['id'],
+                'expected_version':saved['version']}
+        with patch('management.intake.semantic_query.interpret',return_value=self.intent()):
+            trial=self.post(preview,edited)['flow']
+        self.run_analysis(trial)
+        edit_url='/api/portal/queries/'+trial['id']
+        latest=self.client.get(edit_url,headers=headers).json()['flow']
+        new=self.post(edit_url+'/custom-service',{'expected_version':latest['version']})['service']
+        self.assertEqual(new['id'],saved['id'])
+        self.assertEqual(new['version'],saved['version']+1)
+        self.assertEqual(new['description'],edited['description'])
+        stale=self.client.post(run_url,json=run_payload,headers=headers)
+        self.assertEqual(stale.status_code,409)
 
     def test_assistant_uses_previous_work_id_and_delivers_both_steps(self):
         from management.catalog.openalex import SEARCH, DETAIL

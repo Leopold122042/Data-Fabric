@@ -270,7 +270,7 @@ def validate_proposal(intent, tools, request_text='', clarifications=()):
 
 
 def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clarifications, recorded_by,
-              *, requested_service_id=None, complete_dataset=False):
+              *, requested_service_id=None, complete_dataset=False, custom_service=None):
     from execution.service_chain import service_chain_delivery
     from management.intake.semantic_query import decision_key
 
@@ -315,13 +315,18 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
     for item in steps:
         tool = tool_index[item['service_id']]
         labels = tool.get('column_labels', {})
+        step_source=source_label
+        if custom_service:
+            step_source=tool.get('source_label') or '、'.join(dict.fromkeys(
+                f"{obj['source_id']}.{obj['table']}" for oid in tool['source_objects']
+                for obj in (store.require('object',oid),)))
         preview_steps.append({
             'id': item['id'], 'label': tool['name'], 'description': tool['description'],
             'depends_on': item['depends_on'], 'parameters': item['params'],
             'bindings': item['inputs'],
             'outputs': [{'name': col, 'label': labels.get(col, col)} for col in item['outputs']],
             **({'method_steps': tool['method_steps']} if tool.get('method_steps') else {}),
-            **({'source_label': source_label} if source_label else {}),
+            **({'source_label': step_source} if step_source else {}),
         })
     writer = recorded_by or actor
     with store.atomic():
@@ -338,6 +343,7 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
         data = {
             'demand_id': demand['id'], 'created_by': actor, 'request_text': text, 'query_mode': 'assistant_service',
             **({'requested_service_id': requested_service_id} if requested_service_id else {}),
+            **({'custom_service': custom_service} if custom_service else {}),
             'ai_provider': client.provider_id if client else None, 'ai_model': client.model if client else None,
             **({'dataset_service': {**dataset, 'id':first_tool['id'], 'version':first_tool['version'],
                                    'name':first_tool['name'], 'sources':['his.visit','lis.test_order','lis.result'],
