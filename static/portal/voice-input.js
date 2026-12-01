@@ -24,7 +24,7 @@ const START_TIMEOUT_MS = 20_000;
 const FINISH_TIMEOUT_MS = 8_000;
 const LOCAL_DICTATION = {langs: ['zh-CN'], processLocally: true, quality: 'dictation'};
 const vocabulary = [
-  '数据编织平台', 'OpenAlex', 'DOI', 'ORCID', 'HIS', 'LIS', 'PACS', 'EMR', 'Doris',
+  '灵织', 'OpenAlex', 'DOI', 'ORCID', 'HIS', 'LIS', 'PACS', 'EMR', 'Doris',
   '患者编号', '就诊科室', '医保类型', '出生日期', '现病史', '主诉', '生命体征',
   '体温', '血氧饱和度', '心率', '血红蛋白', '糖化血红蛋白', '参考区间', '检验结果',
   '影像检查', '慢病随访', '科研队列', '去重人数', '文献检索', '发表年份',

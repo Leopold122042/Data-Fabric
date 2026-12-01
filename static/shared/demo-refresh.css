@@ -46,21 +46,15 @@ body.mf-app .platform-sidebar .platform-brand {
 }
 body.mf-app .platform-sidebar .platform-brand:hover { text-decoration:none; }
 body.mf-app .platform-brand-mark {
-  display:inline-flex;
-  align-items:flex-end;
-  gap:3px;
-  width:24px;
-  height:28px;
-  flex:0 0 24px;
-}
-body.mf-app .platform-brand-mark i {
   display:block;
-  width:5px;
-  border-radius:3px 3px 1px 1px;
-  background:linear-gradient(180deg,#27B7A8,#0F8F82);
+  width:56px;
+  height:56px;
+  flex:none;
+  background:#fff;
+  border-radius:4px;
 }
 body.mf-app .platform-brand-copy { display:flex; flex-direction:column; gap:1px; min-width:0; }
-body.mf-app .platform-brand-copy strong { color:#FFFFFF; font-size:21px; line-height:1.15; letter-spacing:-.5px; font-weight:700; }
+body.mf-app .platform-brand-copy strong { color:#FFFFFF; font:800 24px/1.15 "Noto Serif SC","Songti SC",SimSun,serif; }
 body.mf-app .platform-brand-copy small { color:#8FA6B8; font-size:11px; line-height:1.4; letter-spacing:.08em; }
 body.mf-app .platform-caption {
   margin:0 10px 12px;

@@ -1,0 +1,21 @@
+/* Lingzhi visual tokens. Loading this file defines values without restyling a page. */
+@import url("./lingzhi-colors.css");
+@import url("./lingzhi-typography.css");
+
+:root {
+  --qj-space-1: 4px;
+  --qj-space-2: 8px;
+  --qj-space-3: 12px;
+  --qj-space-4: 16px;
+  --qj-space-6: 24px;
+  --qj-space-8: 32px;
+  --qj-radius-panel: 3px;
+  --qj-radius-entry: 9px;
+
+  --qj-feedback-hold: 140ms;
+  --qj-feedback-fade: 120ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --qj-feedback-fade: 0ms; }
+}

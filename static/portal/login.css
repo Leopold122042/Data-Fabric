@@ -6,4 +6,10 @@
 form{display:grid;gap:15px}label{display:grid;gap:7px;color:#52675b;font-size:12px;font-weight:600}input{width:100%;height:44px;padding:0 12px;border:1px solid #dce7de;border-radius:9px;background:#fff;color:#233a30;font:inherit;font-weight:400}input:focus{outline:2px solid #539b79;outline-offset:1px}button{height:45px;border:0;border-radius:9px;background:#1c674f;color:white;font:inherit;font-weight:650;cursor:pointer}button:hover{background:#145740}button:disabled{opacity:.55;cursor:wait}.error{min-height:18px;margin:0;color:#a34737;font-size:12px}.notice{padding:12px 13px;border:1px solid #e5d8af;border-radius:9px;background:#fbf7e9;color:#725f32;font-size:12px}.footnote{margin:21px 0 0;padding-top:15px;border-top:1px solid #e8eee9;color:#97a39b;font-size:10px}
 .auth-switch{margin-top:15px;color:#839188;text-align:center;font-size:11px}.auth-switch[hidden]{display:none}.text-button{width:auto;height:auto;margin-left:4px;padding:3px 5px;border:0;background:transparent;color:#1c674f;font-size:11px;font-weight:700}.text-button:hover{background:transparent;color:#145740;text-decoration:underline}.register-note{margin:0;padding:10px 12px;border:1px solid #e2ebe4;border-radius:8px;background:#f5f9f6;color:#75877d;font-size:11px;line-height:1.6}
 [hidden]{display:none!important}
+.login-card .brand {
+  gap: 12px;
+  color: var(--qj-ink);
+  font: 850 30px/1.2 var(--qj-font-title);
+}
+.login-brand-mark {display: block; width: 76px; height: 76px; flex: none}
 @media(max-width:520px){.login-shell{padding:14px}.login-card{padding:29px 22px 22px;border-radius:17px}.eyebrow{margin-top:28px}.login-card h1{font-size:25px}}

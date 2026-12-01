@@ -42,6 +42,14 @@
   padding-inline: 6px !important;
 }
 .fabric-portal .brand small {color: var(--fabric-night-label) !important}
+.fabric-portal .brand .qj-brand-mark {
+  display: block;
+  flex: none;
+  width: 64px;
+  height: 64px;
+  background: #fff;
+  border-radius: 4px;
+}
 .fabric-portal .sidebar-heading {
   display: flex;
   align-items: center;
@@ -58,6 +66,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font: 800 24px/1.2 var(--qj-font-title, "Noto Serif SC", "Songti SC", SimSun, serif);
 }
 .fabric-portal .sidebar-toggle {
   display: grid;
@@ -396,6 +405,7 @@
 
 @media (min-width: 761px) {
   .fabric-portal.sidebar-collapsed {--workspace-sidebar-width: 72px}
+  .fabric-portal.sidebar-collapsed .brand .qj-brand-mark {width: 50px; height: 50px}
   .fabric-portal.sidebar-collapsed .sidebar {padding-inline: 10px !important}
   .fabric-portal.sidebar-collapsed .sidebar-heading {flex-direction: column; gap: 10px}
   .fabric-portal.sidebar-collapsed :is(.sidebar-brand-name,.profile > div) {display: none}
@@ -404,6 +414,7 @@
   .fabric-portal.sidebar-collapsed .profile {justify-content: center; padding-inline: 0 !important}
 }
 @media (max-width: 760px) {
+  .fabric-portal .brand .qj-brand-mark {width: 52px; height: 52px}
   .fabric-portal .sidebar {box-shadow: none !important}
   .fabric-portal .sidebar-toggle {width: 44px; height: 44px}
   .fabric-portal.sidebar-collapsed .sidebar {

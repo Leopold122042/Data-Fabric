@@ -5,7 +5,7 @@ const loginForm=$('#login-form'),registerForm=$('#register-form'),changeForm=$('
 const area=workspaceFor(location.pathname),returnTo=workspaceReturn(location);
 if(area==='user')document.body.classList.add('fabric-auth');
 const name={user:'用户工作台',admin:'管理后台',showcase:'课题展示'}[area];
-document.title='登录'+name+' · 数据编织平台';
+document.title='登录'+name+' · 灵织';
 $('#login-title').textContent='登录'+name;
 $('#login-switch').hidden=area!=='user';
 if(area!=='user'){

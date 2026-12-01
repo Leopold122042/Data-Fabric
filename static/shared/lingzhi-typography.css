@@ -1,0 +1,25 @@
+/* Lingzhi typography. Latin and Chinese glyphs can use different faces in the same line. */
+:root {
+  --qj-font-title: "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  --qj-font-display: Haettenschweiler, Impact, "Arial Narrow", sans-serif;
+  --qj-font-prose: "Times New Roman", Times, var(--qj-font-title);
+  --qj-font-ui: "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  --qj-size-title: 40px;
+  --qj-size-entry: 25px;
+  --qj-size-section: 23px;
+  --qj-size-display: 34px;
+  --qj-size-body: 16px;
+  --qj-size-ui: 14px;
+  --qj-size-meta: 12px;
+}
+
+@media (max-width: 670px) {
+  :root {
+    --qj-size-title: 32px;
+    --qj-size-entry: 22px;
+    --qj-size-section: 21px;
+    --qj-size-display: 28px;
+    --qj-size-meta: 13px;
+  }
+}
