@@ -1,0 +1,98 @@
+/* The catalog map is the dark surface of the otherwise light portal. */
+[data-sky="lingzhi"] .kg-scene {
+  --sky-paper: #0b0a13;
+  --sky-ink: #f4f2fc;
+  --sky-muted: #ccc9df;
+  --sky-line: #a79bef;
+  --sky-candidate: #a19eae;
+  --sky-change: #efc276;
+  color-scheme: dark;
+  background: var(--sky-paper);
+}
+[data-sky="lingzhi"] .kg-atlas {
+  background:
+    radial-gradient(ellipse at 16% 8%, #5145b825, transparent 52%),
+    radial-gradient(ellipse at 95% 88%, #8c90a310, transparent 45%),
+    linear-gradient(135deg, #11101e, var(--sky-paper) 55%, #0e0c18);
+}
+[data-sky="lingzhi"] .kg-sky {opacity: .88}
+[data-sky="lingzhi"] .kg-atlas::before,
+[data-sky="lingzhi"] .kg-atlas::after {border-color: #aba5bd; opacity: .48}
+[data-sky="lingzhi"] .kg-galaxy-core,
+[data-sky="lingzhi"] .kg-star strong,
+[data-sky="lingzhi"] .kg-star small {
+  text-shadow: 0 1px 3px var(--sky-paper), 0 0 7px var(--sky-paper), 0 0 12px var(--sky-paper);
+}
+[data-sky="lingzhi"] .kg-galaxy-core h2 {
+  color: var(--sky-ink);
+  font: 750 clamp(17px, 1.45vw, 23px)/1.32 var(--qj-font-title);
+  letter-spacing: .01em;
+}
+[data-sky="lingzhi"] .kg-galaxy-core span {
+  color: hsl(var(--kg-hue) 42% 83%);
+  font: 500 11px/1.4 var(--qj-font-ui);
+  letter-spacing: .025em;
+}
+[data-sky="lingzhi"] .kg-star {color: var(--sky-ink); font-family: var(--qj-font-ui)}
+[data-sky="lingzhi"] .kg-star small {color: var(--sky-muted)}
+[data-sky="lingzhi"] .kg-star.is-core strong {font-family: var(--qj-font-title); font-weight: 750}
+[data-sky="lingzhi"] .kg-marker::before {
+  background: radial-gradient(circle, hsl(var(--kg-hue) 60% 78% / .3), hsl(var(--kg-hue) 54% 73% / .07) 24%, transparent 65%);
+}
+/* Two offset facets echo the brand mark. A field uses a single, smaller facet. */
+[data-sky="lingzhi"] .kg-light {filter: drop-shadow(0 0 2px hsl(var(--kg-hue) 60% 72% / .3))}
+[data-sky="lingzhi"] .kg-light::before,
+[data-sky="lingzhi"] .kg-light::after {
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  rotate: none;
+}
+[data-sky="lingzhi"] .kg-light::before {
+  inset: 20% 15% 26% 31%;
+  background: linear-gradient(110deg, #dedee8, #8c90a3 60%, #5c5d70);
+}
+[data-sky="lingzhi"] .kg-light::after {
+  inset: 28% 30% 16% 14%;
+  background: linear-gradient(140deg, hsl(var(--kg-hue) 78% 84%), hsl(var(--kg-hue) 62% 63%));
+  opacity: .96;
+}
+[data-sky="lingzhi"] .kg-field-star .kg-light::before {inset: 25%; background: hsl(var(--kg-hue) 66% 84%)}
+[data-sky="lingzhi"] .kg-field-star .kg-light::after {display: none}
+[data-sky="lingzhi"] .kg-atlas :is(button,.kg-star):focus-visible {
+  outline: 2px solid #e4dfff;
+  outline-offset: 3px;
+}
+[data-sky="lingzhi"] .kg-star:is(:hover,:focus-visible,.is-active) strong {color: #fff}
+[data-sky="lingzhi"] .kg-star.has-field-change .kg-marker {outline-color: var(--sky-change)}
+[data-sky="lingzhi"] .kg-star.has-field-change :is(strong,small) {color: #ffdc9f}
+[data-sky="lingzhi"] .kg-target {border: 1.5px solid #e4dcff; border-radius: 0; box-shadow: 0 0 0 3px #5145b844}
+[data-sky="lingzhi"] .kg-membership {stroke: hsl(var(--kg-hue) 35% 75% / .48)}
+[data-sky="lingzhi"] .kg-link-registered {stroke: var(--sky-line); stroke-width: 1.35}
+[data-sky="lingzhi"] .kg-link-candidate {stroke: var(--sky-candidate); stroke-dasharray: 3 6}
+[data-sky="lingzhi"] .kg-edges path:is(.is-active,.is-highlighted) {stroke-width: 1.85}
+[data-sky="lingzhi"] .kg-edges .kg-membership:is(.is-active,.is-highlighted) {stroke: #d1c8ff}
+[data-sky="lingzhi"] .kg-edges .kg-link-registered:is(.is-active,.is-highlighted) {stroke: #dfd7ff}
+[data-sky="lingzhi"] .kg-edges .kg-link-candidate:is(.is-active,.is-highlighted) {stroke: #e3e1e9}
+[data-sky="lingzhi"] .kg-edge-label {fill: #e4dff2; stroke: var(--sky-paper)}
+[data-sky="lingzhi"] .kg-edge-label[data-kind="membership"] {fill: var(--sky-muted)}
+[data-sky="lingzhi"] .kg-edge-label:is(.is-active,.is-highlighted) {fill: #fff}
+[data-sky="lingzhi"] .kg-label-leader {stroke: #b5afc7}
+[data-sky="lingzhi"] .kg-relations-divider, [data-sky="lingzhi"] .kg-no-matches {color: var(--sky-muted)}
+[data-sky="lingzhi"] .kg-relations-divider::before,
+[data-sky="lingzhi"] .kg-relations-divider::after {background: #aaa2c450}
+[data-sky="lingzhi"] .kg-edge-readout {
+  color: var(--sky-ink); background: #292638; border-top: 1px solid #5b536d;
+}
+[data-sky="lingzhi"] .kg-atlas .kg-reset {
+  border: 1px solid #837d99; background: #242131; color: var(--sky-ink); border-radius: 2px;
+}
+[data-sky="lingzhi"] .kg-atlas .kg-reset:hover {border-color: #ccc3ee; background: #373147}
+
+/* The legend sits on the light toolbar; its line styles match the atlas. */
+[data-sky="lingzhi"] .kg-legend i {border-color: var(--qj-brand)}
+[data-sky="lingzhi"] .kg-legend .kg-member-key {border-color: #8a7eab}
+[data-sky="lingzhi"] .kg-legend .kg-candidate-key {border-color: #767084}
+[data-sky="lingzhi"] .kg-legend .kg-change-key {border-color: var(--qj-warning)}
+[data-sky="lingzhi"] .kg-legend .kg-legend-star {
+  background: linear-gradient(135deg, var(--qj-brand) 53%, #858497 53%);
+  clip-path: polygon(37% 23%, 46% 32%, 67% 10%, 100% 43%, 65% 78%, 57% 70%, 36% 92%, 1% 57%);
+}

@@ -1,5 +1,5 @@
 import {overviewLayout} from './topic1-layout.js?v=0.1.57';
-import {mountGalaxySky} from './galaxy-sky.js?v=0.1.57';
+import {mountGalaxySky} from './galaxy-sky.js?v=0.1.90';
 import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.57';
 import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.58';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
@@ -54,11 +54,17 @@ function nextCheckTime(status, now = Date.now()) {
 }
 
 const medicalSources = new Set(['his', 'lis', 'pacs', 'iot', 'emr', 'SRC-CLINICAL-OPERATIONS']);
-function galaxyFor(table) {
+// All medical sources belong to one catalog group. Other sources retain a
+// stable colour across filters, refreshes and both levels of the atlas.
+const portalSourceHues = [190, 204, 221, 236, 254, 273, 294, 317];
+function galaxyFor(table, lingzhi) {
   const id = String(table.source ?? '');
-  if (medicalSources.has(id)) return {id: 'group:medical', name: '合成医疗演示', hue: 186};
+  if (medicalSources.has(id)) return {id: 'group:medical', name: '合成医疗演示', hue: lingzhi ? 248 : 186};
   const hash = [...id].reduce((value, char) => Math.imul(value ^ char.codePointAt(0), 16777619), 2166136261);
-  const hue = id === 'openalex' ? 36 : id === 'doris-nju' ? 258 : (hash >>> 0) % 360;
+  let hue = (hash >>> 0) % 360;
+  if (lingzhi) hue = portalSourceHues[(hash >>> 0) % portalSourceHues.length];
+  if (id === 'openalex') hue = lingzhi ? 198 : 36;
+  if (id === 'doris-nju') hue = lingzhi ? 282 : 258;
   return {id: 'source:' + id, name: sourceLabel(table), hue};
 }
 
@@ -73,7 +79,7 @@ export async function renderKnowledgeGraph(host) {
   try {
     const catalog = await readGraphJSON('/api/portal/catalog?include_relations=true', load.signal);
     if (load.signal.aborted) return false;
-    const session = {controller: new AbortController(), view: previous?.readView?.(),
+    const session = {controller: new AbortController(), lingzhi: host.dataset.sky === 'lingzhi', view: previous?.readView?.(),
       pins: previous?.pins || {fields: new Map(), groups: new Map(), tables: new Map()}};
     const catalogTables = catalog.tables || [];
     const maxFields = catalogTables.reduce((max, table) => Math.max(max, table.fields.length), 1);
@@ -82,7 +88,7 @@ export async function renderKnowledgeGraph(host) {
       const alias = table.source === 'openalex' && Object.hasOwn(openalexLabels, table.name) && openalexLabels[table.name];
       const display = table.label && table.label !== table.name ? table.label : alias || shortName;
       const starSize = 19 + 17 * Math.sqrt(table.fields.length / maxFields);
-      return {...table, shortName, display, starSize, galaxy: galaxyFor(table),
+      return {...table, shortName, display, starSize, galaxy: galaxyFor(table, session.lingzhi),
         fieldsById: new Map(table.fields.map(field => [field.id, field]))};
     }).sort((a, b) => sourceRank(a.source) - sourceRank(b.source)
       || String(a.source).localeCompare(String(b.source)) || a.name.localeCompare(b.name, 'zh-CN'));
@@ -140,7 +146,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
   const sources = new Map(tables.map(table => [table.source, sourceLabel(table)]));
   host.innerHTML = `<section class="kg-panel" aria-label="数据世界">
     <header class="kg-heading">
-      <div><h1>数据星图</h1><p class="kg-instructions"></p></div>
+      <div><h1>${session.lingzhi ? '数据世界' : '数据星图'}</h1><p class="kg-instructions"></p></div>
       <dl class="kg-metrics">
         <div><dt>来源组</dt><dd>${new Set(tables.map(t => t.galaxy.id)).size}</dd></div>
         <div><dt>逻辑表</dt><dd>${tables.length}</dd></div>
@@ -150,8 +156,8 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     <div class="kg-window">
       <div class="kg-toolbar">
         <div class="kg-modes" role="group" aria-label="图谱视图">
-          <button type="button" data-graph-mode="overview"><span aria-hidden="true">✧</span> 星系总览</button>
-          <button type="button" data-graph-mode="focus" ${tables.length ? '' : 'disabled'}>字段探索</button>
+          <button type="button" data-graph-mode="overview" data-press-feedback="mode"><span aria-hidden="true">✧</span> <span class="qj-hover-label">星系总览</span></button>
+          <button type="button" data-graph-mode="focus" data-press-feedback="mode" ${tables.length ? '' : 'disabled'}><span class="qj-hover-label">字段探索</span></button>
         </div>
         <label class="kg-input-label"><span>来源</span><select class="kg-search" data-graph-source>
           <option value="">全部来源</option>${[...sources].map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('')}
@@ -164,8 +170,8 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
           <option value="candidates">同名与语义候选</option>
         </select></label>
         <label class="kg-search-box"><i aria-hidden="true"></i><input class="kg-search" aria-label="查找表名、字段或来源" data-graph-search type="search" placeholder="查找表、字段或来源"></label>
-        <button type="button" class="kg-command" data-graph-details aria-controls="kg-fields">字段详情</button>
-        <button type="button" class="kg-motion" data-graph-motion aria-pressed="false" aria-label="暂停星图动效" title="暂停星图动效"><i aria-hidden="true"></i></button>
+        <button type="button" class="kg-command" data-graph-details data-press-feedback aria-controls="kg-fields"><span class="qj-hover-label">字段详情</span></button>
+        <button type="button" class="kg-motion" data-graph-motion data-press-feedback aria-pressed="false" aria-label="暂停星图动效" title="暂停星图动效"><i aria-hidden="true"></i></button>
       </div>
       <div class="kg-layout"><div class="kg-scene" aria-label="逻辑表星图">
         <div class="kg-atlas">
@@ -174,7 +180,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
           <div class="kg-captions"></div>
           <div class="kg-stars"></div>
           <i class="kg-target" aria-hidden="true" hidden></i>
-          <button type="button" class="kg-reset" data-reset-layout hidden>还原布局</button>
+          <button type="button" class="kg-reset" data-reset-layout hidden><span class="qj-hover-label">还原布局</span></button>
         </div><div class="kg-edge-readout" hidden></div>
       </div><aside id="kg-fields" class="kg-inspector" aria-label="字段与关联详情" hidden></aside></div>
       <footer class="kg-footer"><div class="kg-legend"></div><p class="kg-counts" role="status"></p></footer>
@@ -209,7 +215,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
   for (const name of ['pointerout', 'focusout']) {
     panel.addEventListener(name, event => highlightField(event.relatedTarget), {signal});
   }
-  const sky = mountGalaxySky(atlas.querySelector('canvas'), signal);
+  const sky = mountGalaxySky(atlas.querySelector('canvas'), signal, session.lingzhi);
   const positions = session.pins.fields;
   const resetButton = panel.querySelector('[data-reset-layout]');
   const overview = mountOverviewDrag(atlas, signal, stars, sky, session.pins, () => draw(false), updateReset);
@@ -325,7 +331,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     aside.hidden = !focus || !state.details;
     updateReset();
     const instructions = focus
-      ? (table.fields.length ? '拖动字段星调整位置，点选字段查看关联。按 Esc 返回星系总览。' : '这张表在目录中暂无可见字段。按 Esc 返回星系总览。')
+      ? (table.fields.length ? '拖动字段可调整位置，点选可查看关联。选择「星系总览」可返回。' : '这张表在目录中暂无可见字段。选择「星系总览」可返回。')
       : '拖动星系名称可移动整组，拖动表星可单独摆放，点选表星可展开字段。';
     panel.querySelector('.kg-instructions').textContent = instructions;
     panel.querySelectorAll('[data-graph-mode]').forEach(button =>
@@ -516,11 +522,21 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     draw();
     panel.querySelector('[data-graph-mode="overview"]').focus();
   }, {signal});
+  const shell = session.lingzhi ? host.closest('.app') : null;
+  let railTransition = null;
   const queueResize = () => {
-    if (resizeFrame) return;
+    if (resizeFrame || railTransition) return;
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = 0;
-      if (!signal.aborted && (lastWidth !== atlas.clientWidth || lastHeight !== document.documentElement.clientHeight)) draw(false);
+      if (signal.aborted || (lastWidth === atlas.clientWidth && lastHeight === document.documentElement.clientHeight)) return;
+      // A moving sidebar changes the viewport every frame. Lay out the stars once at its final width.
+      railTransition = shell?.getAnimations().find(animation => animation.transitionProperty === 'grid-template-columns' && animation.playState === 'running');
+      if (railTransition) {
+        const resume = () => {railTransition = null; if (!signal.aborted) queueResize();};
+        railTransition.finished.then(resume, resume);
+        return;
+      }
+      draw(false);
     });
   };
   if (globalThis.ResizeObserver) {
@@ -613,7 +629,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
   return `<div class="kg-inspector-heading">${summary}
     </div>
     ${changeHistory(history, active)}
-    <details class="kg-table-fields" open><summary>表字段</summary><div class="kg-field-list">${fields || '<p class="kg-empty">目录中暂无可见字段。</p>'}</div></details>
+    <details class="kg-table-fields" open><summary data-press-feedback><span class="qj-hover-label">表字段</span></summary><div class="kg-field-list">${fields || '<p class="kg-empty">目录中暂无可见字段。</p>'}</div></details>
     <h4 class="kg-relationship-heading">${field ? esc(field.label) : '本表'}的关联</h4>
     ${details || '<p class="kg-empty">当前筛选下没有关联字段。</p>'}`;
 }
