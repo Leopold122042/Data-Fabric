@@ -46,6 +46,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     runtime.execution=Execution(runtime)
     from execution.external.governance import ExternalGovernance
     runtime.external_governance=ExternalGovernance(runtime)
+    from management.catalog.field_changes import FieldChangeMonitor
+    runtime.field_changes=FieldChangeMonitor(runtime)
     management.services.plan_reader=runtime.execution
     management.reconciliation.controller=runtime.execution.control
     management.services.validator=validator(runtime)
@@ -76,8 +78,10 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 runtime.openalex.start()
                 management.catalog.doris.start(management.catalog)
                 runtime.service_discovery.start()
+                runtime.field_changes.start()
             yield
         finally:
+            runtime.field_changes.close()
             runtime.service_discovery.close()
             management.catalog.doris.close()
             if runtime.openalex is not None:
@@ -151,6 +155,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     from execution.external.routes import create_router as external_governance_router
     app.include_router(external_governance_router(runtime,app.state.identity))
     app.include_router(execution_router(runtime,app.state.identity))
+    from api.source_center import create_router as source_center_router
+    app.include_router(source_center_router(runtime,app.state.identity))
     from api.portal import create_router as portal_router
     app.include_router(portal_router(runtime,app.state.identity))
     from api.topic3_routes import create_router as topic3_router

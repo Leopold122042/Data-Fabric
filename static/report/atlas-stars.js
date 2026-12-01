@@ -71,7 +71,8 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       record.motion = null;
       button.disabled = false;
       button.className = 'kg-star' + (node.field ? ' kg-field-star' : ' kg-table-star')
-        + (node.core ? ' is-core' : '') + (node.selected ? ' is-active' : '');
+        + (node.core ? ' is-core' : '') + (node.selected ? ' is-active' : '')
+        + (node.changeLabel ? ' has-field-change' : '');
       button.dataset[node.field ? 'starField' : 'tableIndex'] = node.index;
       button.style.left = x + 'px';
       button.style.top = y + 'px';
@@ -82,13 +83,14 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       button.style.setProperty('--kg-period', (3.8 + node.index % 7 * .43).toFixed(2) + 's');
       button.querySelector('strong').textContent = node.label;
       const caption = button.querySelector('small');
-      caption.textContent = node.caption || '';
-      caption.hidden = !node.caption;
+      caption.textContent = [node.changeLabel, node.caption].filter(Boolean).join(' · ');
+      caption.hidden = !caption.textContent;
       const movable = node.field || node.cluster != null;
-      button.title = node.description + (movable ? ' · 拖动或按方向键移动' : '');
+      const description = [node.description, node.changeLabel].filter(Boolean).join(' · ');
+      button.title = description + (movable ? ' · 拖动或按方向键移动' : '');
       if (movable) button.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown');
       else button.removeAttribute('aria-keyshortcuts');
-      button.setAttribute('aria-label', node.description);
+      button.setAttribute('aria-label', description);
       if (node.field) button.setAttribute('aria-pressed', String(node.selected));
       if (node.core) button.setAttribute('aria-current', 'true');
       else button.removeAttribute('aria-current');

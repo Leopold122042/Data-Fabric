@@ -3,6 +3,7 @@ export const roleNames={platform:'平台方 / 数据服务中心',provider:'供�
 export const navigationGroups=[
  ['工作台',[['驾驶舱总览','/static/management/cockpit.html','overview']]],
  ['数据资产',[
+   ['数据源管理','/admin/data-sources','source'],
    ['外部数据接入','/static/platform/connections.html','connection'],
    ['资源目录','/static/platform/resources.html','object'],
    ['元数据维护','/static/management/catalog.html','object'],
@@ -33,7 +34,7 @@ export const navigationGroups=[
    ['平台说明','/static/platform/about.html','about']
  ]]
 ];
-const pageResources={'field-library':'object','work-orders':'work_order','intake':'demand','services':'service','catalog':'object','semantic':'concept','reconciliation':'case','feedback':'feedback','connections':'connection','resources':'object','graph':'concept','query':'view','patients':'patient','events':'event','rules':'rule','security':'risk','about':'about','workspace':'overview','contracts':'contract','facilities':'facility'};
+const pageResources={'data-sources':'source','field-library':'object','work-orders':'work_order','intake':'demand','services':'service','catalog':'object','semantic':'concept','reconciliation':'case','feedback':'feedback','connections':'connection','resources':'object','graph':'concept','query':'view','patients':'patient','events':'event','rules':'rule','security':'risk','about':'about','workspace':'overview','contracts':'contract','facilities':'facility'};
 export function level(snapshot,resource){const value=snapshot?.resources?.[resource];return ['read','write'].includes(value)?value:'none';}
 export function canRead(snapshot,resource){return level(snapshot,resource)!=='none';}
 export function pageResource(url){const u=new URL(url,'http://local');if(u.pathname==='/static/execution/index.html')return u.searchParams.get('tab')||'plan';const name=u.pathname.split('/').pop().replace(/\.html$/,'');return pageResources[name]||null;}

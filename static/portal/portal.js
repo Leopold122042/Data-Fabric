@@ -14,6 +14,7 @@ const states={awaiting_chain_confirmation:'需要补充查询意图',waiting_man
 let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,canRegisterDatasetService=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
 let autoExecutionError=null;
+let fieldChangeTimer=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
 const page=()=>new URL(location.href).searchParams.get('page')||'home';
@@ -41,13 +42,75 @@ window.addEventListener('pagehide',()=>voiceInput?.dispose());
 async function loadCatalog(){if(catalogLoaded)return;catalog=(await api('/api/portal/catalog')).tables;catalogLoaded=true;}
 const fieldLabel=name=>{const found=catalog.flatMap(t=>t.fields).find(f=>f.name===name);return found?.label||name;};
 function recentTable(rows){if(!rows.length)return '<div class="empty">还没有查询记录。从上方选择一种方式，开始第一次查询。</div>';return `<div class="table-scroll"><table><thead><tr><th>查询内容</th><th>查询方式</th><th>状态</th><th>更新时间</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><a class="query-title" href="?page=${r.query_mode==='professional'?'query':'ask'}&flow=${encodeURIComponent(r.id)}"><span>${icon(r.query_mode==='professional'?'sliders':'spark')}</span><span>${esc((r.request_text||'未命名查询').split('\n')[0])}</span></a></td><td>${r.query_mode==='professional'?'专业查询':'自然语言'}</td><td>${badge(r.state)}</td><td>${esc(date(r.updated_at))}</td><td><a aria-label="打开查询" href="?page=${r.query_mode==='professional'?'query':'ask'}&flow=${encodeURIComponent(r.id)}">↗</a></td></tr>`).join('')}</tbody></table></div>`;}
+const fieldChangeDate = new Intl.DateTimeFormat('zh-CN', {
+ timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const fieldChangeKinds = {added: '新增', removed: '移除', type_changed: '类型变更'};
+function fieldChangeTime(value) {
+ const timestamp = Date.parse(value);
+ return Number.isFinite(timestamp) ? `<time datetime="${esc(value)}">${fieldChangeDate.format(timestamp)}</time>` : '';
+}
+function fieldChangeRow(event) {
+ const counts = {added: 0, removed: 0, type_changed: 0};
+ for (const field of event.fields || []) {
+  if (Object.hasOwn(counts, field.kind)) counts[field.kind] += 1;
+ }
+ const details = Object.entries(counts).filter(([, count]) => count > 0)
+  .map(([kind, count]) => `<span>${fieldChangeKinds[kind]} ${count}</span>`).join('');
+ const query = new URLSearchParams({table: event.table_id});
+ if (event.id) query.set('change', event.id);
+ return `<li><a class="field-change-row" href="/static/portal/knowledge-graph.html?${esc(query)}">
+  <span class="field-change-table"><strong>${esc(event.table_label || event.table_name)}</strong><small>${esc(event.source_label || event.source_id)}</small></span>
+  <span class="field-change-counts">${details}</span>
+  <span class="field-change-when">${fieldChangeTime(event.detected_at)}${icon('arrow')}</span>
+ </a></li>`;
+}
+function fieldChangePanel(data, expanded = false) {
+ const events = [...(data.field_changes || [])].sort((a, b) => Date.parse(b.detected_at) - Date.parse(a.detected_at));
+ const {last_checked_at, next_check_at, failed_sources = []} = data.field_change_status || {};
+ const lastCheck = fieldChangeTime(last_checked_at);
+ const nextCheck = fieldChangeTime(next_check_at);
+ const sourceNames = failed_sources.map(source => source.name || source.source_id).filter(Boolean);
+ const failure = sourceNames.length ? `<p class="field-change-failure">最近检查未完成的来源有 ${esc(sourceNames.join('、'))}。</p>` : '';
+ const previewCount = 5;
+ const visible = events.slice(0, previewCount);
+ const more = events.slice(previewCount);
+ return `<section class="panel field-change-panel" id="field-changes" aria-labelledby="field-changes-title">
+  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>最近 7 天的字段变更 · 北京时间</p></div>
+   <div class="field-change-checks">${lastCheck ? `<span>上次检查 ${lastCheck}</span>` : '<span>等待首次自动检查</span>'}${nextCheck ? `<span>下次检查 ${nextCheck}</span>` : ''}</div>
+  </div>${failure}
+  ${visible.length ? `<ul class="field-change-list">${visible.map(fieldChangeRow).join('')}</ul>` : '<p class="field-change-empty">最近 7 天暂无字段变更记录。</p>'}
+  ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary>查看其余 ${more.length} 条记录</summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
+ </section>`;
+}
+function scheduleFieldChanges(gen, status) {
+ clearTimeout(fieldChangeTimer);
+ const next = Date.parse(status?.next_check_at);
+ if (!Number.isFinite(next)) return;
+ const checkDelay = 60000;
+ fieldChangeTimer = setTimeout(async () => {
+  if (gen !== routeGeneration) return;
+  try {
+   const data = await api('/api/portal/overview');
+   if (gen !== routeGeneration) return;
+   const panel = $('#field-changes');
+   if (!panel) return;
+   panel.outerHTML = fieldChangePanel(data, panel.querySelector('details')?.open);
+   scheduleFieldChanges(gen, data.field_change_status);
+  } catch {
+   if (gen === routeGeneration) scheduleFieldChanges(gen, status);
+  }
+ }, Math.max(checkDelay, next - Date.now() + checkDelay));
+}
 async function home(gen){
  const data=await api('/api/portal/overview');if(gen!==routeGeneration)return;
  $('#main').innerHTML=`
   <section class="hero"><div><h1>数据工作台</h1><p>选择自然语言查询，或按表和字段构建查询。</p></div><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></section>
   <section class="entry-grid" aria-label="开始查询"><a class="entry ai" href="?page=ask"><span class="entry-symbol">${icon('spark')}</span><div><span class="tiny-label">ASK WITH AI</span><h2>用自然语言提问</h2><p>描述你想了解的内容，让 AI 帮你找到数据。</p></div><span class="arrow">↗</span></a><a class="entry" href="?page=query"><span class="entry-symbol">${icon('sliders')}</span><div><span class="tiny-label">BUILD YOUR QUERY</span><h2>自主构建查询</h2><p>选择数据、字段与条件，掌握每一步。</p></div><span class="arrow">↗</span></a></section>
   <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database','当前可用的来源'],[data.tables,'可见数据表','table','当前角色可查看的目录'],[data.fields,'目录字段','grid','已登记的可见字段'],[data.query_count,'查询记录','chart',data.scope]].map(([n,l,i,s])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div><small>${esc(s)}</small></div>`).join('')}</section>
+  ${fieldChangePanel(data)}
   <section class="panel"><div class="panel-head" style="padding-bottom:18px"><div><h2>最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>`;
+ scheduleFieldChanges(gen, data.field_change_status);
 }
 function modelName(id){return ({qwen:'通义千问',deepseek:'DeepSeek',ollama:'Ollama'})[id]||id||'AI';}
 const defaultQuestionPlaceholder='例如：查询唐军的性别和就诊科室…';
@@ -932,6 +995,9 @@ function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fi
   }
  });
 }
-async function renderRoute(askDraft){voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;canRegisterDatasetService=false;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',askDraft);else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}}
+async function renderRoute(askDraft){
+ clearTimeout(fieldChangeTimer);
+ voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;canRegisterDatasetService=false;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',askDraft);else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}
+}
 bindRole();
 try{await ready();const principal=currentAccess().principal||{},name=principal.display_name||principal.username||'当前账户';setText('#identity',name);setText('#avatar',name.slice(0,1));if($('#connection'))$('#connection').innerHTML='<span class="status-dot"></span>工作空间已连接';await renderRoute();}catch(error){setText('#connection','连接暂不可用');$('#main').innerHTML=errorBox(error);}

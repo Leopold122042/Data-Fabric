@@ -42,3 +42,35 @@
 .ai-model-picker small{color:var(--muted);font-size:10px}
 .ai-model-badge{margin-left:auto;padding:3px 8px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:10px;font-weight:500}
 @media(max-width:760px){.ai-model-picker{grid-template-columns:1fr;gap:6px}.ai-model-picker select{max-width:none}.ai-model-badge{margin-left:0}}
+
+.field-change-panel .field-change-head {padding-bottom: 16px}
+.field-change-checks {display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted)}
+.field-change-checks time, .field-change-when time {font-variant-numeric: tabular-nums}
+.field-change-failure, .field-change-empty {padding: 9px 24px 16px; margin: 0; color: var(--muted); font-size: 12px}
+.field-change-failure {color: #7f4c16}
+.field-change-list {list-style: none; margin: 0; padding: 0}
+.field-change-row {
+ display: grid;
+ grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+ gap: 8px 16px;
+ padding: 11px 24px;
+ align-items: center;
+ border-top: 1px solid var(--line);
+ color: var(--ink);
+ text-decoration: none;
+}
+.field-change-row:hover {background: var(--fabric-sky, #edf5f5)}
+.field-change-row:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
+.field-change-table {display: grid; gap: 3px; overflow-wrap: anywhere}
+.field-change-table strong {font-size: 13px; color: var(--accent)}
+.field-change-table small {font-size: 11px; color: var(--muted)}
+.field-change-counts {display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px}
+.field-change-when {display: inline-flex; align-items: center; gap: 11px; color: var(--muted); font-size: 12px}
+.field-change-when .icon {width: 16px; height: 16px; color: var(--accent)}
+.field-change-more > summary {cursor: pointer; border-top: 1px solid var(--line); padding: 9px 24px; color: var(--accent); font-size: 12px}
+@media (max-width: 760px) {
+ .field-change-panel .field-change-head {flex-wrap: wrap}
+ .field-change-row {grid-template-columns: minmax(0, 1fr) auto; padding-inline: 18px}
+ .field-change-counts {grid-row: 2; grid-column: 1 / -1}
+ .field-change-more > summary, .field-change-failure, .field-change-empty {padding-inline: 18px}
+}

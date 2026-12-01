@@ -370,6 +370,8 @@
 .kg-field-star .kg-light::after {inset: 28%}
 .kg-star.is-core {z-index: 1}
 .kg-star.is-core strong {margin-top: 12px; font-size: 19px; font-weight: 650}
+.kg-star.has-field-change .kg-marker {--kg-hue: 42; outline: 1px solid #ffc864; outline-offset: 4px; border-radius: 50%}
+.kg-star.has-field-change :is(strong,small) {color: #ffda8d}
 .kg-target {position: absolute; pointer-events: none; translate: 0 0; transform: translate(-50%, -50%) rotate(45deg);
   width: 29px; height: 29px; border: 1px solid hsl(var(--kg-hue) 64% 76% / .7); border-radius: 4px}
 @keyframes kg-scintillate {
@@ -404,6 +406,7 @@
 .kg-legend .kg-member-key {border-color: #6c8591}
 .kg-legend .kg-candidate-key {border-top: 1px dashed #b8a1d0}
 .kg-legend .kg-legend-star {width: 13px; height: 13px; border: 0; background: #b5e4ec; clip-path: polygon(50% 0,61% 39%,100% 50%,61% 60%,50% 100%,39% 60%,0 50%,39% 39%)}
+.kg-legend .kg-change-key {width: 9px; height: 9px; border: 1px solid #ffc864; border-radius: 50%}
 .kg-counts {margin: 0; color: #c1d1dd; font-size: 11px; font-variant-numeric: tabular-nums}
 .kg-inspector {
   flex: 0 0 clamp(218px, 23%, 310px); align-self: flex-start; min-width: 0; max-height: max(420px, calc(100svh - 250px)); padding: 18px 14px;
@@ -428,6 +431,19 @@
 .kg-field-row small {display: block; margin-top: 3px; line-height: 1.4}
 .kg-field-status,.kg-relation-kind {display: inline-block; margin-top: 3px; color: #a7bccc; font-size: 10px}
 .kg-field-status.confirmed,.kg-relation-kind:is([data-kind="confirmed"],[data-kind="reference"]) {color: #9ee1cf}
+.kg-field-row.has-field-change {background: #2b251e; border-color: #a67a39}
+.kg-field-row.has-field-change:is(:hover,.is-active) {background: #3c3020; border-color: #ffc864}
+.kg-field-change-label {margin-left: 7px; color: #ffda8d; font-weight: 650; font-size: 10px}
+.kg-change-history {margin: 13px 0; padding: 9px 10px; border: 1px solid var(--kg-rule); border-radius: 6px; background: #14212d}
+.kg-change-history.is-current {background: #2b251e; border-color: #a67a39}
+.kg-change-history h4 {margin: 0 0 4px; font-size: 12px}
+.kg-change-history.is-current h4,.kg-change-history.is-current li span {color: #ffda8d}
+.kg-change-history :is(time,li span,li small) {color: var(--kg-muted); font-size: 10px}
+.kg-change-history ul {margin: 6px 0 0; padding: 0; list-style: none}
+.kg-change-history li {padding: 5px 0; overflow-wrap: anywhere}
+.kg-change-history li + li {border-top: 1px solid var(--kg-rule)}
+.kg-change-history li span {margin-left: 7px}
+.kg-change-history li small {display: block; margin-top: 2px}
 .kg-relationship-heading {margin: 15px 0 9px; font-size: 13px}
 .kg-related-panel {margin-bottom: 13px}
 .kg-related-panel h4,.kg-related-panel p {margin: 3px 0; overflow-wrap: anywhere}

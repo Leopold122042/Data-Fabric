@@ -9,6 +9,7 @@ WORKSPACE_ENTRIES = {
     '/user/services': 'portal/services.html',
     '/admin': 'management/index.html',
     '/admin/accounts': 'management/accounts.html',
+    '/admin/data-sources': 'management/data-sources.html',
     '/showcase': 'report/index.html',
 }
 WORKSPACE_LOGINS = frozenset(('/user/login', '/admin/login', '/showcase/login', '/static/portal/login.html'))

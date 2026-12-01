@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>数据源管理 · 数据编织平台</title>
+  <link rel="stylesheet" href="/static/workspace.css">
+  <link rel="stylesheet" href="/static/shared/platform-shell.css">
+  <link rel="stylesheet" href="/static/management/data-sources.css?v=1">
+  <script src="/static/shared/platform-shell.js?v=0.1.45" defer></script>
+</head>
+<body class="mf-app">
+  <div class="mf-shell">
+    <aside class="mf-sidebar" aria-label="平台导航"></aside>
+    <main class="mf-main">
+      <header class="mf-topbar"><b>数据资产 / 数据源管理</b><span id="identity"></span></header>
+      <div class="mf-content" id="sourcesWorkspace">
+        <header class="sources-heading">
+          <div>
+            <h1>数据源管理</h1>
+            <p>接入数据库、公开数据和文件，查看连接及目录状态。</p>
+          </div>
+          <button type="button" class="mf-button mf-button-primary source-add" id="sourceAdd" hidden>添加数据源</button>
+        </header>
+        <p id="sourceMessage" role="status" class="source-message" hidden></p>
+        <div id="sourceMetrics" class="source-metrics" aria-label="数据源概况"></div>
+        <section class="source-panel" aria-labelledby="sourceListTitle">
+          <div class="source-panel-heading">
+            <div>
+              <h2 id="sourceListTitle">已登记来源</h2>
+              <p id="sourceListCount" aria-live="polite">正在读取来源状态…</p>
+            </div>
+            <button type="button" class="mf-button" id="sourceRefresh">刷新状态</button>
+          </div>
+          <div class="source-filters" id="sourceFilters" hidden>
+            <input type="search" id="sourceSearch" aria-label="搜索来源" placeholder="搜索来源名称、类型或编号">
+            <select id="sourceStatus" aria-label="筛选来源状态">
+              <option value="">全部状态</option>
+              <option value="ready">可连接</option>
+              <option value="metadata">仅目录</option>
+              <option value="pending">待配置</option>
+              <option value="failed">连接异常</option>
+            </select>
+            <a class="mf-button" id="sourceCatalogLink" href="/static/platform/resources.html" hidden>查看资源目录</a>
+          </div>
+          <div class="source-table-wrap" id="sourceTableWrap" hidden>
+            <table class="source-table">
+              <thead><tr><th scope="col">数据源</th><th scope="col">类型</th><th scope="col">状态</th><th scope="col">数据表</th><th scope="col">最近扫描</th><th scope="col">说明</th></tr></thead>
+              <tbody id="sourceTableBody"></tbody>
+            </table>
+          </div>
+          <p id="sourceEmpty" class="source-empty" hidden></p>
+        </section>
+        <section id="sourceRoutesPanel" class="source-panel source-routes-panel" aria-labelledby="sourceRoutesTitle" hidden>
+          <div class="source-panel-heading">
+            <div><h2 id="sourceRoutesTitle">接入方式</h2><p>选择和你的数据匹配的来源类型。</p></div>
+          </div>
+          <div id="sourceRoutes" class="source-routes"></div>
+        </section>
+        <dialog id="sourceDialog" class="source-dialog" aria-labelledby="sourceDialogTitle">
+          <header class="source-dialog-heading">
+            <h2 id="sourceDialogTitle">添加数据源</h2>
+            <button type="button" id="sourceClose" class="mf-button source-close" aria-label="关闭接入向导">关闭</button>
+          </header>
+          <ol id="sourceSteps" class="source-steps" aria-label="接入进度"></ol>
+          <div id="sourceStage" class="source-stage"></div>
+          <p id="sourceDialogError" class="source-dialog-error" role="alert" hidden></p>
+        </dialog>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="/static/management/data-sources.js?v=1"></script>
+</body>
+</html>

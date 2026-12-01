@@ -79,6 +79,32 @@ class PortalTest(unittest.TestCase):
                 visible = {field['id'] for table in graph['tables'] for field in table['fields']}
                 self.assertTrue(all(member['field_id'] in visible for relation in graph['relations']
                                     for member in relation['members']))
+
+    def test_field_changes_have_the_same_account_scope_in_overview_and_graph(self):
+        self.m.catalog.ingest('iot', {'tables': {'vitals': {'columns': ['pulse']}}})
+        public_table = self.m.catalog.objects(source_id='iot', kind='table')[0]
+        private_table = self.m.catalog.objects(source_id='his', kind='table')[0]
+        events = [
+            {'id': f'change-{row["id"]}', 'table_id': row['id'], 'table_name': row['name'],
+             'source_id': row['source_id'], 'detected_at': '2026-11-30T01:00:00+00:00',
+             'expires_at': '2026-12-01T01:00:00+00:00', 'fields': []}
+            for row in (public_table, private_table)
+        ]
+        status = {'last_checked_at': '2026-11-30T01:00:00+00:00',
+                  'next_check_at': '2026-12-01T01:00:00+00:00',
+                  'failed_sources': [{'source_id':'his','name':'HIS'}]}
+        with patch.object(self.runtime.field_changes, 'recent', return_value=events), patch.object(
+                self.runtime.field_changes, 'status', return_value=status):
+            for role, expected in [('requester', [public_table['id']]),
+                                   ('platform', [public_table['id'], private_table['id']])]:
+                for endpoint in ('overview', 'catalog?include_relations=true', 'field-changes'):
+                    with self.subTest(role=role, endpoint=endpoint):
+                        response = self.client.get('/api/portal/'+endpoint, headers={'X-Demo-Role':role})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        body = response.json()
+                        self.assertEqual([item['table_id'] for item in body['field_changes']], expected)
+                        self.assertEqual(body['field_change_status']['failed_sources'],
+                                         status['failed_sources'] if role=='platform' else [])
     def execute(self,cohort):
         sql=f"SELECT value FROM observations WHERE cohort = '{cohort}' ORDER BY observed_at DESC LIMIT 2"
         preview=self.post('/api/portal/professional/preview',{'sql':sql})

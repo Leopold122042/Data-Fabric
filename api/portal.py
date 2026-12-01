@@ -280,6 +280,28 @@ def create_router(runtime, identity):
                 'physical_name':table.get('structure',{}).get('physical_name')})
         return tables
 
+    def field_change_view(principal, tables):
+        from medsim import SOURCE_DEFS
+
+        monitor = runtime.field_changes
+        visible_tables = {table['id']: table for table in tables}
+        source_names = {source['id']: source['name'] for source in SOURCE_DEFS}
+        for table in tables:
+            if table.get('source_label'):
+                source_names[table['source']] = table['source_label']
+        changes = []
+        for change in monitor.recent():
+            table = visible_tables.get(change['table_id'])
+            if not table or table['source'] != change['source_id']:
+                continue
+            changes.append({**change, 'table_label': table['label'],
+                            'source_label': source_names.get(table['source'], table['source'])})
+        visible_sources = {table['source'] for table in tables}
+        status = monitor.status()
+        failed = [source for source in status['failed_sources']
+                  if level_for(principal) == 4 or source['source_id'] in visible_sources]
+        return {'field_changes': changes, 'field_change_status': {**status, 'failed_sources': failed}}
+
     @router.get('/overview')
     def overview(request:Request):
         principal=user(request);require_resource(principal,'overview');require_resource(principal,'demand')
@@ -300,7 +322,19 @@ def create_router(runtime, identity):
                 'sources':len({t['source'] for t in tables if t['connected']}),
                 'completed':sum(f.get('state')=='query_completed' for f in rows),
                 'query_count':len(rows),'trend':trend,'recent':[brief(f) for f in rows[:8]],
-                'scope':'我的可见查询' if principal['role']=='requester' else '当前角色可见查询'}
+                'scope':'我的可见查询' if principal['role']=='requester' else '当前角色可见查询',
+                **field_change_view(principal,tables)}
+
+    @router.get('/field-changes')
+    def get_field_changes(request:Request):
+        principal=user(request);require_resource(principal,'object')
+        tables=[{'id':row['id'],'source':row['source_id'],'label':row.get('meaning') or row['name']}
+                for row in store.list('object')
+                if row.get('status')=='active' and row.get('kind')=='table' and can_access_table(principal,row)]
+        source_names={row['id']:row.get('name') for row in store.list('source')}
+        for table in tables:
+            table['source_label']=source_names.get(table['source'])
+        return field_change_view(principal,tables)
 
     @router.get('/catalog')
     def get_catalog(request:Request, include_relations:bool=False):
@@ -311,7 +345,7 @@ def create_router(runtime, identity):
         objects=[obj for obj in store.list('object') if obj.get('status')=='active']
         tables=catalog(principal, objects)
         return {'tables':tables, 'relations':graph_relationships(tables, objects, store.list('relation'),
-                    intake._has_confirmed_patient_id_link)}
+                    intake._has_confirmed_patient_id_link), **field_change_view(principal,tables)}
 
     @router.get('/ai/providers')
     def ai_providers(request:Request):

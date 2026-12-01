@@ -11,6 +11,7 @@ __pycache__/
 /runtime/
 /data/demo_scenarios_v1/
 /data/healthcare_scenarios_v2/
+/data/source-uploads/
 .venv/
 .pytest_cache/
 

@@ -11,14 +11,18 @@ def sql_identifier(name):return '"'+str(name).replace('"','""')+'"'
 
 
 class SQLiteSource:
-    def __init__(self,path,hidden_tables=()):self.path=Path(path);self.hidden_tables=set(hidden_tables or ())
+    def __init__(self,path,hidden_tables=(),*,selected_tables=None):
+        self.path=Path(path)
+        self.hidden_tables=set(hidden_tables or ())
+        self.selected_tables=None if selected_tables is None else set(selected_tables)
     def connection(self):return sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True)
     def snapshot(self):
         con=self.connection()
         try:
             result={}
             for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
-                if name in self.hidden_tables:continue
+                if name in self.hidden_tables or (self.selected_tables is not None and name not in self.selected_tables):
+                    continue
                 columns=[{'name':r[1],'type':r[2],'nullable':not bool(r[3]),'default':r[4],'primary_key':bool(r[5])}
                          for r in con.execute('PRAGMA table_info('+sql_identifier(name)+')')]
                 keys=defaultdict(list)
@@ -115,7 +119,8 @@ class SourceRegistry:
                     from management.catalog.openalex import OpenAlexSource
                     result[source['id']]=OpenAlexSource(path, source.get('hidden_tables',[]))
                 elif source['connector']=='sqlite':
-                    result[source['id']]=SQLiteSource(path,source.get('hidden_tables',[]))
+                    result[source['id']]=SQLiteSource(path,source.get('hidden_tables',[]),
+                                                      selected_tables=source.get('selected_tables'))
                 else:
                     result[source['id']]=self.factories[source['connector']](path)
             except (DomainError,KeyError) as exc:result[source['id']]=FailedSource(str(exc))

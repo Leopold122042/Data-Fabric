@@ -2,7 +2,7 @@ import {currentAccess, enterPage, readable} from '/static/shared/access.js?v=0.1
 
 const tools = [
  ['驾驶舱总览','运行统计、状态与证据','/static/management/cockpit.html','overview'],
- ['数据源连接','管理源连接并更新目录','/static/platform/connections.html','connection'],
+ ['数据源管理','连接、预览和发布数据源','/admin/data-sources','source'],
  ['资源目录','查看数据源及其逻辑表','/static/platform/resources.html','object'],
  ['字段库','维护字段定义及分类','/static/management/field-library.html','object'],
  ['需求受理','澄清规格、处理申请与审批','/static/management/intake.html','demand'],

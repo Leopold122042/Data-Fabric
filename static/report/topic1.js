@@ -1,7 +1,7 @@
 import {overviewLayout} from './topic1-layout.js?v=0.1.57';
 import {mountGalaxySky} from './galaxy-sky.js?v=0.1.57';
 import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.57';
-import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.57';
+import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.58';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -29,6 +29,30 @@ function sourceLabel(table) {
   return table.source_label || (Object.hasOwn(sourceNames, table.source) ? sourceNames[table.source] : table.source || '未登记来源');
 }
 const sessions = new WeakMap();
+const graphLoads = new WeakMap();
+const changeLabels = {added: '新增', removed: '已移除', type_changed: '类型变更'};
+const historyWindow = 7 * 24 * 60 * 60 * 1000;
+const changeDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
+});
+
+async function readGraphJSON(path, signal) {
+  const response = await fetch(path, {
+    credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'}, signal
+  });
+  if (!response.ok) throw new Error('目录接口返回 ' + response.status);
+  return response.json();
+}
+
+function nextCheckTime(status, now = Date.now()) {
+  const scheduled = Date.parse(status.next_check_at);
+  if (scheduled > now) return scheduled;
+  const next = new Date(now);
+  next.setUTCHours(1, 0, 0, 0); // 09:00 Asia/Shanghai
+  if (+next <= now) next.setUTCDate(next.getUTCDate() + 1);
+  return +next;
+}
+
 const medicalSources = new Set(['his', 'lis', 'pacs', 'iot', 'emr', 'SRC-CLINICAL-OPERATIONS']);
 function galaxyFor(table) {
   const id = String(table.source ?? '');
@@ -41,20 +65,16 @@ function galaxyFor(table) {
 export async function renderKnowledgeGraph(host) {
   if (!host) return;
   const previous = sessions.get(host);
-  previous?.controller.abort();
-  previous?.observer?.disconnect();
-  const session = {controller: new AbortController(), pins: previous?.pins || {fields: new Map(), groups: new Map(), tables: new Map()}};
-  sessions.set(host, session);
-  const {signal} = session.controller;
-  host.innerHTML = '<div class="kg-loading" role="status">正在载入星图…</div>';
+  graphLoads.get(host)?.abort();
+  const load = new AbortController();
+  graphLoads.set(host, load);
+  if (!previous) host.innerHTML = '<div class="kg-loading" role="status">正在载入星图…</div>';
 
   try {
-    const response = await fetch('/api/portal/catalog?include_relations=true', {
-      credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'}, signal
-    });
-    if (!response.ok) throw new Error('目录接口返回 ' + response.status);
-    const catalog = await response.json();
-    if (signal.aborted) return;
+    const catalog = await readGraphJSON('/api/portal/catalog?include_relations=true', load.signal);
+    if (load.signal.aborted) return false;
+    const session = {controller: new AbortController(), view: previous?.readView?.(),
+      pins: previous?.pins || {fields: new Map(), groups: new Map(), tables: new Map()}};
     const catalogTables = catalog.tables || [];
     const maxFields = catalogTables.reduce((max, table) => Math.max(max, table.fields.length), 1);
     const tables = catalogTables.map(table => {
@@ -84,13 +104,21 @@ export async function renderKnowledgeGraph(host) {
         return field ? [{table, field}] : [];
       })
     })).filter(relation => new Set(relation.members.map(member => member.table.id)).size > 1);
-    mountGraph(host, session, [...tableMap.values()], relations);
+    previous?.controller.abort();
+    previous?.observer?.disconnect();
+    sessions.set(host, session);
+    mountGraph(host, session, [...tableMap.values()], relations, catalog.field_changes, catalog.field_change_status);
   } catch (error) {
-    if (signal.aborted) return;
+    if (load.signal.aborted) return false;
+    if (previous && !previous.controller.signal.aborted) return false;
     host.innerHTML = `<section class="kg-error" role="alert"><p>无法读取字段图谱</p><small>${esc(error.message)}</small>
       <button type="button" class="kg-retry">重试</button></section>`;
-    host.querySelector('.kg-retry').addEventListener('click', () => renderKnowledgeGraph(host), {signal});
+    host.querySelector('.kg-retry').addEventListener('click', () => renderKnowledgeGraph(host), {once: true});
+    return false;
+  } finally {
+    if (graphLoads.get(host) === load) graphLoads.delete(host);
   }
+  return true;
 }
 
 function sourceRank(source) {
@@ -98,10 +126,17 @@ function sourceRank(source) {
   return index < 0 ? sourceOrder.length : index;
 }
 
-function mountGraph(host, session, tables, relations) {
+function mountGraph(host, session, tables, relations, changes = [], checkStatus = {}) {
   const preferred = tables.find(table => table.source === 'his' && table.shortName === 'patient');
-  const state = {table: preferred || tables[0], fieldId: null, mode: 'overview',
-    search: '', source: '', filter: 'all', overviewFilters: {}, details: true, paused: false};
+  const linked = new URLSearchParams(location.search);
+  const view = session.view;
+  const selectedTable = tables.find(table => table.id === (view ? view.tableId : linked.get('table')));
+  const state = {table: selectedTable || preferred || tables[0],
+    fieldId: selectedTable?.fieldsById.has(view?.fieldId) ? view.fieldId : null,
+    mode: selectedTable ? (view?.mode || 'focus') : 'overview',
+    search: '', source: '', filter: view?.filter || 'all', overviewFilters: view?.overviewFilters || {},
+    details: view?.details ?? true, paused: false,
+    changeId: selectedTable ? (view ? view.changeId : linked.get('change')) : null};
   const sources = new Map(tables.map(table => [table.source, sourceLabel(table)]));
   host.innerHTML = `<section class="kg-panel" aria-label="数据世界">
     <header class="kg-heading">
@@ -154,6 +189,7 @@ function mountGraph(host, session, tables, relations) {
   const search = panel.querySelector('[data-graph-search]');
   const sourceSelect = panel.querySelector('[data-graph-source]');
   const tablePicker = panel.querySelector('[data-graph-table]');
+  const relationFilter = panel.querySelector('[data-graph-filter]');
   const detailsButton = panel.querySelector('[data-graph-details]');
   const motionButton = panel.querySelector('[data-graph-motion]');
   const captions = atlas.querySelector('.kg-captions');
@@ -196,6 +232,58 @@ function mountGraph(host, session, tables, relations) {
     t.name, t.physical_name, ...t.fields.flatMap(f => [f.name, f.label, f.definition])].join(' ').toLowerCase()]));
   let lastFocus, lastInspector, lastWidth, lastHeight;
   let resizeFrame = 0;
+  let expiryTimer = 0, refreshTimer = 0;
+  let activeByTable = new Map();
+
+  session.readView = () => ({...state, tableId: state.table?.id, search: search.value});
+
+  function updateHighlights(redraw = true) {
+    clearTimeout(expiryTimer);
+    const now = Date.now();
+    const boundaries = [];
+    changes = changes.filter(event => Date.parse(event.detected_at) + historyWindow > now)
+      .sort((a, b) => Date.parse(b.detected_at) - Date.parse(a.detected_at));
+    activeByTable = new Map();
+    for (const event of changes) {
+      boundaries.push(Date.parse(event.detected_at) + historyWindow);
+      const expiry = Date.parse(event.expires_at);
+      if (expiry <= now || !Number.isFinite(expiry)) continue;
+      if (!activeByTable.has(event.table_id)) activeByTable.set(event.table_id, []);
+      activeByTable.get(event.table_id).push(event);
+      boundaries.push(expiry);
+    }
+    if (boundaries.length) expiryTimer = setTimeout(updateHighlights, Math.max(1, Math.min(...boundaries) - now));
+    if (redraw) draw(false);
+  }
+
+  function scheduleRefresh(at = nextCheckTime(checkStatus) + 5_000, retryUntil = at + 5 * 60_000) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => refreshChanges(retryUntil), Math.max(1, at - Date.now()));
+  }
+
+  async function refreshChanges(retryUntil) {
+    try {
+      const update = await readGraphJSON('/api/portal/field-changes', signal);
+      const next = update.field_changes || [];
+      const known = new Set(changes.map(event => event.id));
+      if (next.some(event => !known.has(event.id))) {
+        // A fresh catalog is needed to render any newly added or removed fields.
+        if (await renderKnowledgeGraph(host)) return;
+        throw new Error('星图暂时无法刷新');
+      }
+      const status = update.field_change_status || {};
+      const waitingForCheck = status.last_checked_at === checkStatus.last_checked_at;
+      changes = next;
+      checkStatus = status;
+      updateHighlights();
+      if (waitingForCheck && Date.now() < retryUntil) scheduleRefresh(Date.now() + 30_000, retryUntil);
+      else scheduleRefresh();
+    } catch {
+      if (signal.aborted) return;
+      if (Date.now() < retryUntil) scheduleRefresh(Date.now() + 60_000, retryUntil);
+      else scheduleRefresh();
+    }
+  }
 
   function placeTarget(point) {
     target.style.left = point.x + 'px';
@@ -219,6 +307,7 @@ function mountGraph(host, session, tables, relations) {
   function selectTable(table, field = null) {
     switchMode('focus');
     setFilters();
+    if (table.id !== state.table?.id) state.changeId = null;
     state.table = table;
     state.fieldId = field;
   }
@@ -271,7 +360,8 @@ function mountGraph(host, session, tables, relations) {
         skies.push({id: group.id, x: x + center.x, y: y + center.y, rx: w * .48,
           ry: Math.min(h * .46, w * .29), hue: group.hue, tilt});
         group.tables.forEach((t, index) => nodes.push(tableStar(t,
-          {...points[index], cluster: group.id, x: x + points[index].x, y: y + points[index].y}, labelWidth)));
+          {...points[index], cluster: group.id, x: x + points[index].x, y: y + points[index].y}, labelWidth,
+          {hasChange: activeByTable.has(t.id)})));
       });
       countText = `${groups.size} 个星系 · ${matched.length} 张逻辑表`;
       legend = '<span><i class="kg-legend-star"></i>逻辑表</span><span>星芒大小随字段数量变化</span>';
@@ -294,13 +384,18 @@ function mountGraph(host, session, tables, relations) {
       atlas.style.setProperty('--kg-hue', table.galaxy.hue);
       skies = [{id: table.galaxy.id, ...layout.center, rx: Math.min(width * .4, layout.fieldAreaHeight * .68),
         ry: layout.fieldAreaHeight * .31, hue: table.galaxy.hue, tilt: -17}];
-      nodes = [tableStar(table, layout.center, layout.core.width, true),
+      const active = activeByTable.get(table.id) || [];
+      const linkedChange = changes.find(event => event.table_id === table.id && event.id === state.changeId);
+      const history = linkedChange && !active.includes(linkedChange) ? [linkedChange, ...active] : active;
+      const changedFields = new Map([...active].reverse().flatMap(event => event.fields
+        .filter(field => field.kind !== 'removed').map(field => [field.field_id, field])));
+      nodes = [tableStar(table, layout.center, layout.core.width, {core: true, hasChange: active.length > 0}),
         ...table.fields.map((field, index) => ({...layout.fields[index], key: `f:${table.index}:${index}`,
           field: true, index, hue: table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
           label: field.label || field.name, description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
-          selected: field.id === fieldId})),
+          changeLabel: changeLabels[changedFields.get(field.id)?.kind], selected: field.id === fieldId})),
         ...neighbours.map(([t, links], i) => {
-          const star = tableStar(t, layout.points[i], layout.labelWidth);
+          const star = tableStar(t, layout.points[i], layout.labelWidth, {hasChange: activeByTable.has(t.id)});
           const names = [...new Set(links.map(link => link.label))];
           star.caption = names.length === 1 ? names[0] : names.length + ' 组关联';
           star.description += ' · ' + names.join('、');
@@ -328,12 +423,12 @@ function mountGraph(host, session, tables, relations) {
       caption = neighbours.length ? `<div class="kg-relations-divider" style="top:${layout.relationTop}px"><span>关联表</span></div>` : '';
       countText = `${table.fields.length} 个字段 · ${neighbours.length} 张关联表`;
       legend = '<span><i class="kg-member-key"></i>字段归属</span><span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>';
-      const inspectorKey = JSON.stringify([table.id, fieldId, state.filter]);
+      const inspectorKey = JSON.stringify([table.id, fieldId, state.filter, active.map(event => event.id), linkedChange?.id]);
       if (lastInspector !== inspectorKey) {
         const sameTable = aside.dataset.table === table.id;
         const oldScroll = sameTable ? aside.scrollTop : 0;
         const listOpen = !sameTable || aside.querySelector('details')?.open;
-        aside.innerHTML = inspector(table, visibleRelations, fieldId);
+        aside.innerHTML = inspector(table, visibleRelations, fieldId, changedFields, history, active);
         aside.querySelector('.kg-table-fields').open = listOpen;
         aside.dataset.table = table.id;
         aside.scrollTop = oldScroll;
@@ -348,7 +443,8 @@ function mountGraph(host, session, tables, relations) {
     sky.setScene({width, height, galaxies: skies});
     stars.draw(nodes, previous, origin, motion);
     panel.querySelector('.kg-counts').textContent = countText;
-    panel.querySelector('.kg-legend').innerHTML = legend;
+    panel.querySelector('.kg-legend').innerHTML = legend + (nodes.some(node => node.changeLabel)
+      ? '<span><i class="kg-change-key"></i>24 小时内发现字段变化</span>' : '');
     lastFocus = focus ? table.id : null;
   }
 
@@ -359,11 +455,12 @@ function mountGraph(host, session, tables, relations) {
     if (state.mode === 'focus' && next && state.table.source !== state.source) {
       state.table = next;
       state.fieldId = null;
+      state.changeId = null;
     }
     draw();
   }, {signal});
   tablePicker.addEventListener('change', () => { selectTable(tables[Number(tablePicker.value)]); draw(); }, {signal});
-  panel.querySelector('[data-graph-filter]').addEventListener('change', event => {
+  relationFilter.addEventListener('change', event => {
     state.filter = event.target.value;
     draw();
   }, {signal});
@@ -431,14 +528,23 @@ function mountGraph(host, session, tables, relations) {
     session.observer.observe(panel.querySelector('.kg-scene'));
   }
   window.addEventListener('resize', queueResize, {signal});
-  signal.addEventListener('abort', () => cancelAnimationFrame(resizeFrame), {once: true});
+  signal.addEventListener('abort', () => {
+    cancelAnimationFrame(resizeFrame);
+    clearTimeout(refreshTimer);
+    clearTimeout(expiryTimer);
+  }, {once: true});
+  setFilters(view);
+  relationFilter.value = state.filter;
+  updateHighlights(false);
+  scheduleRefresh();
+  if (view?.paused) motionButton.click();
   draw(false);
 }
 
-function tableStar(table, point, width, core = false) {
+function tableStar(table, point, width, {core = false, hasChange = false} = {}) {
   return {...point, width, key: 't:' + table.index, index: table.index, core,
     size: table.starSize + (core ? 26 : 0), label: table.display, hue: table.galaxy.hue,
-    caption: core ? sourceLabel(table) : '',
+    caption: core ? sourceLabel(table) : '', changeLabel: hasChange ? '字段有变化' : '',
     description: `${table.display} · ${sourceLabel(table)} · ${table.fields.length} 个字段`};
 }
 
@@ -455,7 +561,17 @@ function neighboursFor(relations, visible, table, fieldId) {
   return [...neighbours].sort(([a], [b]) => a.index - b.index);
 }
 
-function inspector(table, relations, fieldId) {
+function changeHistory(events, active) {
+  return events.map(event => `<section class="kg-change-history${active.includes(event) ? ' is-current' : ''}">
+    <h4>${active.includes(event) ? '字段变更' : '历史字段变更'}</h4>
+    <time datetime="${esc(event.detected_at)}">${esc(changeDate.format(Date.parse(event.detected_at)))}</time>
+    <ul>${event.fields.map(field => {
+      const types = [field.before_type, field.after_type].filter(value => value != null).join(' → ');
+      return `<li><b>${esc(field.name)}</b><span>${esc(changeLabels[field.kind])}</span>${types ? `<small>${esc(types)}</small>` : ''}</li>`;
+    }).join('')}</ul></section>`).join('');
+}
+
+function inspector(table, relations, fieldId, changedFields, history, active) {
   const links = relations.filter(relation => relation.members.some(member => member.table.id === table.id));
   const counts = new Map();
   for (const link of links) {
@@ -466,13 +582,14 @@ function inspector(table, relations, fieldId) {
   const field = table.fieldsById.get(fieldId);
   const fields = table.fields.map((item, index) => {
     const count = counts.get(item.id) || 0;
-    return `<button type="button" class="kg-field-row ${count ? 'has-relation' : ''} ${item.id === fieldId ? 'is-active' : ''}"
+    const change = changedFields.get(item.id);
+    return `<button type="button" class="kg-field-row ${count ? 'has-relation' : ''} ${item.id === fieldId ? 'is-active' : ''}${change ? ' has-field-change' : ''}"
       data-field-index="${index}" aria-pressed="${item.id === fieldId}">
       <span class="kg-field-heading"><b>${esc(item.label)}</b><code>${esc(item.name)}</code><em>${esc(item.type)}</em></span>
       <small>${esc(item.definition || '字段含义待补充')}</small>
       <span class="kg-field-status ${item.status === 'confirmed' ? 'confirmed' : ''}">
         ${count ? count + ' 组关联 · ' : ''}${item.status === 'confirmed' ? '已确认定义' : '定义待确认'}
-      </span></button>`;
+      </span>${change ? `<span class="kg-field-change-label">${esc(changeLabels[change.kind])}</span>` : ''}</button>`;
   }).join('');
   const selected = field ? links.filter(link => link.members.some(member => member.table.id === table.id && member.field.id === fieldId)) : links;
   const details = selected.map(relation => {
@@ -495,6 +612,7 @@ function inspector(table, relations, fieldId) {
       <span>${esc(sourceLabel(table))} / ${esc(table.physical_name || table.name)} / ${table.fields.length} 个字段</span>`;
   return `<div class="kg-inspector-heading">${summary}
     </div>
+    ${changeHistory(history, active)}
     <details class="kg-table-fields" open><summary>表字段</summary><div class="kg-field-list">${fields || '<p class="kg-empty">目录中暂无可见字段。</p>'}</div></details>
     <h4 class="kg-relationship-heading">${field ? esc(field.label) : '本表'}的关联</h4>
     ${details || '<p class="kg-empty">当前筛选下没有关联字段。</p>'}`;
