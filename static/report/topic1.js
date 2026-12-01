@@ -1,7 +1,7 @@
 import {overviewLayout} from './topic1-layout.js?v=0.1.57';
 import {mountGalaxySky} from './galaxy-sky.js?v=0.1.90';
-import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.57';
-import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.58';
+import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.94';
+import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.94';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -385,7 +385,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
         }
       }
       const neighbours = neighboursFor(visibleRelations, visible, table, fieldId);
-      const layout = fieldLayout(table, neighbours, width, minHeight, positions);
+      const layout = fieldLayout(table, neighbours, width, minHeight, positions, session.lingzhi);
       height = layout.height;
       atlas.style.setProperty('--kg-hue', table.galaxy.hue);
       skies = [{id: table.galaxy.id, ...layout.center, rx: Math.min(width * .4, layout.fieldAreaHeight * .68),
@@ -398,7 +398,9 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
       nodes = [tableStar(table, layout.center, layout.core.width, {core: true, hasChange: active.length > 0}),
         ...table.fields.map((field, index) => ({...layout.fields[index], key: `f:${table.index}:${index}`,
           field: true, index, hue: table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
-          label: field.label || field.name, description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
+          label: field.label || field.name,
+          caption: session.lingzhi && field.label && field.label !== field.name ? field.name : '',
+          description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
           changeLabel: changeLabels[changedFields.get(field.id)?.kind], selected: field.id === fieldId})),
         ...neighbours.map(([t, links], i) => {
           const star = tableStar(t, layout.points[i], layout.labelWidth, {hasChange: activeByTable.has(t.id)});

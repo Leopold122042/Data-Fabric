@@ -104,3 +104,25 @@ test('a dragged source_id on the 390px mobile view keeps its full reference and 
   assert.equal(readout.hidden, true);
   assert.equal(readout.textContent, '');
 });
+
+test('two-line portal field names leave room for the selected relationship at phone widths', t => {
+  mockDocument(t);
+  globalThis.getComputedStyle = () => ({getPropertyValue: () => '13px'});
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const fields = Array.from({length: 16}, (_, i) => ({id: i, name: i ? 'field_' + i : 'patient_id'}));
+  const table = {id: 'labs', display: '检验记录', fields};
+  const partner = {id: 'patients', display: '患者信息'};
+  const relation = {kind: 'reference', label: '患者标识关联', members: [
+    {table, field: fields[0]}, {table: partner, field: {name: 'patient_id'}}]};
+  const neighbours = [[partner, [relation]]];
+  for (const width of [286, 356]) {
+    const layout = fieldLayout(table, neighbours, width, 380, new Map(), true);
+    const svg = node('svg'), readout = node('div');
+    const layer = mountEdgeLayer(svg, {reference: '已登记参照'}, readout);
+    layer.draw(layout, table, neighbours, 0);
+    const visible = svg.children.filter(n => n.tag === 'text' && n.attrs.display !== 'none');
+    assert.deepEqual(visible.map(n => n.children[1].data).sort(), ['属于 检验记录', '患者标识关联 · 已登记参照']);
+    assert.equal(readout.hidden, true);
+    layer.clear();
+  }
+});

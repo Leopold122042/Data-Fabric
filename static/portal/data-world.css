@@ -92,7 +92,7 @@
 .qj-world .kg-table-fields summary, .qj-world .kg-relationship-heading {
   color: var(--qj-ink); font: 750 16px/1.5 var(--qj-font-title);
 }
-.qj-world .kg-table-fields summary::marker {color: var(--qj-brand)}
+.qj-world .kg-table-fields summary:not([data-pressing])::marker {color: var(--qj-brand)}
 .qj-world .kg-field-list, .qj-world .kg-related-panel ul {gap: 0; border-top: 1px solid var(--qj-border)}
 .qj-world .kg-field-row, .qj-world .kg-related-panel button {
   padding: 9px 8px; border: 0; border-bottom: 1px solid var(--qj-border);
@@ -106,6 +106,14 @@
 .qj-world .kg-field-heading :is(code,em), .qj-world .kg-related-panel code,
 .qj-world .kg-field-status, .qj-world .kg-relation-kind,
 .qj-world .kg-change-history :is(time,li span,li small) {color: var(--qj-muted); font-size: 12px}
+.qj-world .kg-field-heading b, .qj-world .kg-related-panel :is(h4,button b) {
+  font-size: 16px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.qj-world .kg-field-heading code, .qj-world .kg-related-panel code,
+.qj-world .kg-inspector-heading code {
+  color: var(--qj-text); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.qj-world .kg-related-panel p {font-size: 14px}
 .qj-world .kg-field-status.confirmed, .qj-world .kg-relation-kind:is([data-kind="confirmed"],[data-kind="reference"]) {
   color: var(--qj-success);
 }
