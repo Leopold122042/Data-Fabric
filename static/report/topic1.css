@@ -476,3 +476,6 @@
   .kg-light {animation: none}
   .kg-toolbar .kg-motion {display: none}
 }
+
+.kg-query-table { display:block; width:max-content; margin-top:12px; color:var(--kg-mint); font-size:12px; }
+.kg-query-table:hover { text-decoration:underline; }

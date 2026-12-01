@@ -126,6 +126,18 @@
 .source-status-metadata { background: #e9f2ff; color: #245f99; }
 .source-status-pending { background: #edf2f6; color: #4c6274; }
 .source-status-failed { background: #fcece9; color: #a02d23; }
+.source-status-running { background: #e9f2ff; color: #245f99; }
+.source-status-partial { background: #fff1db; color: #75470d; }
+.imaging-progress { margin-top: 8px; display: grid; gap: 8px; }
+.imaging-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.imaging-issues { max-height: 20rem; overflow: auto; overflow-wrap: anywhere; }
+.imaging-issues ul { padding-inline-start: 20px; }
+.imaging-formats { max-width: 100%; overflow-x: auto; }
+.imaging-formats table { border-collapse: collapse; margin-block: 8px; }
+.imaging-formats th, .imaging-formats td { padding: 5px 9px; white-space: nowrap; }
+.imaging-formats td, .imaging-formats thead th:not(:first-child) { text-align: right; }
+.imaging-formats tbody th, .imaging-formats thead th:first-child { text-align: left; }
+.source-input textarea { width: 100%; resize: vertical; }
 .source-empty { padding: 24px 20px; border-top: 1px solid var(--source-border); color: var(--source-muted); }
 .source-routes-panel { margin-top: 20px; }
 .source-routes {

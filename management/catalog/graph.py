@@ -61,7 +61,9 @@ def graph_relationships(tables, objects, registered, patient_link_is_current):
             if local and target:
                 note = ('OpenAlex 同步定义中的标识参照。被引用论文可能不在当前同步范围内。'
                         if source == 'openalex' else '来源目录声明的参照关系。')
-                add('reference', str(foreign_key['from']), note, [local, target])
+                label=(by_field_id[local][1]['label'] if by_id[table['id']].get('domain')=='医学影像'
+                       else str(foreign_key['from']))
+                add('reference',label,note,[local,target])
 
     # Known relationships where the technical field names differ. Resolve
     # against physical names and current field definitions, never data values.

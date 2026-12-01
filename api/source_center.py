@@ -23,6 +23,7 @@ def inventory(runtime, principal):
     catalog = runtime.management.catalog
     store = catalog.store
     full_scope = level_for(principal) == 4
+    can_manage = full_scope and principal.get('role')=='platform'
     tables = Counter(obj['source_id'] for obj in catalog.objects(kind='table', status='active')
                      if can_access_table(principal, obj))
     records = {item['id']: item for item in store.list('source')}
@@ -45,7 +46,19 @@ def inventory(runtime, principal):
         detail = '已登记，等待结构扫描' if not connected else '字段定义和使用范围在字段库维护'
         if scan.get('status') == 'failed':
             status, detail = 'failed', '扫描未通过，请检查来源文件或连接配置'
-        if source_id in known:
+        imaging=None
+        if record.get('imaging_profile'):
+            kind='imaging'
+            progress=runtime.imaging.view(source_id,source=record)
+            status={'ready':'ready','partial':'partial','failed':'failed','running':'running','queued':'pending'}.get(progress['phase'],'pending')
+            if progress['has_index'] and status=='failed':
+                detail=progress['message']+' · 上次发布的索引仍可查询'
+            else:
+                detail=progress['message'] or '等待扫描'
+            scanned_at=progress['last_success_at']
+            if can_manage:
+                imaging=progress
+        elif source_id in known:
             kind = 'builtin'
         elif source_id == 'openalex':
             kind, name = 'openalex', 'OpenAlex 文献'
@@ -82,12 +95,14 @@ def inventory(runtime, principal):
             except (DomainError, ValueError, OSError):
                 status, detail = 'failed', '找不到已登记的来源文件'
         items.append({'id':source_id, 'name':name, 'kind':kind, 'status':status,
-                      'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail})
+                      'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail,
+                      **({'imaging':imaging} if imaging else {})})
     return {'items': sorted(items, key=lambda item: (item['name'].casefold(), item['id'])),
             'openalex': {'configured': bool(openalex.get('key_configured')),
                          'last_success_at': openalex.get('last_success_at')},
             'doris': {'configured': bool(doris)},
-            'can_create': principal.get('role') == 'platform', 'can_upload': principal.get('role') == 'platform'}
+            'can_create': principal.get('role') == 'platform', 'can_upload': principal.get('role') == 'platform',
+            'can_manage_imaging':can_manage}
 
 
 def _sqlite_snapshot(path):
@@ -223,6 +238,51 @@ def create_router(runtime, identity):
         principal = identity.principal(request)
         require_action(principal,'source.create')
         return principal['id']
+
+    def imaging_writer(request):
+        principal=identity.principal(request)
+        require_action(principal,'source.create')
+        if level_for(principal)!=4 or principal['role']!='platform':
+            raise DomainError('请使用 4 级平台管理员账号管理影像目录',403)
+        return principal['id']
+
+    @router.post('/imaging/setup')
+    def imaging_setup(request:Request):
+        imaging_writer(request)
+        from management.catalog.imaging import profiles
+        return {'profiles':list(profiles().values()),'public_key':runtime.imaging.public_key()}
+
+    @router.post('/imaging/test')
+    async def imaging_test(request:Request):
+        imaging_writer(request)
+        return await run_in_threadpool(runtime.imaging.test,await _json(request))
+
+    @router.post('/imaging/register')
+    async def imaging_register(request:Request):
+        actor=imaging_writer(request)
+        return await run_in_threadpool(runtime.imaging.register,await _json(request),actor)
+
+    @router.post('/imaging/{source_id}/scan')
+    def imaging_scan(source_id:str,request:Request):
+        actor=imaging_writer(request)
+        return runtime.imaging.request_scan(source_id,actor,rescan=True)
+
+    @router.post('/imaging/{source_id}/schedule')
+    async def imaging_schedule(source_id:str,request:Request):
+        actor=imaging_writer(request)
+        from management.catalog.imaging import daily_time
+        schedule=daily_time((await _json(request)).get('daily_time'))
+        return runtime.imaging.request_scan(source_id,actor,schedule)
+
+    @router.get('/imaging/{source_id}/formats')
+    def imaging_formats(source_id:str,request:Request):
+        imaging_writer(request)
+        return runtime.imaging.formats(source_id)
+
+    @router.get('/imaging/{source_id}/issues')
+    def imaging_issues(source_id:str,request:Request,offset:int=Query(default=0,ge=0)):
+        imaging_writer(request)
+        return {'items':runtime.imaging.issues(source_id,offset)}
 
     @router.get('')
     def sources(request: Request):

@@ -10,7 +10,7 @@ async function main(){
  function button(text,fn,write=false){if(write&&!allowed('object.annotate'))return;const b=document.createElement('button');b.className='mf-button';b.textContent=text;b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){message(e.message,true);}finally{b.disabled=false;}};actions.append(b);}
  function need(){if(!selected)throw Error('请先选择一个字段');return selected;}
  button('同步新增字段',async()=>{await api('/field-library/sync',{});await load();},true);
- button('编辑定义',async()=>{const r=need();const body=await form('编辑字段定义（保存后需重新确认）',[
+ button('编辑定义',async()=>{const r=need();const body=await form(r.definition_origin?'编辑并发布定义':'编辑字段定义（保存后需重新确认）',[
  ['label','中文名称'],['definition','业务定义','textarea'],['aliases','别名与常用说法（逗号分隔）','list'],['unit','单位与口径'],['notes','取值规则、限制及歧义','textarea'],['basis','定义依据','textarea']],r);
  if(body){await api(`/field-library/${r.id}/save`,{...body,expected_version:r.version});await load();}},true);
  button('确认当前字段',async()=>{const r=need();if(r.status==='retired')throw Error('停用字段不能确认');show(r,'请核对当前字段定义');const body=await form(`确认 ${r.source_id} / ${r.table} / ${r.name}`,[['definition_review','待确认定义','textarea'],['confirmation_note','确认依据（请核对定义后填写）']],{definition_review:r.definition});if(body){if(body.definition_review!==r.definition)throw Error('定义有改动，请先通过“编辑定义”保存后再确认');await api(`/field-library/${r.id}/confirm`,{confirmation_note:body.confirmation_note,expected_version:r.version});await load();}},true);

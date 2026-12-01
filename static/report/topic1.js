@@ -609,7 +609,8 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
       <div class="kg-definition">${esc(field.definition || '字段含义待补充')}</div>
       <span>${field.status === 'confirmed' ? '已确认定义' : '定义待确认'} · ${selected.length} 组关联</span>`
     : `<p>已选逻辑表</p><h3>${esc(table.display)}</h3>
-      <span>${esc(sourceLabel(table))} / ${esc(table.physical_name || table.name)} / ${table.fields.length} 个字段</span>`;
+      <span>${esc(sourceLabel(table))} / ${esc(table.physical_name || table.name)} / ${table.fields.length} 个字段</span>
+      ${globalThis.location?.pathname?.startsWith('/static/portal/')?`<a class="kg-query-table" href="/user?page=query&amp;table=${encodeURIComponent(table.id)}">查询此表 →</a>`:''}`;
   return `<div class="kg-inspector-heading">${summary}
     </div>
     ${changeHistory(history, active)}

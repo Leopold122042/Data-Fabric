@@ -85,6 +85,7 @@ summary_scopes 是目录登记的汇总口径。使用这种表统计人数时�
 性别等枚举值遵循字段定义；没有映射时保留用户原值，不编造编码。
 区分需要返回的列与仅用于筛选/排序的列；不要遗漏或改写用户的任何条件。
 用户明确列出了要返回的字段时，outputs 只列这些字段。患者名单需要区分同名记录时可包含登记的患者编号。编号字段用于关联或筛选时，按其业务作用处理。用户请求文献名或标题时只返回标题，发表年份放在 filters 中。
+影像明细、看切片、预览或取影像文件时，优先返回登记的影像序列标识 series_key（指定切片时选 slice_key），以便结果页打开原影像。数据集、批次、划分、标注类型分别按相应目录字段筛选。有标注用登记并配对的标注状态；肿瘤标注与临床确诊是不同概念。按批次统计套数以影像序列为基础，重复关联使用 count_distinct 统计 series_key。
 超过支持范围（OR、未登记的条件统计、无法确定关联、歧义）返回具体questions；不得丢弃条件改成近似操作。
 permission_context 由平台按当前账户生成，是本次可见范围的事实依据。guidance 用1至3句向用户说明当前所处阶段、实际原因和下一步，只能使用目录及permission_context中提供的事实。
 questions非空时，要明确当前还没有可执行查询、没有读取数据，并点明必须补充的口径。
@@ -103,7 +104,7 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
     metadata=[]
     for table in catalog:
         name=table['name']
-        entry={'table':name,'connected':bool(table.get('connected')),
+        entry={'table':name,'label':table.get('label',name),'connected':bool(table.get('connected')),
                'fields':[{'name':f['name'],'label':f['label'],'definition':f.get('definition',''),'type':f.get('type','unknown'),
                           **({'role_hint':'人员标识'} if person_identifier({'source_id':table.get('source'),'table':name},f)
                              else {'role_hint':'日期或时间'} if temporal_field(f, f.get('label',''),f.get('type','')) else {}),

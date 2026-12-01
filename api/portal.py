@@ -3,7 +3,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from zoneinfo import ZoneInfo
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from platform_core.storage import DomainError, new_id
 from platform_core.access import (require_action, require_resource, require_object_scope, can_read_management, table_ids_for_fields,
@@ -11,6 +12,7 @@ from platform_core.access import (require_action, require_resource, require_obje
     project_result, level_for, account_permission)
 from management.intake.flow import IntakeFlow
 from management.catalog.field_library import FieldLibrary
+from management.catalog import imaging_delivery
 from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.diagnosis_statistics import diagnosis_fields
@@ -494,6 +496,47 @@ def create_router(runtime, identity):
                 and can_read_execution(runtime,'plan',plan,principal)),
                 'demand':store.require('demand',flow['demand_id'])}
 
+    @router.get('/queries/{flow_id}/image')
+    def read_image(flow_id:str,request:Request,delivery_id:str,column:str,key:str,
+                   frame:int|None=Query(default=None,ge=1),overlay:str|None=None):
+        principal=user(request)
+        args=imaging_delivery.delivery_assets(runtime,principal,flow_id,delivery_id,column,[key])
+        payload=imaging_delivery.preview(runtime,*args,key,frame,overlay)
+        headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
+        if frame is None:
+            plan_id=store.require('intake_flow',flow_id)['execution_plan_id']
+            plan=runtime.execution.store.require('plan',plan_id)
+            from execution.result_downloads import download_permissions
+            payload['can_bundle']=payload['can_bundle'] and download_permissions(plan,principal)['can_download']
+            return JSONResponse(payload,headers=headers)
+        png,overlaid=payload
+        runtime.management.evidence.record({'object_kind':'source','object_id':args[0]['id'],
+            'object_version':args[0]['version'],'environment':store.environment,'status':'success',
+            'task_scope':'imaging_preview','actor':principal['id'],'delivery_id':delivery_id})
+        return Response(png,media_type='image/png',headers={**headers,'X-MedFabric-Overlay':'1' if overlaid else '0'})
+
+    @router.get('/queries/{flow_id}/image-bundle')
+    def download_images(flow_id:str,request:Request,delivery_id:str,column:str,key:list[str]=Query()):
+        principal=user(request)
+        source,snapshot,_=imaging_delivery.delivery_assets(runtime,principal,flow_id,delivery_id,column,key,export=True)
+        archive=imaging_delivery.bundle(runtime,source,snapshot,key)
+        try:
+            imaging_delivery.delivery_assets(runtime,principal,flow_id,delivery_id,column,key,export=True)
+            runtime.management.evidence.record({'object_kind':'source','object_id':source['id'],
+                'object_version':source['version'],'environment':store.environment,'status':'success',
+                'task_scope':'imaging_bundle','actor':principal['id'],'delivery_id':delivery_id,'series_count':len(set(key))})
+        except BaseException:
+            archive.close()
+            raise
+
+        def blocks():
+            with archive:
+                yield from iter(lambda:archive.read(1024*1024),b'')
+
+        return StreamingResponse(blocks(),media_type='application/zip',headers={
+            'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
+            'Content-Disposition':'attachment; filename="medfabric-imaging-dataset.zip"'})
+
     @router.post('/queries/{flow_id}/dataset-service')
     async def register_dataset_from_query(flow_id:str,request:Request):
         principal=user(request,'service.create')
@@ -920,7 +963,7 @@ def create_router(runtime, identity):
                 raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,checked['tables'])
         flow={**flow,'resources':[{**r,'review_status':'human_confirmed'} for r in flow['resources']]}
-        with store.atomic():
+        with runtime.execution.lock, store.atomic():
             demand=store.require('demand',flow['demand_id'])
             spec=runtime.management.intake.confirm(demand['id'],{'expected_version':demand['version'],
                 'confirmations':{'content':True,'attachments':True,'gaps':True,'execution_constraints':True},
@@ -1041,7 +1084,7 @@ def create_router(runtime, identity):
         resources=[{**store.require('object',oid),'review_status':'human_confirmed'}
                    for oid in dict.fromkeys([table['id'] for table in shape['tables']]+shape['fields'])]
         flow_for_plan={**flow,'resources':resources}
-        with store.atomic():
+        with runtime.execution.lock, store.atomic():
             if store.require('intake_flow',flow_id)['version'] != flow['version']:
                 raise DomainError('查询意图已变化，请刷新后确认',409)
             if flow.get('state')=='awaiting_plan_confirmation':
@@ -1082,7 +1125,7 @@ def create_router(runtime, identity):
         return execution_response(updated, job, principal)
 
     def execute_service_chain(flow, principal, automatic):
-        with store.atomic():
+        with runtime.execution.lock, store.atomic():
             if store.require('intake_flow', flow['id'])['version'] != flow['version']:
                 raise DomainError('服务计划已变化，请刷新', 409)
             require_current_tools(flow, principal)

@@ -48,6 +48,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     runtime.external_governance=ExternalGovernance(runtime)
     from management.catalog.field_changes import FieldChangeMonitor
     runtime.field_changes=FieldChangeMonitor(runtime)
+    from management.catalog.imaging import ImagingSources
+    runtime.imaging=ImagingSources(runtime,root)
     management.services.plan_reader=runtime.execution
     management.reconciliation.controller=runtime.execution.control
     management.services.validator=validator(runtime)
@@ -79,8 +81,10 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 management.catalog.doris.start(management.catalog)
                 runtime.service_discovery.start()
                 runtime.field_changes.start()
+                runtime.imaging.start()
             yield
         finally:
+            runtime.imaging.close()
             runtime.field_changes.close()
             runtime.service_discovery.close()
             management.catalog.doris.close()

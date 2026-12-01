@@ -118,12 +118,19 @@ class FieldLibrary:
                 aliases=body.get('aliases',old.get('aliases',[]))
                 if not isinstance(aliases,list) or len(aliases)>50 or any(not isinstance(x,str) or len(x)>100 for x in aliases):raise DomainError('别名应为最多50项的文本列表')
                 data.update(aliases=list(dict.fromkeys(x.strip() for x in aliases if x.strip())),status='draft',confirmed_by=None,confirmed_at=None,confirmation_note=None)
+                if ((self.store.get('source',field['source_id']) or {}).get('imaging_profile')
+                        and old.get('status')=='confirmed'):
+                    if not data['label'] or not data['definition'] or not data['basis']:
+                        raise DomainError('请保留字段名称、定义和依据')
+                    data.update(status='confirmed',definition_origin='admin',confirmed_by=actor,confirmed_at=now(),
+                                confirmation_note='管理员编辑并发布定义')
             else:
                 note=body.get('confirmation_note')
                 if not isinstance(note,str) or not note.strip():raise DomainError('请填写确认依据')
                 if not data.get('label') or not data.get('definition') or not data.get('basis'):raise DomainError('请先补充中文名称、业务定义和定义依据')
                 data.update(status='confirmed',confirmed_by=actor,confirmed_at=now(),confirmation_note=note.strip())
-            return self.store.save('field_definition',oid,data,body.get('expected_version'),actor,'人工确认字段定义' if confirm else '编辑字段定义，等待确认')
+            reason='更新已发布定义' if not confirm and data.get('definition_origin')=='admin' else '人工确认字段定义' if confirm else '编辑字段定义，等待确认'
+            return self.store.save('field_definition',oid,data,body.get('expected_version'),actor,reason)
 
     def confirmed(self):return {r['id']:r for r in self.items() if r['status']=='confirmed'}
 

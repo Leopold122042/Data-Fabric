@@ -8,12 +8,15 @@ const statuses = {
   metadata: '仅目录',
   pending: '待配置',
   failed: '连接异常',
+  running: '扫描中',
+  partial: '有待处理项',
 };
 const kinds = {
   sqlite: 'SQLite', csv: 'CSV', json: 'JSON', local: '服务器文件', upload: '上传文件',
   xls: 'Excel', xlsx: 'Excel', parquet: 'Parquet', github: 'GitHub 文件',
   doris: 'Doris', openalex: 'OpenAlex', cloud: '云盘',
   synthetic: '演示数据', builtin: '内置来源',
+  imaging: '远端影像目录',
 };
 const routes = [
   {id: 'file', title: '本地文件', icon: 'file', description: '上传文件或读取服务器已有文件'},
@@ -22,6 +25,7 @@ const routes = [
   {id: 'public', title: '公开数据', icon: 'layers', description: '从公开 GitHub 链接读取文件'},
   {id: 'api', title: '第三方 API', icon: 'route', description: '查询 OpenAlex 的配置和同步状态'},
   {id: 'cloud', title: '云盘', icon: 'package', description: '连接 WebDAV 并选择目录'},
+  {id: 'imaging', title: '远端影像目录', icon: 'database', description: '全量扫描，自动维护逻辑表和字段定义'},
 ];
 const stepLabels = ['选择来源', '测试连接', '选表并预览', '发布到目录'];
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -30,6 +34,14 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 let inventory = {};
 let draft;
 let busy = false;
+let scanPoll;
+const scanDrafts = new Map();
+const issuePages = new Map();
+const formatViews = new Map();
+
+function availableRoutes() {
+  return routes.filter(route => route.id !== 'imaging' || inventory.can_manage_imaging);
+}
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -138,9 +150,151 @@ function renderInventory() {
     const time = element('td', describeDate(item.last_scan));
     time.className = 'source-time';
     const note = element('td', item.detail || '—', 'source-detail');
+    if (item.imaging) note.append(imagingProgress(item));
     row.append(title, element('td', sourceKind(item)), status, element('td', String(item.table_count ?? '—')), time, note);
     return row;
   }));
+}
+
+function quantity(value) {
+  return Number(value || 0).toLocaleString('zh-CN');
+}
+
+async function imagingAction(control, action, errorTarget = 'sourceMessage') {
+  control.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    setMessage(errorTarget, error.message, true);
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function imagingFormats(item) {
+  const details = element('details');
+  const content = element('div', '', 'imaging-formats');
+  const labels = ['格式', '已发现', '已读取', '系统附属', '仅清单', '失败', '待处理'];
+  const numbers = ['total', 'read', 'auxiliary', 'inventory_only', 'failed', 'pending'];
+  const path = '/imaging/' + encodeURIComponent(item.id) + '/formats';
+
+  function render(result) {
+    const refresh = button('刷新统计', () => imagingAction(refresh, fetchFormats));
+    if (!result.items.length) {
+      content.replaceChildren(element('p', '扫描盘点文件后会显示格式统计。'), refresh);
+      return;
+    }
+    const table = element('table');
+    const heading = table.createTHead().insertRow();
+    for (const label of labels) {
+      const column = element('th', label);
+      column.scope = 'col';
+      heading.append(column);
+    }
+    const body = table.createTBody();
+    for (const format of result.items) {
+      const row = body.insertRow();
+      row.append(element('th', format.format));
+      row.firstChild.scope = 'row';
+      for (const key of numbers) row.append(element('td', quantity(format[key])));
+    }
+    content.replaceChildren(table);
+    if (result.archives.length) {
+      const members = result.archives.map(row => row.format + ' ' + quantity(row.total) + ' 个');
+      content.append(element('p', 'ZIP 内部文件 · ' + members.join(' · ')));
+    }
+    content.append(refresh);
+  }
+
+  async function fetchFormats() {
+    const result = await request(path);
+    if (!details.open || !details.isConnected) return;
+    formatViews.set(item.id, result);
+    render(result);
+  }
+
+  details.append(element('summary', '格式统计'), content);
+  const previous = formatViews.get(item.id);
+  if (previous) {
+    details.open = true;
+    render(previous);
+  }
+  details.addEventListener('toggle', () => {
+    if (!details.open) {
+      formatViews.delete(item.id);
+    } else if (!formatViews.has(item.id)) {
+      content.textContent = '正在读取格式统计…';
+      fetchFormats().catch(error => { content.textContent = error.message; });
+    }
+  });
+  return details;
+}
+
+function imagingProgress(item) {
+  const state = item.imaging;
+  const source = encodeURIComponent(item.id);
+  const area = element('div', '', 'imaging-progress');
+  const stages = {inventory: '盘点全部目录', metadata: '读取文件记录', catalog: '发布逻辑表与定义', complete: '目录核对完成'};
+  if (state.stage) area.append(element('small', (stages[state.stage] || state.stage) + ' · 已发现 '
+      + quantity(state.discovered) + ' · 已处理 ' + quantity(state.processed) + ' · 失败 '
+      + quantity(state.failed) + ' · 仅清单 ' + quantity(state.inventory_only)
+      + ' · 系统附属 ' + quantity(state.auxiliary)));
+  const controls = element('div', '', 'imaging-controls');
+  const daily = makeInput('time', scanDrafts.get(item.id) || state.daily_time, value => scanDrafts.set(item.id, value));
+  daily.setAttribute('aria-label', '每日扫描时间（北京时间）');
+  const scan = button('立即扫描', () => imagingAction(scan, async () => {
+    issuePages.delete(item.id);
+    formatViews.delete(item.id);
+    await post('/imaging/' + source + '/scan', {});
+    await reloadInventory({keepMessage: true});
+  }));
+  scan.disabled = ['queued','running'].includes(state.phase);
+  const save = button('保存时间', () => imagingAction(save, async () => {
+    await post('/imaging/' + source + '/schedule', {daily_time: daily.value});
+    scanDrafts.delete(item.id);
+    setMessage('sourceMessage', '已保存每日扫描时间（北京时间）。');
+    await reloadInventory({keepMessage: true});
+  }));
+  controls.append(scan, element('small', '每日扫描（北京）'), daily, save);
+  area.append(controls, imagingFormats(item));
+  if (state.issue_count) {
+    const issues = element('details');
+    issues.append(element('summary', '扫描问题 ' + quantity(state.issue_count)));
+    const content = element('div', '', 'imaging-issues');
+    const page = issuePages.get(item.id);
+    async function readPage(offset) {
+      const answer = await request('/imaging/' + source + '/issues?offset=' + offset);
+      const selected = {offset, items: answer.items};
+      issuePages.set(item.id, selected);
+      renderPage(selected);
+    }
+    function renderPage(selected) {
+      const rows = selected.items.map(row => element('li', row.path + ' · ' + row.reason));
+      const list = element('ul');
+      list.append(...rows);
+      const paging = element('div', '', 'imaging-controls');
+      const prev = button('上一页', () => imagingAction(prev, () => readPage(Math.max(selected.offset - 50, 0))));
+      const next = button('下一页', () => imagingAction(next, () => readPage(selected.offset + 50)));
+      prev.disabled = !selected.offset;
+      next.disabled = selected.offset + selected.items.length >= state.issue_count;
+      paging.append(prev, next);
+      content.replaceChildren(list, paging);
+    }
+    if (page) {
+      issues.open = true;
+      renderPage(page);
+    }
+    issues.addEventListener('toggle', () => {
+      if (issues.open && !issuePages.has(item.id)){
+        readPage(0).catch(error => {content.textContent = error.message;});
+      } else if (!issues.open) {
+        issuePages.delete(item.id);
+      }
+    });
+    issues.append(content);
+    area.append(issues);
+  }
+  return area;
 }
 
 function routeCard(route, handler) {
@@ -154,6 +308,7 @@ function routeCard(route, handler) {
 }
 
 async function reloadInventory({keepMessage = false} = {}) {
+  clearTimeout(scanPoll);
   const refresh = get('sourceRefresh');
   refresh.disabled = true;
   if (!keepMessage) setMessage('sourceMessage', '');
@@ -171,6 +326,9 @@ async function reloadInventory({keepMessage = false} = {}) {
     setMessage('sourceMessage', summary ? summary + ' 列表暂时无法刷新。' : error.message, true);
   } finally {
     refresh.disabled = false;
+    if (inventory.items?.some(item => ['running','queued'].includes(item.imaging?.phase))) {
+      scanPoll = setTimeout(() => reloadInventory({keepMessage: true}), 5000);
+    }
   }
 }
 
@@ -196,7 +354,8 @@ function selectRoute(route) {
 function showStep(step, {focus = true} = {}) {
   draft.step = step;
   setMessage('sourceDialogError', '');
-  get('sourceSteps').replaceChildren(...stepLabels.map((label, index) => {
+  const steps = draft.route === 'imaging' ? ['选择来源', '配置并开始全量扫描'] : stepLabels;
+  get('sourceSteps').replaceChildren(...steps.map((label, index) => {
     const state = index + 1 < step ? 'is-complete' : index + 1 === step ? 'is-current' : '';
     const item = element('li', '', state);
     const marker = element('span', String(index + 1), 'source-step-marker');
@@ -224,7 +383,7 @@ function stageHeading(title, hint) {
 function chooseSource() {
   const view = element('div');
   const grid = element('div', '', 'source-routes');
-  grid.append(...routes.map(route => routeCard(route, () => selectRoute(route.id))));
+  grid.append(...availableRoutes().map(route => routeCard(route, () => selectRoute(route.id))));
   view.append(stageHeading('选择数据来源'), grid);
   return view;
 }
@@ -255,6 +414,7 @@ function makeInput(type, value, changed) {
 
 function connectionView() {
   const {route, method} = draft;
+  if (route === 'imaging') return imagingConnection();
   if (!['file', 'public'].includes(route)) return setupView(route);
   const form = element('form');
   const github = method === 'github';
@@ -316,6 +476,73 @@ function connectionView() {
   form.addEventListener('submit', event => {
     event.preventDefault();
     perform(submit, '正在发现表…', inspect);
+  });
+  return form;
+}
+
+function imagingConnection() {
+  const form = element('form');
+  form.append(stageHeading('登记远端影像目录', '每次接入都盘点整个目录。索引和字段定义由平台保存。'));
+  const pick = element('select');
+  pick.required = true;
+  const directory = makeInput('text', '', () => {});
+  const name = makeInput('text', '肺科医院影像', () => {});
+  const id = makeInput('text', 'lung_hospital', () => {});
+  id.pattern = '[A-Za-z][A-Za-z0-9_-]{0,47}';
+  const schedule = makeInput('time', '02:00', () => {});
+  const key = element('textarea');
+  key.rows = 2;
+  key.readOnly = true;
+  key.value = '正在读取平台 SSH 公钥…';
+  const copy = button('选择公钥', () => { key.focus(); key.select(); });
+  const connection = element('small', '', 'source-form-note');
+  const {footer, submit} = sourceFormButtons('登记并开始全量扫描');
+  let ready = false;
+  let options = [];
+  const payload = () => ({profile_id:pick.value,directory:directory.value,name:name.value,
+    source_id:id.value,daily_time:schedule.value});
+  const test = button('测试连接', () => imagingAction(test, async () => {
+    setMessage('sourceDialogError','');
+    await post('/imaging/test', payload());
+    connection.textContent = '只读连接和目录检查通过，可以开始扫描。';
+  }, 'sourceDialogError'));
+  test.disabled = submit.disabled = true;
+  function select() {
+    const selected = options.find(profile => profile.id === pick.value);
+    if (!selected) return;
+    directory.value = selected.root + (selected.directory ? '/' + selected.directory : '');
+    connection.textContent = 'SSH 账号 ' + selected.user + ' · 端口 ' + selected.port;
+  }
+  pick.addEventListener('change', select);
+  form.append(labeledInput('影像服务器',pick),labeledInput('扫描目录',directory),
+    labeledInput('来源名称',name),labeledInput('来源编号',id),
+    labeledInput('每日扫描时间（北京时间）',schedule),
+    labeledInput('平台 SSH 公钥',key,'首次接入时，将公钥加入影像服务器上该只读账号的授权列表。'),
+    copy, test, connection, footer);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!ready) return;
+    perform(submit,'正在登记…',async () => {
+      await post('/imaging/register',payload());
+      get('sourceDialog').close();
+      setMessage('sourceMessage','影像目录已登记，平台将后台全量扫描。可在数据源列表查看进度。');
+      await reloadInventory({keepMessage:true});
+    });
+  });
+  post('/imaging/setup',{}).then(result => {
+    if (!form.isConnected) return;
+    options=result.profiles;
+    pick.replaceChildren(...options.map(profile => {
+      const option=element('option',profile.name+' · '+profile.host);
+      option.value=profile.id;
+      return option;
+    }));
+    key.value=result.public_key;
+    ready=Boolean(options.length);
+    test.disabled=submit.disabled=!ready;
+    select();
+  }).catch(error => {
+    if (form.isConnected) setMessage('sourceDialogError',error.message,true);
   });
   return form;
 }
@@ -541,8 +768,8 @@ async function initialize() {
   get('sourceStatus').addEventListener('change', renderInventory);
   get('sourceClose').addEventListener('click', () => get('sourceDialog').close());
   get('sourceDialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-  get('sourceRoutes').replaceChildren(...routes.map(route => routeCard(route, () => openWizard(route.id))));
   await reloadInventory();
+  get('sourceRoutes').replaceChildren(...availableRoutes().map(route => routeCard(route, () => openWizard(route.id))));
 }
 
 initialize();

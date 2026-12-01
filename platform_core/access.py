@@ -65,7 +65,7 @@ def require_table_scope(user, tables):
     denied = [canonical_table_name(table) for table in tables if not can_access_table(user, table)]
     if denied:
         allowed=LEVEL_TABLES[level]
-        scope='全部13张表' if '*' in allowed else '、'.join(sorted(allowed))
+        scope='全部可查询表' if '*' in allowed else '、'.join(sorted(allowed))
         raise DomainError(f"当前账户为{level}级，当前权限下无法访问数据表："+
                           '、'.join(dict.fromkeys(denied))+f'。当前可用数据范围：{scope}。请联系管理员核对权限。',403)
     return user
@@ -73,7 +73,7 @@ def require_table_scope(user, tables):
 
 def account_permission(user):
     level = level_for(user)
-    tables = sorted(LEVEL_TABLES[level]) if '*' not in LEVEL_TABLES[level] else ['全部13张表']
+    tables = sorted(LEVEL_TABLES[level]) if '*' not in LEVEL_TABLES[level] else ['全部可查询表']
     return {'level': level, 'dataset_tables': tables,
             'visibility': LEVEL_VISIBILITY[level], 'can_manage_accounts': level == 4,
             'scope_note': '权限按账户等级限制；数据源合同、用途、期限及撤销规则仍生效。'}

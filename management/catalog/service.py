@@ -41,7 +41,8 @@ class Catalog:
                     seen.add(oid)
                     data={**(old or {}),'source_id':source_id,'kind':kind,'table':table,'name':name,
                           'structure':structure,'status':'active','parent_id':parent if kind=='field' else None,
-                          'meaning':(old or {}).get('meaning',structure.get('comment') or structure.get('physical_name','')),
+                          'meaning':(old or {}).get('meaning',(info.get('logical_label') if kind=='table' else None)
+                                                    or structure.get('comment') or structure.get('physical_name','')),
                           'domain':(old or {}).get('domain',snapshot.get('domain','医疗演示')),
                           'owner':(old or {}).get('owner','待指定'),'constraints':(old or {}).get('constraints',{}),
                           'classification':(old or {}).get('classification','待确认')}

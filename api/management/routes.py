@@ -1096,7 +1096,9 @@ def create_router(runtime,identity):
         if flow.get('dataset_service'):
             permissions={**permissions,'can_download':permissions['can_download'] and level_for(user)>=2,
                          'can_share':False}
+        from management.catalog.imaging_delivery import image_columns
         return {'flow':flow,'delivery_id':delivery['id'],
+                'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
                 **permissions,
                 'result':project_result(delivery['result'],user,grant.get('min_group_size',5),
                                         calculation=plan.get('execution_policy',{}).get('calculation')),

@@ -789,8 +789,96 @@ async function showResultCode(dialog, url, expiresAt){
  };
  dialog.showModal();
 }
+function imageAccess(action,params){
+ return '/api/portal/queries/'+encodeURIComponent(flow.id)+'/'+action+'?'+new URLSearchParams({
+  delivery_id:delivery.delivery_id,...params
+ });
+}
+function startImageBundle(keys){
+ const url=new URL(imageAccess('image-bundle',{column:'series_key'}),location.origin);
+ keys.forEach(key=>url.searchParams.append('key',key));
+ const link=document.createElement('a');
+ link.href=url;
+ link.download='medfabric-imaging-dataset.zip';
+ document.body.append(link);
+ link.click();
+ link.remove();
+}
+async function viewImage(column,key){
+ const url=imageAccess('image',{column,key});
+ const info=await api(url);
+ const dialog=$('#imaging-result-dialog');
+ if(!dialog)return;
+ dialog.innerHTML=`<header><div><h2 id="imaging-preview-title">${esc(info.case_label||'影像切片')}</h2>
+  <p>${esc(info.format)} · ${esc(info.dataset)}${info.slice_label?' · 索引切片 '+esc(info.slice_label):''}</p></div>
+  <form method="dialog"><button class="button" autofocus>关闭</button></form></header>
+  <div class="imaging-viewport"><img alt="影像切片预览" hidden><p role="status" data-imaging-state>正在读取切片…</p></div>
+  <div class="imaging-toolbar">
+   <button type="button" class="button small" data-imaging-prev>上一张</button>
+   <label>切片 <input data-imaging-number type="number" min="1" max="${info.slice_count}" value="${info.initial}"> / ${info.slice_count}</label>
+   <button type="button" class="button small" data-imaging-next>下一张</button>
+   ${info.overlays.length?`<label>标注叠加 <select data-imaging-overlay><option value="">关闭</option>${info.overlays.map(label=>
+    `<option value="${esc(label)}">${esc(label)}</option>`).join('')}</select></label>`:''}
+   ${info.can_bundle?`<button type="button" class="button small" data-imaging-download>${icon('download')}下载本序列和标注</button>`:''}
+  </div>`;
+ const find=selector=>dialog.querySelector(selector);
+ const number=find('[data-imaging-number]'),previous=find('[data-imaging-prev]'),next=find('[data-imaging-next]');
+ const overlay=find('[data-imaging-overlay]'),state=find('[data-imaging-state]'),image=find('img');
+ let request=null,currentImage='';
+ dialog.addEventListener('close',()=>{
+  request?.abort();
+  if(currentImage)URL.revokeObjectURL(currentImage);
+ },{once:true});
+ async function read(index){
+  request?.abort();
+  const controller=new AbortController();
+  request=controller;
+  number.value=Math.max(1,Math.min(info.slice_count,index||1));
+  previous.disabled=Number(number.value)<=1;
+  next.disabled=Number(number.value)>=info.slice_count;
+  state.hidden=false;
+  state.textContent='正在读取切片…';
+  try{
+   const params=new URLSearchParams({frame:number.value});
+   if(overlay?.value)params.set('overlay',overlay.value);
+   const response=await fetch(url+'&'+params,{headers:headers(),cache:'no-store',signal:controller.signal});
+   if(!response.ok){
+    const result=await response.json().catch(()=>({}));
+    throw Error(result.error||result.detail||'源端切片暂不可读。');
+   }
+   const blob=await response.blob();
+   if(controller.signal.aborted||!dialog.open)return;
+   if(currentImage)URL.revokeObjectURL(currentImage);
+   currentImage=URL.createObjectURL(blob);
+   image.src=currentImage;
+   image.hidden=false;
+   const unmatched=overlay?.value&&response.headers.get('X-MedFabric-Overlay')==='0';
+   state.hidden=!unmatched;
+   if(unmatched)state.textContent='本张切片没有这一类已配对标注。';
+  }catch(error){
+   if(controller.signal.aborted)return;
+   image.hidden=true;
+   state.textContent=error.message;
+  }
+ }
+ previous.onclick=()=>read(Number(number.value)-1);
+ next.onclick=()=>read(Number(number.value)+1);
+ number.onchange=()=>read(Number(number.value));
+ if(overlay)overlay.onchange=()=>read(Number(number.value));
+ const download=find('[data-imaging-download]');
+ if(download)download.onclick=()=>startImageBundle([key]);
+ dialog.showModal();
+ await read(info.initial);
+}
+
 function renderResult(){
  const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];
+ const imageColumn=['slice_key','series_key'].find(name=>(delivery.image_columns||[]).includes(name)&&columns.includes(name));
+ const imageIndex=columns.indexOf(imageColumn);
+ const seriesIndex=columns.indexOf('series_key'),datasetIndex=columns.indexOf('dataset_key');
+ const canSelectImages=delivery.can_download===true&&imageColumn==='series_key'&&datasetIndex>=0;
+ const selectedImages=new Set();
+ const isImageKey=value=>typeof value==='string'&&/^[a-z2-7]{52}$/.test(value);
  const {reports,outliers}=resultCleaning(flow,columns,original);
  const dataset=flow.dataset_service;
  const completeDataset=Boolean(dataset)&&result.notice==='完整数据集'&&!result.suppressed;
@@ -856,11 +944,12 @@ function renderResult(){
   ${group.title?`<h3>${esc(group.title)}</h3>`:''}
   <div class="table-scroll"><table class="result-table"><thead><tr>${group.indices.map(i=>
    `<th aria-sort="none"><button data-sort="${i}" title="按${esc(resultLabel(columns[i]))}排序">${esc(resultLabel(columns[i]))}<span aria-hidden="true">↕</span></button></th>`
-  ).join('')}</tr></thead><tbody></tbody></table></div></section>`).join('');
+  ).join('')}${imageColumn?'<th scope="col">影像操作</th>':''}</tr></thead><tbody></tbody></table></div></section>`).join('');
  $('#results').innerHTML=`<section class="panel result-panel">
   <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small></div>
    <div class="result-tools"><input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
+    ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
     ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
@@ -879,6 +968,7 @@ function renderResult(){
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
   <dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
  function paint(){
   const query=$('#result-search').value.toLocaleLowerCase();
@@ -906,8 +996,14 @@ function renderResult(){
    section.querySelector('tbody').innerHTML=rows.map(row=>`<tr>${group.indices.map(i=>
     `<td>${row[i]==null?'<span title="缺失值">—</span>':outliers.get(i)?.(row[i])
       ?`<mark title="超出已确认范围">${esc(displayValue(row[i]))}</mark>`:esc(displayValue(row[i]))}</td>`
-   ).join('')}</tr>`).join('');
+   ).join('')}${imageColumn?`<td class="imaging-result-actions">
+     ${canSelectImages&&['Task06_Lung','someopendatas'].includes(row[datasetIndex])&&isImageKey(row[seriesIndex])
+      ?`<input type="checkbox" aria-label="选中此影像" data-image-select="${esc(row[seriesIndex])}" ${selectedImages.has(row[seriesIndex])?'checked':''}>`:''}
+     ${isImageKey(row[imageIndex])?`<button type="button" class="button small" data-image-preview="${esc(row[imageIndex])}">查看影像</button>`:'—'}
+    </td>`:''}</tr>`).join('');
   });
+  const download=$('#imaging-export-selected');
+  if(download)download.disabled=!selectedImages.size;
   $('#result-count').textContent=resultStatus(query);
   const empty=$('#empty-result');
   empty.hidden=filtered.length>0;
@@ -915,6 +1011,23 @@ function renderResult(){
    :emptyScope+(restrictedGroups?'本次没有达到交付条件的分组。':'按本次查询条件，返回 0 条匹配记录。');
   empty.textContent=result.message||(original.length?'当前筛选没有匹配记录，试试其他关键词。':noRecords);
  }
+ $('#results').onclick=event=>{
+  const target=event.target.closest('[data-image-preview]');
+  if(target)task(target,()=>viewImage(imageColumn,target.dataset.imagePreview));
+ };
+ $('#results').onchange=event=>{
+  const key=event.target.dataset.imageSelect;
+  if(!key)return;
+  if(event.target.checked&&!selectedImages.has(key)&&selectedImages.size>=5){
+   event.target.checked=false;
+   toast('一次可下载至多 5 套公开影像。',true);
+   return;
+  }
+  if(event.target.checked)selectedImages.add(key);
+  else selectedImages.delete(key);
+  paint();
+ };
+ $('#imaging-export-selected')?.addEventListener('click',()=>startImageBundle([...selectedImages]));
  $('#result-search').oninput=()=>{previewPage=0;paint();};
  if(paginate){
   $('#dataset-preview-previous').onclick=()=>{previewPage-=1;paint();};
@@ -961,11 +1074,14 @@ const quote=value=>'"'+String(value).replaceAll('"','""')+'"';
 function builderTables(){return [catalog.find(t=>t.id===builder.table),catalog.find(t=>t.id===builder.join)].filter(Boolean);}
 function builderFields(){return builderTables().flatMap((t,i)=>t.fields.map(f=>({...f,table:t,alias:i?'j':'t'})));}
 function buildSQL(){if(builder.sqlOverride!==null)return builder.sqlOverride;const tables=builderTables(),fields=builderFields(),ref=id=>{const f=fields.find(f=>f.id===id);return f?`${f.alias}.${quote(f.name)}`:null;};if(!tables.length||!builder.fields.length)return '';const outputs=builder.fields.map(ref).filter(Boolean);let sql='SELECT '+(builder.distinct?'DISTINCT ':'')+outputs.join(', ')+'\nFROM '+quote(tables[0].name)+' t';if(tables[1])sql+='\nJOIN '+quote(tables[1].name)+' j ON t."patient_id" = j."patient_id"';const filters=builder.filters.filter(f=>ref(f.field)&&String(f.value).trim());if(filters.length)sql+='\nWHERE '+filters.map(f=>ref(f.field)+" = '"+String(f.value).replaceAll("'","''")+"'").join('\n  AND ');if(builder.order&&ref(builder.order))sql+='\nORDER BY '+ref(builder.order)+' '+builder.direction.toUpperCase();return builder.dataset?sql:sql+'\nLIMIT '+builder.limit;}
-async function professional(gen){await loadCatalog();if(gen!==routeGeneration)return;$('#main').innerHTML=heading('专业查询','按自己的方式探索数据。选择字段与精确筛选条件，SQL 可展开编辑。')+`<div class="builder"><aside class="data-picker"><h2>数据目录</h2><input type="search" id="table-search" placeholder="搜索数据表…" aria-label="搜索数据表"><div id="table-list"></div></aside><div class="builder-main" id="builder-main"></div></div>`;renderTableList();$('#table-search').oninput=renderTableList;renderBuilder();}
-function renderTableList(){const q=($('#table-search')?.value||'').toLowerCase();const groups={};for(const t of catalog){if(!(t.name+' '+t.source+' '+t.fields.map(f=>f.label).join(' ')).toLowerCase().includes(q))continue;(groups[t.source]??=[]).push(t);}$('#table-list').innerHTML=Object.entries(groups).map(([source,tables])=>`<p class="source-name">${esc(source)}</p>${tables.map(t=>`<button class="table-option ${builder.table===t.id?'selected':''}" data-table="${esc(t.id)}">${icon('table')}<span>${esc(t.name)}</span><small>${t.fields.length}</small></button>`).join('')}`).join('')||'<div class="empty">没有匹配的数据表</div>';document.querySelectorAll('[data-table]').forEach(el=>el.onclick=()=>{if(builder.sqlOverride!==null&&!confirm('切换数据表将重新生成 SQL，继续吗？'))return;builder={table:el.dataset.table,join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:builder.dataset,sqlOverride:null};const t=builderTables()[0];const field=t.fields.find(f=>f.name==='name')||t.fields.find(f=>f.name==='patient_id')||t.fields[0];if(field)builder.filters=[{field:field.id,value:''}];renderTableList();renderBuilder();});}
+async function professional(gen){await loadCatalog();if(gen!==routeGeneration)return;
+ const selected=catalog.find(table=>table.id===new URLSearchParams(location.search).get('table'));
+ if(selected)builder={table:selected.id,join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
+ $('#main').innerHTML=heading('专业查询','按自己的方式探索数据。选择字段与精确筛选条件，SQL 可展开编辑。')+`<div class="builder"><aside class="data-picker"><h2>数据目录</h2><input type="search" id="table-search" placeholder="搜索数据表…" aria-label="搜索数据表"><div id="table-list"></div></aside><div class="builder-main" id="builder-main"></div></div>`;renderTableList();$('#table-search').oninput=renderTableList;renderBuilder();}
+function renderTableList(){const q=($('#table-search')?.value||'').toLowerCase();const groups={};for(const t of catalog){if(!(t.name+' '+t.label+' '+t.source+' '+t.source_label+' '+t.fields.map(f=>f.label).join(' ')).toLowerCase().includes(q))continue;(groups[t.source]??=[]).push(t);}$('#table-list').innerHTML=Object.entries(groups).map(([source,tables])=>`<p class="source-name">${esc(tables[0]?.source_label||source)}</p>${tables.map(t=>`<button class="table-option ${builder.table===t.id?'selected':''}" data-table="${esc(t.id)}">${icon('table')}<span>${esc(t.label||t.name)}</span><small>${t.fields.length}</small></button>`).join('')}`).join('')||'<div class="empty">没有匹配的数据表</div>';document.querySelectorAll('[data-table]').forEach(el=>el.onclick=()=>{if(builder.sqlOverride!==null&&!confirm('切换数据表将重新生成 SQL，继续吗？'))return;builder={table:el.dataset.table,join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:builder.dataset,sqlOverride:null};const t=builderTables()[0];const field=t.fields.find(f=>f.name==='name')||t.fields.find(f=>f.name==='patient_id')||t.fields[0];if(field)builder.filters=[{field:field.id,value:''}];renderTableList();renderBuilder();});}
 function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fields=builderFields();if(!tables.length&&builder.sqlOverride===null){host.innerHTML='<section class="builder-card empty" style="padding:85px 25px">'+icon('database')+'<h2 style="margin-top:18px">从一张数据表开始</h2><p>在左侧选择数据表，再添加字段和筛选条件。</p></section>';return;}
  const options=(selected,empty=false)=>`${empty?'<option value="">不排序</option>':''}${fields.map(f=>`<option value="${esc(f.id)}" ${f.id===selected?'selected':''}>${esc(f.label)}${tables.length>1?' · '+esc(f.table.name):''}</option>`).join('')}`;
- host.innerHTML=`${builder.sqlOverride!==null?'<div class="notice">当前使用编辑后的 SQL。修改可视化选项将重新生成 SQL。</div>':''}<section class="builder-card"><h2><span class="step-number">1</span>选择输出字段</h2><p class="sub">${esc(tables.map(t=>t.name).join(' + ')||'自定义 SQL')} · 最多选择 10 个字段</p><div class="field-grid">${fields.map(f=>`<label class="field-check"><input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id)?'checked':''}><span>${esc(f.label)}<small>${esc(f.name)}</small></span></label>`).join('')}</div>${tables[0]?.fields.some(f=>f.name==='patient_id')?`<label class="settings-row" style="margin-top:20px"><span class="sub" style="margin:0">关联表（可选）</span><select id="join-table" aria-label="关联表"><option value="">不关联</option>${catalog.filter(t=>t.id!==builder.table&&t.fields.some(f=>f.name==='patient_id')).map(t=>`<option value="${esc(t.id)}" ${builder.join===t.id?'selected':''}>${esc(t.name)} · ${esc(t.source)}</option>`).join('')}</select></label>`:''}</section><section class="builder-card"><h2><span class="step-number">2</span>设置精确筛选</h2><p class="sub">至少填写一个条件；多个条件同时成立。数字和文本均可输入。</p><div id="filters">${builder.filters.map((f,i)=>`<div class="filter-row"><select data-filter-field="${i}" aria-label="第${i+1}个筛选字段">${options(f.field)}</select><span class="equal">等于</span><input class="field-input" data-filter-value="${i}" aria-label="第${i+1}个筛选值" placeholder="输入筛选值" value="${esc(f.value)}"><button class="remove" data-remove="${i}" aria-label="删除第${i+1}个筛选条件">×</button></div>`).join('')}</div><button class="button small" id="add-filter">${icon('plus')}添加条件</button></section><section class="builder-card"><h2><span class="step-number">3</span>结果设置</h2><p class="sub">设置排序和交付方式。</p><div class="settings-row"><label>排序字段<select id="sort-field">${options(builder.order,true)}</select></label><label>排序方向<select id="sort-direction"><option value="desc" ${builder.direction==='desc'?'selected':''}>从大到小 / 从新到旧</option><option value="asc" ${builder.direction==='asc'?'selected':''}>从小到大 / 从旧到新</option></select></label><label id="row-limit-setting" ${builder.dataset?'hidden':''}>最多返回<select id="row-limit">${[1,2,5,10,50,100,200].map(n=>`<option ${n===builder.limit?'selected':''}>${n}</option>`).join('')}</select></label></div><label class="mini-check"><input type="checkbox" id="professional-distinct" ${builder.distinct?'checked':''} ${builder.sqlOverride!==null?'disabled title="请在已编辑的 SQL 中使用 SELECT DISTINCT"':''}>按全部输出列去重</label><label class="mini-check"><input type="checkbox" id="professional-dataset" ${builder.dataset?'checked':''}>返回完整结果</label><p class="sub dataset-builder-note" id="professional-dataset-note" ${builder.dataset?'':'hidden'}>交付查询范围内的匹配记录。编辑 SQL 时请省略 LIMIT。</p><details class="details" id="sql-details" ${builder.sqlOverride!==null?'open':''}><summary>查看或编辑 SQL</summary><textarea id="sql-editor" class="sql-editor" spellcheck="false" aria-label="查询 SQL">${esc(buildSQL())}</textarea><div class="sql-note"><span>支持目录字段、精确条件、已确认患者关联、排序和 LIMIT。</span><button id="regenerate-sql" class="button small">按可视化重新生成</button></div></details></section><div id="pro-error" role="alert"></div><div class="builder-footer"><small>准备查询只校验方案，不读取数据。</small><button id="preview-query" class="button primary" ${allowed('demand.create')?'':'disabled'}>${icon('arrow')}准备查询</button></div><div id="pro-preview"></div>`;
+ host.innerHTML=`${builder.sqlOverride!==null?'<div class="notice">当前使用编辑后的 SQL。修改可视化选项将重新生成 SQL。</div>':''}<section class="builder-card"><h2><span class="step-number">1</span>选择输出字段</h2><p class="sub">${esc(tables.map(t=>t.name).join(' + ')||'自定义 SQL')} · 最多选择 10 个字段</p><div class="field-grid">${fields.map(f=>`<label class="field-check"><input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id)?'checked':''}><span>${esc(f.label)}<small>${esc(f.name)}</small></span></label>`).join('')}</div>${tables[0]?.fields.some(f=>f.name==='patient_id')?`<label class="settings-row" style="margin-top:20px"><span class="sub" style="margin:0">关联表（可选）</span><select id="join-table" aria-label="关联表"><option value="">不关联</option>${catalog.filter(t=>t.id!==builder.table&&t.fields.some(f=>f.name==='patient_id')).map(t=>`<option value="${esc(t.id)}" ${builder.join===t.id?'selected':''}>${esc(t.name)} · ${esc(t.source)}</option>`).join('')}</select></label>`:''}</section><section class="builder-card"><h2><span class="step-number">2</span>设置精确筛选</h2><p class="sub">至少填写一个条件；多个条件同时成立。数字和文本均可输入。</p><div id="filters">${builder.filters.map((f,i)=>`<div class="filter-row"><select data-filter-field="${i}" aria-label="第${i+1}个筛选字段">${options(f.field)}</select><span class="equal">等于</span><input class="field-input" data-filter-value="${i}" aria-label="第${i+1}个筛选值" placeholder="输入筛选值" value="${esc(f.value)}"><button class="remove" data-remove="${i}" aria-label="删除第${i+1}个筛选条件">×</button></div>`).join('')}</div><button class="button small" id="add-filter">${icon('plus')}添加条件</button></section><section class="builder-card"><h2><span class="step-number">3</span>结果设置</h2><p class="sub">设置排序和交付方式。</p><div class="settings-row"><label>排序字段<select id="sort-field">${options(builder.order,true)}</select></label><label>排序方向<select id="sort-direction"><option value="desc" ${builder.direction==='desc'?'selected':''}>从大到小 / 从新到旧</option><option value="asc" ${builder.direction==='asc'?'selected':''}>从小到大 / 从旧到新</option></select></label><label id="row-limit-setting" ${builder.dataset?'hidden':''}>最多返回<select id="row-limit">${[1,2,5,10,50,100,200].map(n=>`<option ${n===builder.limit?'selected':''}>${n}</option>`).join('')}</select></label></div><label class="mini-check"><input type="checkbox" id="professional-distinct" ${builder.distinct?'checked':''} ${builder.sqlOverride!==null?'disabled title="请在已编辑的 SQL 中使用 SELECT DISTINCT"':''}>按全部输出列去重</label><label class="mini-check"><input type="checkbox" id="professional-dataset" ${builder.dataset?'checked':''}>返回完整结果</label><p class="sub dataset-builder-note" id="professional-dataset-note" ${builder.dataset?'':'hidden'}>交付查询范围内的匹配记录。编辑 SQL 时请省略 LIMIT。</p><details class="details" id="sql-details" ${builder.sqlOverride!==null?'open':''}><summary>查看或编辑 SQL</summary><textarea id="sql-editor" class="sql-editor" spellcheck="false" aria-label="查询 SQL">${esc(buildSQL())}</textarea><div class="sql-note"><span>支持目录字段、精确条件、已登记关联、排序和 LIMIT。</span><button id="regenerate-sql" class="button small">按可视化重新生成</button></div></details></section><div id="pro-error" role="alert"></div><div class="builder-footer"><small>准备查询只校验方案，不读取数据。</small><button id="preview-query" class="button primary" ${allowed('demand.create')?'':'disabled'}>${icon('arrow')}准备查询</button></div><div id="pro-preview"></div>`;
  const changed=()=>{builder.sqlOverride=null;$('#sql-editor').value=buildSQL();$('#pro-preview').replaceChildren();};
  $('#professional-distinct').onchange=event=>{builder.distinct=event.target.checked;changed();};
  $('#professional-dataset').onchange=event=>{

@@ -51,6 +51,83 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     return sql+' LIMIT '+str(limit)
 
 
+def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_budget, complete_dataset, fields_by_id,
+                            calculation, cleaning):
+    """Run an already-validated catalogue query inside a single read-only snapshot."""
+    locations={}
+    relations=[]
+    trace=[]
+    for index,(sid,table,path,fields) in enumerate(sources):
+        alias=f's{index}'
+        relations.append(f'{quote(table)} AS {alias}')
+        locations.update((field['id'],f'{alias}.{quote(field["name"])}') for field in fields)
+        trace.append({'source_id':sid,'table':table,'rows_read':None,'local_alias':alias,
+                      'pushed_projection':[field['name'] for field in fields],'connector':'sqlite-snapshot'})
+    predicates=[locations[left]+'='+locations[right] for left,right in view['joins']]
+    parameters=[]
+    for condition in view['filters']+constraints.get('filters',[]):
+        predicate,values=bind_filter(locations[condition['field']],condition['op'],condition['value'],'?')
+        predicates.append(predicate)
+        parameters.extend(values)
+    if constraint_field:=constraints.get('time_field'):
+        column=f'julianday({locations[constraint_field]})'
+        predicates.extend([column+' >= julianday(?)',column+' < julianday(?)'])
+        parameters.extend([constraints['time_start'],constraints['time_end_exclusive']])
+    tables=','.join(relations)
+    if (calculation or {}).get('kind')=='analysis':
+        sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,
+                         view.get('row_limit') or 201,cleaning,parameters)
+    else:
+        selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
+        names=[fields_by_id[fid]['name'] for fid in selected]
+        names=[name if names.count(name)==1 else name+'_'+str(i) for i,name in enumerate(names)]
+        if mode=='aggregate':
+            names=['count_group' if name=='count' else name for name in names]
+        outputs=[locations[fid] for fid in selected]
+        projection=[expression+' AS '+quote(name) for expression,name in zip(outputs,names)]
+        metric='COUNT(*)'
+        if calculation and calculation['kind']=='person_count':
+            fid=calculation['field']
+            column=locations[fid]
+            if field_type(fields_by_id[fid])=='string':
+                column=f"NULLIF(TRIM({column}), '')"
+            metric=f'COUNT(DISTINCT {column})'
+        where=' WHERE '+' AND '.join(predicates) if predicates else ''
+        ordering=view.get('order_by',[])
+        terms=lambda cols: ','.join(column+' '+item['direction'].upper()+
+                          (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST')
+                          for column,item in zip(cols,ordering))
+        order=terms([locations[item['field']] for item in ordering])
+        if mode=='aggregate':
+            projection.append(metric+' AS count')
+            groups=' GROUP BY '+','.join(outputs) if outputs else ''
+            sql='SELECT '+','.join(projection)+' FROM '+tables+where+groups+' HAVING '+metric+' >= '+str(int(min_group))
+        elif view.get('distinct') and order and any(item['field'] not in selected for item in ordering):
+            hidden=[f'__native_order_{i}' for i in range(len(ordering))]
+            selected_sort=[f'{locations[item["field"]]} AS {column}' for item,column in zip(ordering,hidden)]
+            rank='ROW_NUMBER() OVER (PARTITION BY '+','.join(outputs)+' ORDER BY '+order+') AS __native_rank'
+            inner='SELECT '+','.join(projection+selected_sort+[rank])+' FROM '+tables+where
+            sql='SELECT '+','.join(map(quote,names))+' FROM ('+inner+') WHERE __native_rank=1'
+            order=terms(hidden)
+        else:
+            sql='SELECT '+('DISTINCT ' if view.get('distinct') else '')+','.join(projection)+' FROM '+tables+where
+        if order:
+            sql+=' ORDER BY '+order
+        sql+=' LIMIT '+str(row_budget+1 if complete_dataset else view.get('row_limit') or QUERY_MAX_ROWS+1)
+    deadline=time.monotonic()+6
+    with closing(sqlite3.connect(sources[0][2].as_uri()+'?mode=ro',uri=True)) as connection:
+        connection.execute('PRAGMA query_only=ON')
+        connection.set_progress_handler(lambda: int(time.monotonic()>deadline),1000)
+        try:
+            plan='\n'.join(row[-1] for row in connection.execute('EXPLAIN QUERY PLAN '+sql,parameters))
+            cursor=connection.execute(sql,parameters)
+            columns=[item[0] for item in cursor.description]
+            rows=cursor.fetchall()
+        except sqlite3.Error as problem:
+            raise DomainError('同源索引查询未完成，请核对字段或缩小筛选范围',503) from problem
+    return columns, rows, trace, plan
+
+
 def load_emr(db,path,table,fields,deadline,candidate_ids=()):
     types={'integer':' BIGINT','number':' DOUBLE','boolean':' BOOLEAN','string':' VARCHAR'}
     declared=','.join(quote(field['name'])+types[field_type(field)] for field in fields)
@@ -379,6 +456,44 @@ class Queries:
                     authorized_identifier_fields=authorized_identifier_fields):
                 raise DomainError('缓存查询输出未通过当前字段授权复核，未返回结果',403)
             return cached['result'],{'cache_hit':True,'materialization_id':key,'sources':cached['sources']}
+        selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
+        pseudonymize_fields=set(view.get('pseudonymize_fields',[]))
+        def finish(columns,rows,trace,physical_plan,optimizer,chosen_plan):
+            if len(rows)>row_budget:
+                if complete_dataset:
+                    raise DomainError(f'筛选结果超过完整数据集的授权上限 {row_budget} 条，请缩小日期或业务范围后重新执行',409)
+                raise DomainError('结果超过本次授权行数或交付预算，请缩小查询范围')
+            output_rows=[list(r) for r in rows]
+            if pseudonymize_fields:
+                for field_id in pseudonymize_fields:
+                    if field_id not in selected:raise DomainError('伪名字段没有进入输出，拒绝执行',403)
+                    index=selected.index(field_id)
+                    output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
+            result={'columns':columns,'rows':output_rows,'notice':'部分分组可能未满足输出条件' if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
+            if complete_dataset:
+                result['notice']=COMPLETE_DATASET_NOTICE
+            if not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
+                    authorized_identifier_fields=authorized_identifier_fields):
+                raise DomainError('查询输出未通过字段分类或敏感内容检查，未缓存结果',403)
+            if key is not None:
+                old=self.store.get('materialization',key)
+                self.store.save('materialization',key,{'result':result,'sources':trace,'expires_epoch':time.time()+60,'view_id':view['id']},old['version'] if old else 0,'execution','按版本与源指纹缓存，命中仍需重新授权')
+            return result,{'cache_hit':False,'materialization_id':key,'sources':trace,
+                           'optimizer':optimizer,'physical_plan':physical_plan,'chosen_plan':chosen_plan,
+                           'alternatives':[{'name':'全表拉取','selected':False,'reason':'传输与内存成本较高'}]}
+
+        native_tables=(not live and not cleaning_rules and not view.get('projections') and not view.get('pseudonymize_fields')
+                       and len({path for _,_,path,_ in sources})==1 and len({sid for sid,_,_,_ in sources})==1
+                       and (len(sources)==1 or view.get('join_validation')=='catalog'))
+        if native_tables:
+            registration=self.management.store.get('source',sources[0][0]) or {}
+            allowed=set(registration.get('selected_tables') or ())
+            safe_fields=all(field_type(field)!='boolean' and not field.get('structure',{}).get('derived_from_birth_date')
+                            for field in fields_by_id.values())
+            if registration.get('connector')=='sqlite' and {table for _,table,_,_ in sources}<=allowed and safe_fields:
+                result=execute_sqlite_snapshot(view,sources,constraints,mode,min_group,row_budget,
+                                               complete_dataset,fields_by_id,calculation,cleaning)
+                return finish(*result,'SQLite 同源优化','同一只读索引内完成关联、筛选和统计')
         con=duckdb.connect(':memory:');deadline=time.monotonic()+(25 if live else 5);locations={};trace=[];loaded_values={}
         try:
             con.execute("SET enable_external_access=false");con.execute("SET memory_limit='128MB'");con.execute('SET threads=1')
@@ -526,24 +641,5 @@ class Queries:
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()
             try:cursor=con.execute(sql,bound);rows=cursor.fetchall();columns=[x[0] for x in cursor.description]
             finally:timer.cancel()
-            if len(rows)>row_budget:
-                if complete_dataset:
-                    raise DomainError(f'筛选结果超过完整数据集的授权上限 {row_budget} 条，请缩小日期或业务范围后重新执行',409)
-                raise DomainError('结果超过本次授权行数或交付预算，请缩小查询范围')
-            output_rows=[list(r) for r in rows]
-            if pseudonymize_fields:
-                for field_id in pseudonymize_fields:
-                    if field_id not in selected:raise DomainError('伪名字段没有进入输出，拒绝执行',403)
-                    index=selected.index(field_id)
-                    output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
-            result={'columns':columns,'rows':output_rows,'notice':'部分分组可能未满足输出条件' if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
-            if complete_dataset:
-                result['notice']=COMPLETE_DATASET_NOTICE
-            if not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
-                    authorized_identifier_fields=authorized_identifier_fields):
-                raise DomainError('查询输出未通过字段分类或敏感内容检查，未缓存结果',403)
-            if key is not None:
-                old=self.store.get('materialization',key)
-                self.store.save('materialization',key,{'result':result,'sources':trace,'expires_epoch':time.time()+60,'view_id':view['id']},old['version'] if old else 0,'execution','按版本与源指纹缓存，命中仍需重新授权')
-            return result,{'cache_hit':False,'materialization_id':key,'sources':trace,'optimizer':'DuckDB本地代价优化','physical_plan':physical_plan,'chosen_plan':'字段/过滤下推后本地等值连接','alternatives':[{'name':'全表拉取','selected':False,'reason':'传输与内存成本较高'}]}
+            return finish(columns,rows,trace,physical_plan,'DuckDB本地代价优化','字段/过滤下推后本地等值连接')
         finally:con.close()

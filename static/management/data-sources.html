@@ -6,7 +6,7 @@
   <title>数据源管理 · 数据编织平台</title>
   <link rel="stylesheet" href="/static/workspace.css">
   <link rel="stylesheet" href="/static/shared/platform-shell.css">
-  <link rel="stylesheet" href="/static/management/data-sources.css?v=1">
+  <link rel="stylesheet" href="/static/management/data-sources.css?v=0.1.91">
   <script src="/static/shared/platform-shell.js?v=0.1.45" defer></script>
 </head>
 <body class="mf-app">
@@ -40,6 +40,8 @@
               <option value="metadata">仅目录</option>
               <option value="pending">待配置</option>
               <option value="failed">连接异常</option>
+              <option value="running">扫描中</option>
+              <option value="partial">有待处理项</option>
             </select>
             <a class="mf-button" id="sourceCatalogLink" href="/static/platform/resources.html" hidden>查看资源目录</a>
           </div>
@@ -69,6 +71,6 @@
       </div>
     </main>
   </div>
-  <script type="module" src="/static/management/data-sources.js?v=1"></script>
+  <script type="module" src="/static/management/data-sources.js?v=0.1.91"></script>
 </body>
 </html>
