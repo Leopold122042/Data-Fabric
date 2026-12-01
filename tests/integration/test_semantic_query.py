@@ -218,7 +218,10 @@ class SemanticQueryTest(PortalTest):
         saved=self.post(save_url,{'expected_version':complete['version']})['service']
         self.assertEqual(saved['description'],meaning)
         cards=self.client.get('/api/portal/services',headers=headers).json()['services']
-        self.assertIn(saved['id'],[card['id'] for card in cards])
+        saved_card=next(card for card in cards if card['id']==saved['id'])
+        self.assertTrue(saved_card['owned'] and saved_card['runnable'])
+        self.assertEqual(saved_card['shared_label'],'工作台共享')
+        self.assertEqual(saved_card['kind'],'query')
 
         run_url='/api/portal/custom-services/'+saved['id']+'/prepare'
         scoped_intent=self.intent(filters=[{'field':'observations.cohort','op':'=','value':'A'},
@@ -422,13 +425,19 @@ class SemanticQueryTest(PortalTest):
             self.assertEqual(retried['service_versions'][SEARCH], adjusted['version'])
 
     def test_openalex_yearly_service_normalizes_model_arguments(self):
-        from management.catalog.openalex import STATS
+        from management.catalog.openalex import SEARCH, STATS
 
         works=[{'id':f'https://openalex.org/W{year}','display_name':'Test paper',
                 'publication_year':year,'publication_date':f'{year}-02-01','cited_by_count':citations}
                for year,citations in ((2025,3),(2026,7))]
         with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
             self.runtime.openalex.refresh()
+        cards={card['id']:card for card in self.client.get('/api/portal/services',
+            headers={'X-Demo-Role':'platform'}).json()['services']}
+        self.assertEqual(cards[SEARCH]['kind'],'query')
+        self.assertEqual(cards[STATS]['kind'],'analysis')
+        self.assertTrue(cards[STATS]['runnable'])
+        self.assertTrue({'fn.age','fn.date_range','fn.abnormal','model.summary','model.lab','model.risk'}.isdisjoint(cards))
 
         for wording,value,params,expected in (
             ('统计 OpenAlex 当前同步范围内各发表年份的文献数和引用次数。','',{},

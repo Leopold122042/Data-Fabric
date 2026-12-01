@@ -504,7 +504,7 @@ function renderFlow(){
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
  const queryPage=f.query_mode==='professional'&&!dataset?.id?'query':'ask';
  const datasetSummary=dataset?`<div class="chips"><span class="chip">${icon('database')}${esc(dataset.name||'科研数据集')}</span>${dataset.grain?`<span class="chip">数据粒度 ${esc(dataset.grain)}</span>`:''}</div>`:'';
- const headingAction=custom?'<a class="button small" href="/user/services">返回数据服务</a>'
+ const headingAction=custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
  $('#main').innerHTML=heading(custom?.name||(dataset?'科研数据集':f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
@@ -903,7 +903,7 @@ function renderResult(){
  button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id,Boolean(dataset)));
  button('save-custom-service',async()=>{
   await queryAction(flow.id,'custom-service',{expected_version:flow.version});
-  location.assign('/user/services');
+  location.assign('/user/services?view=mine');
  });
  const saveDataset=$('#save-dataset-service');
  if(saveDataset)saveDataset.onclick=()=>showDatasetServiceForm(flow);
@@ -931,12 +931,11 @@ function showDatasetServiceForm(currentFlow){
   submit.disabled=true;
   status.textContent='正在保存…';
   try{
-   const data=await queryAction(currentFlow.id,'dataset-service',{...payload,adjustable:fields.has('adjustable')});
+   await queryAction(currentFlow.id,'dataset-service',{...payload,adjustable:fields.has('adjustable')});
    if(!dialog.isConnected)return;
-   const serviceId=data.service?.id??data.id;
    dialog.innerHTML=`<h2 id="dataset-service-title">服务草稿已保存</h2>
-    <p>审核发布后，可从数据服务目录再次生成数据集。</p>
-    <div class="result-code-actions">${serviceId?`<a class="button" href="/static/management/services.html?selected=${encodeURIComponent(serviceId)}">查看服务草稿</a>`:''}
+    <p>可在「我的服务」查看草稿。审核发布后，就能再次生成数据集。</p>
+    <div class="result-code-actions"><a class="button" href="/user/services?view=mine">查看我的服务</a>
      <button type="button" class="button" data-close>关闭</button></div>`;
    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   }catch(error){

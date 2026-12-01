@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from platform_core.storage import DomainError, new_id
-from platform_core.access import (require_action, require_resource, can_read_management, table_ids_for_fields,
+from platform_core.access import (require_action, require_resource, require_object_scope, can_read_management, table_ids_for_fields,
     can_read_execution, can_access_table, require_table_scope, require_plan_scope,
     project_result, level_for, account_permission)
 from management.intake.flow import IntakeFlow
@@ -41,6 +41,7 @@ def create_router(runtime, identity):
     router=APIRouter(prefix='/api/portal',tags=['用户工作台'])
     store=runtime.management.store
     intake=IntakeFlow(runtime)
+    dataset_card_note='dataset_card_description'
     def user(request, action=None):
         principal=identity.principal(request)
         if action: require_action(principal,action)
@@ -71,12 +72,27 @@ def create_router(runtime, identity):
     def dataset_template(service):
         return '运行「'+service['name']+'」并生成科研数据集'
 
-    def dataset_card(service):
+    def dataset_card(service, principal, reason=None, in_scope=True):
         definition=service.get('dataset_definition') or service['dataset_builtin']
+        note=store.get(dataset_card_note,service['id']) or {}
+        owned=bool(service.get('dataset_definition') and service.get('provider')==principal['id'])
+        editable=False
+        if owned and service['lifecycle']!='retired':
+            try:
+                require_action(principal,'service.update')
+                editable=True
+            except DomainError:
+                pass
+        details=({'source_label':service.get('source_scope'),'dataset_grain':definition['grain'],
+                  'output_fields':[column.get('label') or column['name'] for column in definition.get('columns',[])],
+                  'parameter_labels':[parameter['label'] for parameter in definition['parameters']]}
+                 if in_scope else {})
         return {'id':service['id'],'name':service['name'],'category':'科研数据集',
-                'description':service['description'],'status':'确认后运行',
+                'description':note.get('description',service['description']),'status':reason or '确认后运行',
                 'input':'可调整已登记的筛选条件' if definition['parameters'] else '按已登记范围取数',
-                'dataset_service':True,'dataset_grain':definition['grain'],'preview_before_execute':True,
+                'owned':owned,'edit_description':editable,'version':service['version'],
+                'description_version':note.get('version',0),
+                'dataset_service':True,'preview_before_execute':True,**details,
                 'query_text':dataset_template(service)}
 
     def dataset_option(service):
@@ -105,42 +121,56 @@ def create_router(runtime, identity):
             return False
         return True
 
+    def custom_service_kind(flow):
+        if flow.get('dataset_service'):
+            return 'dataset'
+        shape=flow.get('professional_preview') or {}
+        constraints=(flow.get('draft') or {}).get('execution_constraints') or {}
+        if shape.get('calculation') or constraints.get('output_mode')=='aggregate':
+            return 'analysis'
+        return 'query'
+
     @router.get('/services')
     def services(request:Request):
         principal=user(request);require_resource(principal,'demand')
-        builtins=[
-            {'id':'fn.age','name':'年龄计算','category':'常用函数','description':'根据出生日期和指定日期计算周岁','status':'可直接使用','input':'出生日期、计算日期'},
-            {'id':'fn.date_range','name':'日期范围','category':'常用函数','description':'把自然语言时间范围转换为可执行的起止日期','status':'可直接使用','input':'时间表达'},
-            {'id':'fn.abnormal','name':'异常值判断','category':'常用函数','description':'结合参考范围或规则标记异常记录','status':'可直接使用','input':'结果值、参考范围'},
-            {'id':'model.summary','name':'病历摘要','category':'医疗小模型','description':'从现病史、主诉和治疗计划生成带来源摘要','status':'适配器已就绪，等待真实模型','input':'病历文本'},
-            {'id':'model.lab','name':'检验结果解释','category':'医疗小模型','description':'结合项目、结果值、单位和参考范围解释异常','status':'适配器已就绪，等待真实模型','input':'检验结果'},
-            {'id':'model.risk','name':'风险分层','category':'医疗小模型','description':'根据已授权的结构化指标生成可追溯风险分层','status':'适配器已就绪，等待真实模型','input':'结构化指标'},
-        ]
+        can_prepare=can_prepare_custom_service(principal)
         tools=available_tools(runtime,principal)
-        preview_services={tool['id']:tool for tool in tools
-                          if tool['output_mode']=='aggregate'}
+        tool_by_id={tool['id']:tool for tool in tools}
         registered=[]
-        for item in runtime.management.store.list('service'):
+        owned_pending=[]
+        for item in store.list('service'):
             source_objects=item.get('source_objects') or []
             in_scope=True
             if source_objects:
                 try:
-                    from platform_core.access import require_object_scope
                     require_object_scope(principal,store,source_objects)
                 except DomainError:in_scope=False
             elif level_for(principal)<4:in_scope=False
-            if item.get('lifecycle')=='published' and can_read_management(runtime,'service',item,principal) and in_scope:
-                if item.get('dataset_definition'):
+            publishable=item.get('lifecycle')=='published' and can_read_management(runtime,'service',item,principal) and in_scope
+            if item.get('dataset_definition'):
+                reason=None
+                if not in_scope:
+                    reason='当前数据范围有变化'
+                elif not publishable:
+                    reason={'draft':'待发布','review':'审核中','trial':'试运行中','adjusting':'调整中',
+                            'retired':'已下线'}.get(item.get('lifecycle'),'暂不可用')
+                else:
                     try:
                         check_dataset_definition(store,item)
                     except DomainError:
-                        continue
-                    registered.append(dataset_card(item))
-                elif item.get('dataset_builtin'):
-                    if any(tool['id']==item['id'] for tool in tools):
-                        registered.append(dataset_card(item))
+                        reason='来源已变化，需重新核对'
+                card=dataset_card(item,principal,reason,in_scope)
+                if publishable and not reason:
+                    registered.append(card)
+                elif card['owned']:
+                    owned_pending.append(card)
+                continue
+            if publishable:
+                if item.get('dataset_builtin'):
+                    if item['id'] in tool_by_id:
+                        registered.append(dataset_card(item,principal))
                 elif item['id']==COVERAGE_SERVICE or item['id'] in OPERATIONS_RECIPES:
-                    tool=preview_services.get(item['id'])
+                    tool=tool_by_id.get(item['id'])
                     if not tool:continue
                     recipe=OPERATIONS_RECIPES.get(item['id'])
                     example=(recipe['example'] if recipe else
@@ -163,10 +193,13 @@ def create_router(runtime, identity):
                 'status':'可调用' if any(table['connected'] for table in diagnosis_tables) else '请核对数据范围',
                 'input':'统计指标、诊断名称或编码、筛选条件',
                 'query_text':'统计普通感冒患者人数' if diagnosis_tables else '糖尿病患者人数'})
-        if people_count_options(available):
+        people_options=people_count_options(available)
+        if people_options:
+            connected_tables={(table['source'],table['name']) for table in available if table['connected']}
             registered.append({'id':'fn.people_count','name':'数据集人数统计','category':'实时统计',
                 'description':'选择数据集，在医疗数据中统计去重患者，在 OpenAlex 中统计去重作者。',
-                'status':'可调用','input':'选择数据集和人员口径','query_text':'统计人数'})
+                'status':'可调用' if any(option[:2] in connected_tables for option in people_options) else '待连接',
+                'input':'选择数据集和人员口径','query_text':'统计人数'})
         if level==4 and doris:
             for source,alias,service_id in doris.services():
                 _, table=source.tables[alias]
@@ -174,9 +207,6 @@ def create_router(runtime, identity):
                     'category':'实时统计','description':'实时统计记录数。',
                     'status':'可调用' if doris.status(source.id)=='connected' else '待连接',
                     'input':'无参数','live_call':True})
-        minimum={'fn.age':3,'fn.date_range':1,'fn.abnormal':1,
-                 'model.summary':3,'model.lab':1,'model.risk':3}
-        builtins=[item for item in builtins if level>=minimum[item['id']]]
         connected_ids={table['id'] for table in available if table.get('connected')}
         registered_by_id={item['id']:item for item in registered}
         openalex_examples={OPENALEX_SEARCH:'在 OpenAlex 查 5 篇开放获取的糖尿病论文，返回标题和 DOI。',
@@ -196,6 +226,31 @@ def create_router(runtime, identity):
                 service=store.require('service',item['id'])
                 if set(service['source_objects'])<=connected_ids:
                     query_tools.append(dataset_option(service))
+        query_tool_by_id={tool['id']:tool for tool in query_tools}
+        cards=[]
+        for service in [*registered,*owned_pending]:
+            sid=service['id']
+            option=query_tool_by_id.get(sid)
+            tool=tool_by_id.get(sid)
+            if service.get('dataset_service'):
+                kind='dataset'
+                runnable=option is not None
+                if not runnable and service['status']=='确认后运行':
+                    service={**service,'status':'来源暂不可用'}
+            elif (service['category'] in ('实时统计','医疗运营统计','科研统计')
+                  or sid==OPENALEX_STATS or (tool or {}).get('output_mode')=='aggregate'):
+                kind='analysis'
+                runnable=option is not None if tool else service['status']=='可调用'
+            else:
+                kind='query'
+                runnable=option is not None
+            runnable=runnable and can_prepare
+            if runnable or service.get('owned'):
+                cards.append({**service,'kind':kind,'runnable':runnable,
+                    'description':(service.get('description') or (tool or {}).get('description','')),
+                    'source_label':service.get('source_label') or (tool or {}).get('source_label'),
+                    'output_fields':service.get('output_fields') or list((tool or {}).get('column_labels',{}).values()),
+                    'query_text':service.get('query_text') or (option or {}).get('example') or (option or {}).get('template')})
         custom_cards=[]
         saved_custom=store.list(custom.KIND)
         signatures=discovery.DiscoveryCatalog(runtime).signatures if any(
@@ -205,16 +260,44 @@ def create_router(runtime, identity):
                 continue
             if any(signatures.get(oid)!=digest for oid,digest in service.get('source_signatures',{}).items()):
                 card['status']='来源已变化 · 运行时重新核对'
-            custom_cards.append(card)
-        return {'services':builtins+custom_cards+registered,
+            kind=service.get('kind') or custom_service_kind(store.get('intake_flow',service.get('trial_flow') or '') or {})
+            card.update(owned=card['editable'],kind=kind,
+                        runnable=card['runnable'] and can_prepare and set(service['source_objects'])<=connected_ids,
+                        shared_label='工作台共享' if card['shared'] else '仅自己可用')
+            if card['owned'] and not card['runnable'] and card['status']==card['shared_label']:
+                card['status']='来源暂不可用'
+            if card['owned'] or card['runnable']:
+                custom_cards.append(card)
+        return {'services':cards+custom_cards,
                 'query_tools':query_tools,
-                'can_prepare_custom_service':can_prepare_custom_service(principal),
+                'can_prepare_custom_service':can_prepare,
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
                 'doris_sources':doris.statuses() if level==4 and doris else [],
                 'doris_config_error':doris.config_error if level==4 and doris else None,
                 'permission':{'level':level,'label':f'{level}级 · '+principal.get('visibility','按账户权限提供服务'),
                               'dataset_tables':principal.get('dataset_tables',[])},
                 'composition':{'enabled':True,'message':'确认查询意图后，自动按账户等级和数据范围执行；每一步保留来源、版本和运行记录。'}}
+
+    @router.post('/services/{service_id}/description')
+    async def edit_dataset_card(service_id:str, request:Request):
+        principal=user(request,'service.update')
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请填写数据集用途说明')
+        description=custom.text_value(body,'description','数据集用途说明',800)
+        with store.atomic():
+            service=store.require('service',service_id)
+            if (not service.get('dataset_definition') or service.get('provider')!=principal['id']
+                    or service.get('lifecycle')=='retired'):
+                raise DomainError('只有创建者可以修改这项数据集的卡片说明',403)
+            current=store.get(dataset_card_note,service_id) or {}
+            version=current.get('version',0)
+            if (type(body.get('expected_version')) is not int or body['expected_version']!=service['version']
+                    or type(body.get('description_version')) is not int or body['description_version']!=version):
+                raise DomainError('服务说明已变化，请刷新后修改',409)
+            note=store.save(dataset_card_note,service_id,{'description':description},version,
+                            principal['id'],'修改科研数据集卡片说明')
+        return {'description':note['description'],'description_version':note['version']}
 
     @router.post('/services/{service_id}/run-live')
     def run_live_service(service_id:str,request:Request):
@@ -562,6 +645,7 @@ def create_router(runtime, identity):
                 'owner':principal['id'],'source_objects':source_ids,'trial_flow':flow_id,
                 'source_signatures':{oid:signatures[oid] for oid in source_ids if oid in signatures},
                 'decisions':flow.get('clarification_answers',[]),
+                'kind':custom_service_kind(flow),
             },context['version'],principal['id'],'保存已成功试运行的自定义服务')
         return {'service':custom.service_card(store,service,principal)}
 

@@ -166,14 +166,39 @@ class PortalTest(unittest.TestCase):
 
         service = self.post('/api/portal/queries/'+initial['id']+'/dataset-service',
                             {'name': '观测数据集', 'description': '用于复现观测值', 'grain': '一条观测', 'adjustable': True})
+        directory = '/api/portal/services'
+        platform = {'X-Demo-Role':'platform'}
+        requester = {'X-Demo-Role':'requester'}
+        draft_card = next(card for card in self.client.get(directory, headers=platform).json()['services']
+                          if card['id']==service['id'])
+        self.assertTrue(draft_card['owned'])
+        self.assertTrue(draft_card['edit_description'])
+        self.assertEqual(draft_card['kind'], 'dataset')
+        self.assertFalse(draft_card['runnable'])
+        self.assertEqual(draft_card['status'], '待发布')
+        other_cards = self.client.get(directory, headers=requester).json()['services']
+        self.assertNotIn(service['id'], {card['id'] for card in other_cards})
+
+        description_url = directory+'/'+service['id']+'/description'
+        change = {'expected_version':service['version'], 'description_version':draft_card['description_version'],
+                  'description':'复现 A 组的观测时间和数值'}
+        self.assertEqual(self.client.post(description_url, json=change, headers=requester).status_code, 403)
+        note = self.post(description_url, change)
+        self.assertEqual(note['description_version'], 1)
+        self.assertEqual(self.client.post(description_url, json=change, headers=platform).status_code, 409)
+
         admin = '/api/management/services/'+service['id']
         val = self.post(admin+'/validate', {})
         self.assertTrue(val['passed'])
         for target in ('review', 'trial', 'published'):
             service = self.post(admin+'/transition', {'target': target, 'reason': '已检查',
                 'expected_version': service['version'], 'validation_id': val['id']})
-        tools = self.client.get('/api/portal/services', headers={'X-Demo-Role':'platform'}).json()['query_tools']
-        self.assertTrue(any(tool['id']==service['id'] and tool['dataset_service'] for tool in tools))
+        listing = self.client.get(directory, headers=platform).json()
+        self.assertTrue(any(tool['id']==service['id'] and tool['dataset_service'] for tool in listing['query_tools']))
+        published_card = next(card for card in listing['services'] if card['id']==service['id'])
+        self.assertTrue(published_card['owned'] and published_card['runnable'])
+        self.assertEqual(published_card['description'], change['description'])
+        self.assertEqual(service['description'], '用于复现观测值')
         query = self.post('/api/portal/queries', {'text': '运行观测数据集', 'service_id': service['id'],
                                                   'dataset_parameters': {'p1': 'B'}, 'auto_execute': True})['flow']
         self.assertEqual(run(query)['result']['rows'], [['2026-01-04', 4.0]])
