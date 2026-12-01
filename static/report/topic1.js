@@ -46,7 +46,7 @@ async function readGraphJSON(path, signal) {
 
 function nextCheckTime(status, now = Date.now()) {
   const scheduled = Date.parse(status.next_check_at);
-  if (scheduled > now) return scheduled;
+  if (Number.isFinite(scheduled)) return scheduled > now ? scheduled : now + 30_000;
   const next = new Date(now);
   next.setUTCHours(1, 0, 0, 0); // 09:00 Asia/Shanghai
   if (+next <= now) next.setUTCDate(next.getUTCDate() + 1);

@@ -46,6 +46,7 @@ const fieldChangeDate = new Intl.DateTimeFormat('zh-CN', {
  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const fieldChangeKinds = {added: '新增', removed: '移除', type_changed: '类型变更'};
+const fieldChangeHistoryMs = 7 * 24 * 60 * 60 * 1000;
 function fieldChangeTime(value) {
  const timestamp = Date.parse(value);
  return Number.isFinite(timestamp) ? `<time datetime="${esc(value)}">${fieldChangeDate.format(timestamp)}</time>` : '';
@@ -66,7 +67,9 @@ function fieldChangeRow(event) {
  </a></li>`;
 }
 function fieldChangePanel(data, expanded = false) {
- const events = [...(data.field_changes || [])].sort((a, b) => Date.parse(b.detected_at) - Date.parse(a.detected_at));
+ const cutoff = Date.now() - fieldChangeHistoryMs;
+ const events = (data.field_changes || []).filter(event => Date.parse(event.detected_at) > cutoff)
+  .sort((a, b) => Date.parse(b.detected_at) - Date.parse(a.detected_at));
  const {last_checked_at, next_check_at, failed_sources = []} = data.field_change_status || {};
  const lastCheck = fieldChangeTime(last_checked_at);
  const nextCheck = fieldChangeTime(next_check_at);
@@ -83,24 +86,27 @@ function fieldChangePanel(data, expanded = false) {
   ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary>查看其余 ${more.length} 条记录</summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
  </section>`;
 }
-function scheduleFieldChanges(gen, status) {
+function scheduleFieldChanges(gen, data) {
  clearTimeout(fieldChangeTimer);
- const next = Date.parse(status?.next_check_at);
- if (!Number.isFinite(next)) return;
- const checkDelay = 60000;
+ const now = Date.now();
+ const checkDelay = 60_000;
+ const next = Date.parse(data.field_change_status?.next_check_at);
+ const cutoffs = (data.field_changes || []).map(event => Date.parse(event.detected_at) + fieldChangeHistoryMs)
+  .filter(timestamp => timestamp > now);
+ if (Number.isFinite(next)) cutoffs.push(Math.max(now + checkDelay, next + checkDelay));
+ if (!cutoffs.length) return;
  fieldChangeTimer = setTimeout(async () => {
   if (gen !== routeGeneration) return;
+  let current = data;
   try {
-   const data = await api('/api/portal/overview');
-   if (gen !== routeGeneration) return;
-   const panel = $('#field-changes');
-   if (!panel) return;
-   panel.outerHTML = fieldChangePanel(data, panel.querySelector('details')?.open);
-   scheduleFieldChanges(gen, data.field_change_status);
-  } catch {
-   if (gen === routeGeneration) scheduleFieldChanges(gen, status);
-  }
- }, Math.max(checkDelay, next - Date.now() + checkDelay));
+   current = await api('/api/portal/field-changes');
+  } catch {}
+  if (gen !== routeGeneration) return;
+  const panel = $('#field-changes');
+  if (!panel) return;
+  panel.outerHTML = fieldChangePanel(current, panel.querySelector('details')?.open);
+  scheduleFieldChanges(gen, current);
+ }, Math.max(1, Math.min(...cutoffs) - now));
 }
 async function home(gen){
  const data=await api('/api/portal/overview');if(gen!==routeGeneration)return;
@@ -110,7 +116,7 @@ async function home(gen){
   <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database','当前可用的来源'],[data.tables,'可见数据表','table','当前角色可查看的目录'],[data.fields,'目录字段','grid','已登记的可见字段'],[data.query_count,'查询记录','chart',data.scope]].map(([n,l,i,s])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div><small>${esc(s)}</small></div>`).join('')}</section>
   ${fieldChangePanel(data)}
   <section class="panel"><div class="panel-head" style="padding-bottom:18px"><div><h2>最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>`;
- scheduleFieldChanges(gen, data.field_change_status);
+ scheduleFieldChanges(gen, data);
 }
 function modelName(id){return ({qwen:'通义千问',deepseek:'DeepSeek',ollama:'Ollama'})[id]||id||'AI';}
 const defaultQuestionPlaceholder='例如：查询唐军的性别和就诊科室…';
