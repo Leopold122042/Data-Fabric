@@ -1,0 +1,26 @@
+/* Lingzhi palette. Each status has a foreground and a paired background. */
+:root {
+  --qj-brand: #5145b8;
+  --qj-brand-deep: #403592;
+  --qj-brand-soft: #efedfb;
+  --qj-brand-ring: #bdb7ec;
+  --qj-on-brand: #fff;
+
+  --qj-canvas: #f7f7fa;
+  --qj-surface: #fff;
+  --qj-ink: #191821;
+  --qj-text: #212334;
+  --qj-muted: #575b6b;
+  --qj-border: #dcdde7;
+  --qj-border-strong: #acaab9;
+  --qj-watermark: #fcfcfc;
+
+  --qj-success: #236e62;
+  --qj-success-bg: #e8f4ef;
+  --qj-warning: #805611;
+  --qj-warning-bg: #fbf1da;
+  --qj-error: #9c414b;
+  --qj-error-bg: #faecee;
+  --qj-running: #425c78;
+  --qj-running-bg: #eaf1f8;
+}

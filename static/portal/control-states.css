@@ -1,0 +1,70 @@
+/* The leading rule and the content move inside a stationary hit target. */
+:where(.qj-home) :where([data-press-feedback], #nav a, .entry-grid .entry, a.field-change-row,
+                       .kg-field-row, .kg-related-panel button, .kg-reset) {
+  position: relative;
+  --qj-line-shown: 0;
+  --qj-line-color: var(--qj-brand);
+  --qj-line-motion: 170ms cubic-bezier(.2,.8,.3,1);
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 5px auto 5px var(--qj-line-inset, 3px);
+    width: 3px;
+    background: var(--qj-line-color);
+    pointer-events: none;
+    opacity: var(--qj-line-shown);
+    transform: translateX(calc((var(--qj-line-shown) - 1) * 3px)) scaleY(calc(.48 + var(--qj-line-shown) * .52));
+    transition: transform var(--qj-line-motion), opacity 120ms ease-out;
+  }
+  &:focus-visible {--qj-line-shown: 1}
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {--qj-line-shown: 1}
+  }
+  &:is(:active, [data-pressing], [data-feedback], :disabled, [aria-disabled="true"]) {
+    --qj-line-shown: 0;
+    --qj-line-motion: 0s;
+    &::before {transition-duration: 0s}
+  }
+  @media (prefers-reduced-motion: reduce) {
+    --qj-line-shift: 0px;
+    &::before {transition: none; transform: none}
+  }
+  @media (forced-colors: active) {
+    &::before {forced-color-adjust: none; background-color: ButtonText}
+  }
+}
+
+:where(.qj-home) :is(.qj-hover-label, .sidebar-toggle > svg, #refresh > [data-icon], .kg-motion > i,
+                     #nav a > [data-icon], #nav .sidebar-nav-label, .entry-grid .entry > div,
+                     a.field-change-row > span, .kg-field-row > *, .kg-related-panel button > *) {
+  translate: calc(var(--qj-line-shown, 0) * var(--qj-line-shift, 3px)) 0;
+  transition: translate var(--qj-line-motion);
+}
+.qj-home .qj-hover-label, .qj-home #refresh > [data-icon],
+.qj-world .kg-field-row > :is(.kg-field-status, .kg-field-change-label) {display: inline-block}
+.qj-world .kg-table-fields > summary {padding-inline-start: 9px}
+
+/* The navigation label also fades when its sidebar folds. */
+@media (min-width: 901px) {
+  .qj-home #nav .sidebar-nav-label {
+    transition: opacity var(--rail-fade) ease var(--rail-enter), translate var(--qj-line-motion);
+  }
+}
+.qj-home :is(.entry.ai, [data-graph-mode][aria-pressed="true"]) {--qj-line-color: var(--qj-on-brand)}
+.qj-world .kg-reset {--qj-line-color: var(--sky-line)}
+.qj-home #nav a.active, .qj-world .kg-field-row.is-active {--qj-line-inset: 0px}
+.qj-world .kg-field-row.has-field-change {
+  --qj-line-color: var(--qj-warning);
+  &:is(:hover, .is-active) {background-color: var(--qj-warning-bg)}
+}
+.qj-world .kg-modes button[aria-pressed="true"] {font-weight: 650}
+
+@media (forced-colors: active) {
+  .qj-world .kg-modes button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: HighlightText !important;
+    background-color: Highlight !important;
+  }
+  .qj-world .kg-modes button[aria-pressed="true"]::before {background-color: HighlightText}
+}

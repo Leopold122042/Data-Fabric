@@ -108,7 +108,7 @@ async function load(){
 }
 async function main(){
  if(!await enterPage(mode))return;
- $('#page-title').textContent=config.title;$('#page-help').textContent=config.help;document.title=config.title+' · 数据编织平台';
+ $('#page-title').textContent=config.title;$('#page-help').textContent=config.help;document.title=config.title+' · 灵织';
  $('#search').oninput=renderList;$('#refresh').onclick=()=>load().catch(error=>message(error.message));
  buildActions();await load();
 }

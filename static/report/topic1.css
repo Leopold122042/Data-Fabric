@@ -285,7 +285,7 @@
   border: 1px solid transparent; border-radius: 5px; padding: 6px 10px;
   background: transparent; color: #a5b8c8; font: inherit; font-size: 12px; line-height: 1.35;
 }
-.kg-modes button span {font-size: 14px; line-height: 1}
+.kg-modes button [aria-hidden="true"] {font-size: 14px; line-height: 1}
 .kg-modes button[aria-pressed="true"], .kg-command[aria-expanded="true"] {background: #1c373a; color: #bcf4e8; border-color: #46625e}
 .kg-panel :is(button,select,input,summary):focus-visible {outline: 2px solid #acebdf; outline-offset: 3px}
 .kg-toolbar label {display: inline-flex; align-items: center; gap: 7px; color: #a7bacb; font-size: 11px}

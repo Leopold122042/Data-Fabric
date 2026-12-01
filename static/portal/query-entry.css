@@ -1,0 +1,174 @@
+/* Natural language query entry. Load after the shared Lingzhi tokens and portal theme. */
+.qj-motion-card[data-qj-motion], .qj-home .entry.qj-motion-card {
+  position: relative;
+  isolation: isolate;
+  container: qj-query / inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 0;
+  width: 100%;
+  min-height: 172px;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 20px var(--qj-space-6);
+  border: 1px solid var(--qj-brand);
+  border-radius: var(--qj-radius-entry);
+  appearance: none;
+  background: var(--qj-brand);
+  color: var(--qj-on-brand);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.qj-motion-card[data-qj-motion]:hover {
+  background: var(--qj-brand);
+  box-shadow: none;
+  transform: none;
+}
+.qj-motion-card[data-qj-motion]:focus-visible, .qj-motion-toggle:focus-visible {
+  outline: 3px solid var(--qj-brand);
+  outline-offset: 4px;
+}
+.qj-motion-card[data-qj-motion] .qj-card-copy {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+.qj-motion-card[data-qj-motion] :is(.qj-card-en, .qj-card-title, .qj-card-body) {
+  display: block;
+  margin: 0;
+  color: inherit;
+  letter-spacing: normal;
+}
+.qj-motion-card[data-qj-motion] .qj-card-en {
+  max-width: 75%;
+  margin-bottom: 6px;
+  font: 400 var(--qj-size-display)/1.02 var(--qj-font-display);
+  letter-spacing: .006em;
+  text-transform: uppercase;
+}
+.qj-motion-card[data-qj-motion] .qj-card-title {
+  max-width: 75%;
+  font: 850 var(--qj-size-entry)/1.36 var(--qj-font-title);
+  letter-spacing: -.015em;
+}
+.qj-motion-card[data-qj-motion] .qj-card-body {
+  max-width: 73%;
+  margin-top: var(--qj-space-1);
+  padding: 0;
+  background: none;
+  font: 500 var(--qj-size-body)/1.625 var(--qj-font-prose);
+  text-wrap: pretty;
+}
+.qj-motion-card[data-qj-motion] .qj-card-arrow {
+  position: absolute;
+  z-index: 2;
+  inset: 14px 14px auto auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--qj-brand-ring);
+  border-radius: 0;
+  color: var(--qj-on-brand);
+  background: var(--qj-brand);
+  font: 400 20px/1 var(--qj-font-ui);
+}
+.qj-motion-card[data-qj-motion] .qj-card-arrow::after {
+  content: "↗";
+  position: absolute;
+  inset: -1px;
+  display: grid;
+  place-items: center;
+  background: var(--qj-on-brand);
+  color: var(--qj-brand);
+  opacity: 0;
+  transition: opacity var(--qj-feedback-fade) ease-in-out;
+}
+.qj-motion-card[data-qj-motion]:is(:active, [data-feedback]) .qj-card-arrow::after {
+  opacity: 1;
+  transition-duration: 0s;
+}
+.qj-motion-card[data-qj-motion] .qj-current {
+  position: absolute;
+  z-index: 0;
+  right: 0;
+  top: 0;
+  display: block;
+  width: 45%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--qj-on-brand);
+  mask-image: linear-gradient(90deg, transparent, #000 18%);
+}
+.qj-current .qj-lines, .qj-current .qj-specks {stroke: currentColor; fill: none}
+.qj-current .qj-lines {stroke-width: .95}
+.qj-current .qj-specks {stroke-linecap: round; stroke-dasharray: .01 9.99}
+.qj-current .qj-drift {
+  stroke-dashoffset: var(--qj-dot-phase, 0px);
+  animation: qj-drift 6.4s linear infinite;
+}
+.qj-current .qj-drift:nth-child(even) {--qj-dot-phase: 5px}
+.qj-motion-card[data-paused] .qj-drift {animation-play-state: paused}
+@keyframes qj-drift {
+  from {stroke-dashoffset: var(--qj-dot-phase, 0px)}
+  to {stroke-dashoffset: calc(var(--qj-dot-phase, 0px) - 30px)}
+}
+
+.qj-motion-toggle {
+  min-height: 32px;
+  padding: var(--qj-space-1) var(--qj-space-2);
+  border: 1px solid var(--qj-border-strong);
+  border-radius: var(--qj-radius-panel);
+  background: var(--qj-surface);
+  color: var(--qj-muted);
+  font: 400 var(--qj-size-meta)/1.4 var(--qj-font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.qj-motion-toggle:hover:enabled {border-color: var(--qj-brand); color: var(--qj-brand)}
+.qj-motion-toggle:disabled {cursor: default}
+
+@container qj-query (max-width: 440px) {
+  .qj-motion-card[data-qj-motion] .qj-card-en {font-size: 28px}
+  .qj-motion-card[data-qj-motion] .qj-card-title {font-size: 22px}
+  .qj-motion-card[data-qj-motion] .qj-card-body {max-width: 100%}
+  .qj-motion-card[data-qj-motion] .qj-current {
+    width: 32%;
+    height: min(76%, 100px);
+    opacity: .75;
+    mask-image: linear-gradient(to bottom, #000 52%, transparent 92%);
+  }
+  .qj-motion-card[data-qj-motion] .qj-card-arrow {
+    inset: 10px 10px auto auto;
+    width: 28px;
+    height: 28px;
+    font-size: 17px;
+  }
+}
+@media (max-width: 670px) {
+  .qj-motion-card[data-qj-motion], .qj-home .entry.qj-motion-card {
+    padding: 15px var(--qj-space-4);
+    min-height: 130px;
+  }
+}
+@media (pointer: coarse) {
+  .qj-motion-toggle {min-height: 44px}
+}
+@media (prefers-reduced-motion: reduce) {
+  .qj-current .qj-drift {animation: none}
+}
+@media (forced-colors: active) {
+  .qj-motion-card[data-qj-motion] .qj-card-arrow::after {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

@@ -3,7 +3,7 @@
  document.body.classList.add('ui-refresh-demo');
  const demoStyle=document.createElement('link');
  demoStyle.rel='stylesheet';
- demoStyle.href='/static/shared/demo-refresh.css?v=0.1.28';
+ demoStyle.href='/static/shared/demo-refresh.css?v=0.1.91';
  document.head.append(demoStyle);
  const motionStyle=document.createElement('link');
  motionStyle.rel='stylesheet';
@@ -20,12 +20,12 @@
  sidebar.replaceChildren();sidebar.classList.add('platform-sidebar');sidebar.setAttribute('aria-label','平台导航');
 
  const brand=document.createElement('a');
- brand.className='platform-brand';brand.href='/admin';brand.setAttribute('aria-label','返回管理后台');
- const brandMark=document.createElement('span');brandMark.className='platform-brand-mark';brandMark.setAttribute('aria-hidden','true');
- for(const height of [13,22,17]){const bar=document.createElement('i');bar.style.height=height+'px';brandMark.append(bar);}
+ brand.className='platform-brand';brand.href='/admin';brand.setAttribute('aria-label','灵织，返回管理后台');
+ const brandMark=document.createElement('img');brandMark.className='platform-brand-mark';
+ brandMark.src='/static/shared/lingzhi-mark.svg?v=2';brandMark.alt='';brandMark.width=56;brandMark.height=56;
  const brandCopy=document.createElement('span');brandCopy.className='platform-brand-copy';
- const brandName=document.createElement('strong');brandName.textContent='管理后台';
- const brandSub=document.createElement('small');brandSub.textContent='医疗数据编织平台';
+ const brandName=document.createElement('strong');brandName.textContent='灵织';
+ const brandSub=document.createElement('small');brandSub.textContent='管理后台';
  brandCopy.append(brandName,brandSub);brand.append(brandMark,brandCopy);sidebar.append(brand);
 
  const caption=document.createElement('p');caption.className='platform-caption';caption.textContent='工作导航';sidebar.append(caption);

@@ -3,9 +3,16 @@ const $=selector=>document.querySelector(selector);
 const query=new URLSearchParams(location.search);
 const loginForm=$('#login-form'),registerForm=$('#register-form'),changeForm=$('#change-form');
 const area=workspaceFor(location.pathname),returnTo=workspaceReturn(location);
-if(area==='user')document.body.classList.add('fabric-auth');
+if(area==='user'){
+ document.body.classList.add('fabric-auth');
+ const canvas=$('#login-wave');
+ import('./login-wave.js?v=1').then(({mountLoginWave})=>{
+  canvas.hidden=false;
+  mountLoginWave(canvas,$('#wave-toggle'));
+ }).catch(()=>{canvas.hidden=true;});
+}
 const name={user:'用户工作台',admin:'管理后台',showcase:'课题展示'}[area];
-document.title='登录'+name+' · 数据编织平台';
+document.title='登录'+name+' · 灵织 · 数据编织平台';
 $('#login-title').textContent='登录'+name;
 $('#login-switch').hidden=area!=='user';
 if(area!=='user'){

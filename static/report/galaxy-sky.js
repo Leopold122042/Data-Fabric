@@ -4,6 +4,19 @@ const TAU = Math.PI * 2;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const mix = (a, b, t) => a + (b - a) * t;
 
+const deepSky = {
+  armSaturation: .72, armLightness: .68, core: [251, 228, 202],
+  dustStars: ['#ffdec4', '#c1d7ff'], skyStars: ['#bacef2', '#ffe2cc'],
+  coreLight: ['255,251,239', '255,242,219', '255,223,194', '255,215,181'],
+  knots: 19500, starCount: 310, pointAlpha: 1
+};
+const lingzhiSky = {
+  armSaturation: .43, armLightness: .71, core: [227, 222, 251],
+  dustStars: ['#dbd8ee', '#c8cbd8'], skyStars: ['#c8cbd8', '#c1b9e4'],
+  coreLight: ['247,244,255', '228,223,248', '193,184,229', '151,141,188'],
+  knots: 14200, starCount: 205, pointAlpha: .74
+};
+
 function surface(size) {
   const image = document.createElement('canvas');
   image.width = image.height = size;
@@ -34,14 +47,14 @@ function rgb(hue, saturation, lightness) {
 
 // Bake the emission and extinction of the dusty spiral onto one face-on plate.
 // Rotating it before inclination keeps the axis of the galaxy fixed in the sky.
-function makeGalaxy(id, hue) {
+function makeGalaxy(id, hue, palette) {
   const random = seededRandom(id);
   const noise = makeNoise(random);
   const origin = random() * TAU, tightness = 2.4 + random() * .65;
   const winding = random() < .5 ? 1 : -1;
   const spiral = radius => origin + winding * (tightness * Math.log1p(6 * radius)
     + .14 * Math.sin(8 * radius + origin));
-  const armColor = rgb(hue, .72, .68);
+  const armColor = rgb(hue, palette.armSaturation, palette.armLightness);
   const cloud = surface(320);
   const cloudContext = cloud.getContext('2d');
   const pixels = cloudContext.createImageData(cloud.width, cloud.height);
@@ -64,9 +77,9 @@ function makeGalaxy(id, hue) {
         * (.36 + 1.2 * grain) * (1 - dustLane * .83) + core * .8;
       const bulge = clamp(core * 1.8 + .14 * grain, 0, 1);
       const k = 4 * (j * cloud.width + i);
-      pixels.data[k] = mix(armColor[0], 251, bulge);
-      pixels.data[k + 1] = mix(armColor[1], 228, bulge);
-      pixels.data[k + 2] = mix(armColor[2], 202, bulge);
+      pixels.data[k] = mix(armColor[0], palette.core[0], bulge);
+      pixels.data[k + 1] = mix(armColor[1], palette.core[1], bulge);
+      pixels.data[k + 2] = mix(armColor[2], palette.core[2], bulge);
       pixels.data[k + 3] = 255 * clamp(light, 0, .96);
     }
   }
@@ -78,9 +91,9 @@ function makeGalaxy(id, hue) {
   ctx.drawImage(cloud, 0, 0, plate.width, plate.height);
   ctx.translate(radius, radius);
   const bright = `hsl(${hue} 88% 87%)`, cool = `hsl(${hue} 78% 75%)`;
-  const colors = [bright, cool, bright, cool, '#ffdec4', bright, cool, '#c1d7ff'];
+  const colors = [bright, cool, bright, cool, palette.dustStars[0], bright, cool, palette.dustStars[1]];
   // Independent knots make the arms granular even when the disk is seen edge on.
-  for (let i = 0; i < 19500; i++) {
+  for (let i = 0; i < palette.knots; i++) {
     const r = .015 + .96 * Math.sqrt(random() * random());
     const spread = (random() + random() + random() - 1.5) * (.3 + r * .8);
     const angle = random() < .74 ? spiral(r) + (random() < .5 ? 0 : Math.PI) + spread : random() * TAU;
@@ -92,11 +105,11 @@ function makeGalaxy(id, hue) {
   }
   ctx.globalAlpha = 1;
   const coreLight = ctx.createRadialGradient(0, 0, 0, 0, 0, .2 * radius);
-  coreLight.addColorStop(0, 'rgba(255,251,239,.96)');
-  coreLight.addColorStop(.08, 'rgba(255,242,219,.87)');
-  coreLight.addColorStop(.26, 'rgba(255,223,194,.48)');
-  coreLight.addColorStop(.56, 'rgba(255,215,181,.14)');
-  coreLight.addColorStop(1, 'rgba(255,215,181,0)');
+  coreLight.addColorStop(0, `rgba(${palette.coreLight[0]},.96)`);
+  coreLight.addColorStop(.08, `rgba(${palette.coreLight[1]},.87)`);
+  coreLight.addColorStop(.26, `rgba(${palette.coreLight[2]},.48)`);
+  coreLight.addColorStop(.56, `rgba(${palette.coreLight[3]},.14)`);
+  coreLight.addColorStop(1, `rgba(${palette.coreLight[3]},0)`);
   ctx.fillStyle = coreLight;
   ctx.fillRect(-.2 * radius, -.2 * radius, .4 * radius, .4 * radius);
 
@@ -108,15 +121,15 @@ function makeGalaxy(id, hue) {
   return {plate, stars, winding, hue};
 }
 
-function makeStarTile(ctx) {
+function makeStarTile(ctx, palette) {
   const tile = surface(640);
   const ink = tile.getContext('2d');
   const random = seededRandom('data-world-deep-sky');
-  for (let i = 0; i < 310; i++) {
+  for (let i = 0; i < palette.starCount; i++) {
     const x = random() * tile.width, y = random() * tile.height;
     const radius = .35 + .72 * random() ** 2;
-    ink.fillStyle = i % 7 ? '#bacef2' : '#ffe2cc';
-    ink.globalAlpha = .17 + .6 * random() ** 2;
+    ink.fillStyle = palette.skyStars[i % 7 ? 0 : 1];
+    ink.globalAlpha = (.17 + .6 * random() ** 2) * palette.pointAlpha;
     ink.beginPath();
     ink.arc(x, y, radius, 0, TAU);
     ink.fill();
@@ -160,11 +173,12 @@ function drawGalaxy(ctx, texture, galaxy, time) {
   ctx.restore();
 }
 
-export function mountGalaxySky(canvas, signal) {
+export function mountGalaxySky(canvas, signal, lingzhi = false) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return {setScene() {}, setPaused() {}, moveGalaxy() {}};
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const tile = makeStarTile(ctx);
+  const palette = lingzhi ? lingzhiSky : deepSky;
+  const tile = makeStarTile(ctx, palette);
   const textures = new Map();
   let width = 0, height = 0, top = 0, slice = 0, dpr = 1;
   let from = new Map(), to = new Map(), progress = 1;
@@ -229,7 +243,7 @@ export function mountGalaxySky(canvas, signal) {
       const extent = Math.hypot(galaxy.rx * Math.sin(tilt), galaxy.ry * Math.cos(tilt));
       if (galaxy.y + extent < top || galaxy.y - extent > top + slice) continue;
       const key = galaxy.id + ':' + galaxy.hue;
-      if (!textures.has(key)) textures.set(key, makeGalaxy(galaxy.id, galaxy.hue));
+      if (!textures.has(key)) textures.set(key, makeGalaxy(galaxy.id, galaxy.hue, palette));
       seen.add(key);
       drawGalaxy(ctx, textures.get(key), galaxy, time);
     }

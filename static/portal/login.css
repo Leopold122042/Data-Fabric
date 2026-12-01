@@ -6,4 +6,88 @@
 form{display:grid;gap:15px}label{display:grid;gap:7px;color:#52675b;font-size:12px;font-weight:600}input{width:100%;height:44px;padding:0 12px;border:1px solid #dce7de;border-radius:9px;background:#fff;color:#233a30;font:inherit;font-weight:400}input:focus{outline:2px solid #539b79;outline-offset:1px}button{height:45px;border:0;border-radius:9px;background:#1c674f;color:white;font:inherit;font-weight:650;cursor:pointer}button:hover{background:#145740}button:disabled{opacity:.55;cursor:wait}.error{min-height:18px;margin:0;color:#a34737;font-size:12px}.notice{padding:12px 13px;border:1px solid #e5d8af;border-radius:9px;background:#fbf7e9;color:#725f32;font-size:12px}.footnote{margin:21px 0 0;padding-top:15px;border-top:1px solid #e8eee9;color:#97a39b;font-size:10px}
 .auth-switch{margin-top:15px;color:#839188;text-align:center;font-size:11px}.auth-switch[hidden]{display:none}.text-button{width:auto;height:auto;margin-left:4px;padding:3px 5px;border:0;background:transparent;color:#1c674f;font-size:11px;font-weight:700}.text-button:hover{background:transparent;color:#145740;text-decoration:underline}.register-note{margin:0;padding:10px 12px;border:1px solid #e2ebe4;border-radius:8px;background:#f5f9f6;color:#75877d;font-size:11px;line-height:1.6}
 [hidden]{display:none!important}
+.login-card .brand {
+  gap: 12px;
+  color: var(--qj-ink);
+  font: 850 30px/1.2 var(--qj-font-title);
+}
+.login-brand-mark {display: block; width: 76px; height: 76px; flex: none}
 @media(max-width:520px){.login-shell{padding:14px}.login-card{padding:29px 22px 22px;border-radius:17px}.eyebrow{margin-top:28px}.login-card h1{font-size:25px}}
+
+/* User workspace sign-in. */
+.fabric-auth {
+  background: var(--qj-surface); color: var(--qj-text);
+  font: 400 var(--qj-size-ui)/1.5 var(--qj-font-ui);
+}
+.fabric-auth .login-shell {
+  position: relative; isolation: isolate;
+  min-height: 100svh; padding: 54px clamp(16px, 4vw, 54px);
+}
+.fabric-auth .login-wave {
+  position: fixed; z-index: -1; inset: 0; width: 100%; height: 100%;
+  display: block; pointer-events: none;
+}
+.fabric-auth .login-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  width: min(100%, 460px); padding: 24px 34px 22px;
+  background: var(--qj-surface); border: 1px solid var(--qj-border);
+  border-top: 3px solid var(--qj-brand); border-radius: var(--qj-radius-panel);
+  box-shadow: 0 14px 52px rgb(45 37 91 / 7%);
+}
+.fabric-auth .login-card > :not(.brand, .eyebrow) {grid-column: 1 / -1; min-width: 0}
+.fabric-auth .eyebrow {
+  margin: 0; color: var(--qj-brand-deep); white-space: nowrap;
+  font: 400 23px/1 var(--qj-font-display); letter-spacing: .015em;
+}
+.fabric-auth .login-card h1 {
+  margin: 14px 0 0; padding-top: 18px; border-top: 1px solid var(--qj-border);
+  color: var(--qj-ink); font: 900 clamp(28px, 3vw, 36px)/1.25 var(--qj-font-title);
+  letter-spacing: -.035em;
+}
+.fabric-auth :is(.intro, .footnote, .auth-switch, .register-note, .notice, .error) {
+  color: var(--qj-muted); font: 400 var(--qj-size-body)/1.6 var(--qj-font-prose);
+}
+.fabric-auth .intro {margin: 8px 0 22px; text-wrap: balance}
+.fabric-auth form {gap: 15px}
+.fabric-auth label {gap: 5px; color: var(--qj-text); font: 600 var(--qj-size-ui)/1.5 var(--qj-font-ui)}
+.fabric-auth input {
+  min-width: 0; height: 44px; padding-inline: 12px;
+  background: var(--qj-surface); color: var(--qj-text); border: 1px solid var(--qj-border-strong);
+  border-radius: var(--qj-radius-panel); font: 400 16px/1.5 var(--qj-font-prose);
+}
+.fabric-auth input::placeholder {color: var(--qj-muted); opacity: 1}
+.fabric-auth input:focus {border-color: var(--qj-brand); outline: 2px solid var(--qj-brand-ring); outline-offset: 1px}
+.fabric-auth button:focus-visible {outline: 2px solid var(--qj-brand); outline-offset: 3px}
+.fabric-auth button.primary {
+  min-height: 44px; border-radius: var(--qj-radius-panel);
+  background: var(--qj-brand); color: var(--qj-on-brand); font: 650 16px/1.4 var(--qj-font-ui);
+}
+.fabric-auth button.primary:enabled:hover {background: var(--qj-brand-deep)}
+.fabric-auth .error {min-height: 0; color: var(--qj-error); font-size: 14px; overflow-wrap: anywhere}
+.fabric-auth .error:empty {position: absolute}
+.fabric-auth .auth-switch {margin-top: 12px; font-size: 14px}
+.fabric-auth .text-button {
+  color: var(--qj-brand-deep); font: 650 var(--qj-size-ui)/1.5 var(--qj-font-ui);
+  text-underline-offset: .2em;
+}
+.fabric-auth :is(.register-note, .notice) {border-radius: var(--qj-radius-panel); font-size: 14px}
+.fabric-auth .register-note {border-color: var(--qj-border); background: var(--qj-canvas)}
+.fabric-auth .notice {border-color: currentColor; background: var(--qj-warning-bg); color: var(--qj-warning)}
+.fabric-auth .footnote {margin-top: 18px; padding-top: 12px; border-color: var(--qj-border); font-size: 13px; text-wrap: pretty}
+.fabric-auth #wave-toggle {
+  position: absolute; right: clamp(10px, 2vw, 28px); bottom: 6px;
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  background: var(--qj-surface); border: 1px solid var(--qj-border); border-radius: var(--qj-radius-panel);
+  color: var(--qj-brand-deep);
+}
+.fabric-auth #wave-toggle:hover {background: var(--qj-brand-soft); border-color: var(--qj-brand-ring)}
+.fabric-auth #wave-toggle[aria-pressed="false"] .wave-play,
+.fabric-auth #wave-toggle[aria-pressed="true"] .wave-pause {display: none}
+@media (max-width: 520px) {
+  .fabric-auth .login-card {padding: 18px clamp(16px, 5vw, 26px)}
+  .fabric-auth .login-brand-mark {width: 56px; height: 56px}
+  .fabric-auth .brand {gap: 6px; font-size: 25px}
+  .fabric-auth .eyebrow {font-size: 18px}
+  .fabric-auth .login-card h1 {margin-top: 12px; padding-top: 16px}
+  .fabric-auth .intro {margin-bottom: 16px}
+}

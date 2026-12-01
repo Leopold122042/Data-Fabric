@@ -185,8 +185,10 @@ for (const d of [16, 32, 52, 78, 112]) {
 }
 
 export function mountEdgeLayer(svg, relationLabels, readout) {
+  const fontSize = parseFloat(globalThis.getComputedStyle?.(svg).getPropertyValue('--kg-edge-label-size')) || 10;
+  const labelHeight = Math.ceil(fontSize * 1.35) + 2;
   const measure = document.createElement('canvas').getContext('2d');
-  if (measure) measure.font = '600 10px system-ui, sans-serif';
+  if (measure) measure.font = `600 ${fontSize}px system-ui, sans-serif`;
   let layout, edges = [], byField = new Map(), active, hovered, frame;
 
   function setPath(edge) {
@@ -198,9 +200,10 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
   function placeLabels() {
     frame = 0;
     const space = labelSpace(layout.width, layout.height);
-    space.reserve(layout.center.x, layout.center.y + 17, layout.core.width + 3, 89);
-    for (const p of layout.fields) space.reserve(p.x, p.y + 9, p.width + 3, 47);
-    for (const p of layout.points) space.reserve(p.x, p.y + 17, layout.labelWidth + 3, 64);
+    const extra = layout.extraLabelHeight ?? 0;
+    space.reserve(layout.center.x, layout.center.y + 17 + extra / 2, layout.core.width + 3, 89 + extra);
+    for (const p of layout.fields) space.reserve(p.x, p.y + 9 + extra / 2, p.width + 3, 47 + extra);
+    for (const p of layout.points) space.reserve(p.x, p.y + 17 + extra / 2, layout.labelWidth + 3, 64 + extra);
     if (layout.points.length) space.reserve(layout.width / 2, layout.relationTop + 7, 68, 19);
     const focused = active != null || hovered != null;
     const membershipLimit = !focused && layout.fields.length > 8 ? 2 : Infinity;
@@ -227,7 +230,7 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
           for (const p of samples) {
             const x = dx || dy ? Math.max(option.width / 2 + 4, Math.min(layout.width - option.width / 2 - 4, p.x + dx)) : p.x;
             const y = p.y + dy;
-            if (!space.fits(x, y, option.width, 16)) continue;
+            if (!space.fits(x, y, option.width, labelHeight)) continue;
             chosen = {x, y, p, shifted: x !== p.x || y !== p.y, option};
             break;
           }
@@ -250,7 +253,7 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
       }
       if (ownership) memberships++;
       const {x, y, p, shifted, option} = chosen;
-      space.reserve(x, y, option.width, 16);
+      space.reserve(x, y, option.width, labelHeight);
       const previous = edge.placement;
       if (previous?.x === x && previous.y === y && previous.option === option &&
         previous.p.x === p.x && previous.p.y === p.y) continue;
@@ -322,7 +325,7 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
       const options = [...new Set(captions)].map(text => {
         if (!textWidths.has(text)) {
           const width = measure?.measureText(text).width ??
-            Array.from(text).reduce((sum, char) => sum + (char.codePointAt(0) < 128 ? 6 : 10), 0);
+            Array.from(text).reduce((sum, char) => sum + (char.codePointAt(0) < 128 ? fontSize * .6 : fontSize), 0);
           textWidths.set(text, 11 + Math.ceil(width));
         }
         return {text, width: textWidths.get(text)};

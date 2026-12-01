@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-label="灵织">
+  <defs>
+    <!-- 前景主导菱面 A（纯色品牌紫 #5145B8）：中心(96,140)，半对角线76 -->
+    <polygon id="diamond-purple" points="96,64 172,140 96,216 20,140" />
+
+    <!-- 后景平行跃升菱面 B：沿向量 (64,-24) 平行平移 -->
+    <polygon id="diamond-black" points="160,40 236,116 160,192 84,116" />
+
+    <!-- 贯通交叉区与后景方块的连续纯色渐变：从交叉区最左端浅银灰 #C8CBD8 平滑过渡至后景方块外缘深炭黑 #14141A -->
+    <linearGradient id="black-full-grad" x1="88" y1="142" x2="226" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8CBD8" />
+      <stop offset="36%" stop-color="#8C90A3" />
+      <stop offset="68%" stop-color="#383A47" />
+      <stop offset="92%" stop-color="#14141A" />
+      <stop offset="100%" stop-color="#14141A" />
+    </linearGradient>
+
+    <!-- 仅绘制纯紫 #5145B8 条纹（间隔透明），让底层后景方块的连续灰→黑渐变直接透出形成无接缝交织 -->
+    <pattern id="purple-only-stripes" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-20.556)">
+      <rect y="0" width="7" height="3.5" fill="#5145B8" />
+    </pattern>
+  </defs>
+
+  <!-- 1. 前景主导色块：100% 纯色品牌紫 #5145B8 -->
+  <use href="#diamond-purple" fill="#5145B8" />
+
+  <!-- 2. 后景平行方块（含交叉区灰条底层）：从浅银灰到深炭黑的连续纯色平滑渐变 -->
+  <use href="#diamond-black" fill="url(#black-full-grad)" />
+
+  <!-- 3. 交叉区域：仅叠加纯紫条纹，使灰色条纹成为后景连续渐变的自然延伸，零色差无缝交织 -->
+  <polygon points="116,84 172,140 140,172 84,116" fill="url(#purple-only-stripes)" />
+</svg>

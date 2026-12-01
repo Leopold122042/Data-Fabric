@@ -93,7 +93,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
             runtime.external_governance.close()
             runtime.execution.close()
             runtime.shutdown()
-    app=FastAPI(title='数据编织平台',lifespan=lifespan)
+    app=FastAPI(title='灵织 · 数据编织平台',lifespan=lifespan)
     app.state.runtime=runtime
     app.state.accounts=AccountStore(root/'security'/'accounts.sqlite3')
     runtime.account_store=app.state.accounts

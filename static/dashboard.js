@@ -178,7 +178,7 @@ async function refresh(){
  try{
   const response=await fetch('/api/dashboard',{headers:headers(),cache:'no-store'}),d=await response.json();
   if(!response.ok)throw Error(d.error||'读取总览失败');if(d.role!==currentAccess().principal.role)throw Error('身份已变化，请刷新页面');
-  const config=dashboardRoles.find(x=>x.role===d.role);setText('#dashboard-title',config.title);document.title=config.title+' · 数据编织平台';setText('#dashboard-scope',d.scope+' · '+config.focus);
+  const config=dashboardRoles.find(x=>x.role===d.role);setText('#dashboard-title',config.title);document.title=config.title+' · 灵织';setText('#dashboard-scope',d.scope+' · '+config.focus);
   const metrics=node('section','','dashboard-metrics');metrics.setAttribute('aria-label','核心指标');const grid=node('div','','dashboard-grid '+d.role);
   ({platform:renderPlatform,provider:renderProvider,requester:renderRequester,auditor:renderAuditor}[d.role])(d,grid,metrics);
   root.replaceChildren(metrics,grid);lastData=d;setText('#dashboard-status',d.errors.join('；'));if($('#dashboard-status'))$('#dashboard-status').hidden=!d.errors.length;setText('#dashboard-time','更新于 '+new Date(d.updated_at).toLocaleTimeString('zh-CN',{hour12:false}));
