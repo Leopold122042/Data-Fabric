@@ -105,7 +105,7 @@ def normalize(specification):
         raise DomainError('规格缺少已确认的执行条件，请在需求受理页补充范围、时间字段和交付规则后重新确认', 409)
     allowed = {'scope', 'time_field', 'output_mode', 'circulation_modes',
                'quality_min_complete', 'max_rows', 'min_group_size', 'identifier_output', 'field_output',
-               'field_outputs', 'calculation', 'service_steps', 'complete_dataset'}
+               'field_outputs', 'calculation', 'service_steps', 'complete_dataset', 'cleaning'}
     if set(raw) - allowed:
         raise DomainError('存在尚不支持的执行条件，不能忽略后继续执行')
     scope = raw.get('scope')
@@ -250,6 +250,14 @@ def normalize(specification):
         policy['field_output'] = field_output
     if field_outputs is not None:
         policy['field_outputs'] = list(field_outputs)
+    if 'cleaning' in raw:
+        from contracts.execution.cleaning import normalize_cleaning
+
+        if kind not in ('lookup','aggregate_lookup'):
+            raise DomainError('只有绑定目录字段的查询可以应用清洗规则')
+        cleaning = normalize_cleaning(raw['cleaning'])
+        if cleaning:
+            policy['cleaning'] = cleaning
     if calculation:
         policy['calculation']=calculation
     if service_steps is not None:

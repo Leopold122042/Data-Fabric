@@ -55,6 +55,7 @@ def compile_node(policy, node, view=None, service=None):
             raise DomainError('视图缺少规格要求的范围字段或时间字段，不能执行', 409)
         return {'filters': policy['scope']['filters'], 'time_field': policy.get('time_field'),
                 'time_start': policy['time_start'], 'time_end_exclusive': policy['time_end_exclusive'],
+                **({'cleaning': policy['cleaning']} if policy.get('cleaning') else {}),
                 **({'complete_dataset': True} if complete_dataset else {})}
     if node['operation'] != 'service' or (service or {}).get('handler_id', node.get('service_id')) != 'SVC-META-CATALOG':
         raise DomainError('当前元数据快照规则只能调用目录服务，不能替代业务数据查询', 409)

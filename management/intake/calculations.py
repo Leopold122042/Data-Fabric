@@ -1,5 +1,7 @@
 """Supported scalar calculations and catalog-backed diagnosis scopes."""
 
+import re
+
 from platform_core.storage import DomainError
 from execution.security.output_policy import field_classification
 
@@ -32,11 +34,26 @@ SUMMARY_TABLES = {
 SUMMARY_SCOPES = {kind:dict(scopes) for kind,scopes in SUMMARY_TABLES.values()}
 
 
-def person_identifier(table, field):
+def person_role(table, field, definition=None):
     name=field.get('name','').casefold()
-    return (name in ('patient_id','person_id') and field_classification(field)=='identifier'
-            or name=='author_id' and table.get('source_id')=='openalex'
-            and table.get('table') in ('openalex_authors','openalex_authorships'))
+    classification=field_classification(field)
+    if name in ('patient_id','person_id') and classification=='identifier':
+        return 'patient' if name=='patient_id' else 'person'
+    if (name=='author_id' and table.get('source_id')=='openalex'
+            and table.get('table') in ('openalex_authors','openalex_authorships')):
+        return 'author'
+    if classification not in ('public','internal','identifier'):
+        return None
+    info=definition or field
+    meaning=re.sub(r'\s+','',' '.join(str(info.get(key,'')) for key in ('label','definition'))).casefold()
+    for role, terms in [('patient','患者|病人'),('author','作者'),('person','人员|自然人')]:
+        if re.search(rf'(?:{terms})(?:的)?(?:唯一|主索引|内部)?(?:标识符?|编号|id)',meaning):
+            return role
+    return None
+
+
+def person_identifier(table, field, definition=None):
+    return person_role(table,field,definition) is not None
 
 
 def summary_count_kind(table, field):

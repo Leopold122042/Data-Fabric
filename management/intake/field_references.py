@@ -20,7 +20,7 @@ def map_field_references(intent, transform):
     updated = dict(intent)
     if isinstance(updated.get('outputs'),list):
         updated['outputs'] = [transform(ref) for ref in updated['outputs']]
-    for key in ('filters','order_by'):
+    for key in ('filters','order_by','cleaning'):
         if isinstance(updated.get(key),list):
             updated[key] = [map_field(item,transform) for item in updated[key]]
     if isinstance(updated.get('analysis'),dict):

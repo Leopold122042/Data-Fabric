@@ -1,11 +1,13 @@
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tabs={available:'可用服务',mine:'我的服务',candidates:'候选服务'};
-const kinds={all:'全部',query:'查询',analysis:'统计分析',dataset:'科研数据集'};
+const kinds={all:'全部',query:'查询与关联',cleaning:'去重与清洗',analysis:'统计分析'};
+const personalStates={owned:'我创建的',shared:'共享给我'};
 const candidateStates={ready:'可试运行',pending:'待补充'};
 let directory;
 let view='available';
 let kind='all';
+let personalState='owned';
 let candidateState='ready';
 let discoveryData;
 let discoveryPoll;
@@ -64,79 +66,37 @@ function showCustomService(service={},trial=true) {
   }).catch(()=>{});
 }
 
-function showDatasetDescription(service){
-  const dialog=main.querySelector('#custom-service-dialog');
-  dialog.innerHTML=`<form>
-    <h2 id="custom-service-title">修改数据集说明</h2>
-    <p>${esc(service.name)}</p>
-    <label>卡片说明<textarea class="field-input" name="description" rows="4" maxlength="800" required>${esc(service.description)}</textarea></label>
-    <p role="alert"></p>
-    <div class="result-code-actions"><button type="button" class="button" data-close>取消</button>
-      <button type="submit" class="button primary">保存说明</button></div>
-  </form>`;
-  const form=dialog.querySelector('form');
-  const submit=form.querySelector('[type="submit"]');
-  form.querySelector('[data-close]').onclick=()=>dialog.close();
-  form.onsubmit=async event=>{
-    event.preventDefault();
-    submit.disabled=true;
-    try{
-      const note=await portalRequest('services/'+encodeURIComponent(service.id)+'/description',{
-        expected_version:service.version,description_version:service.description_version,
-        description:new FormData(form).get('description')
-      });
-      Object.assign(service,note);
-      if(form.isConnected&&dialog.open)dialog.close();
-      if(view==='mine')renderCards();
-    }catch(error){
-      form.querySelector('[role="alert"]').textContent=error.message;
-    }finally{
-      submit.disabled=false;
-    }
-  };
-  dialog.showModal();
-}
-
 function definitionList(lines){
   return '<dl>'+lines.filter(([,value])=>value).map(([label,value])=>
     `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')+'</dl>';
 }
 
-function serviceCard(service) {
-  const option=directory.query_tools.find(tool=>tool.id===service.id);
-  const parameters=service.parameter_labels?.join('、')||option?.parameters?.map(parameter=>parameter.label||parameter.key).join('、');
-  const status=service.status!==service.shared_label&&service.owned?service.status:'';
-  let action='';
-  if(service.runnable){
-    if(service.custom_service){
-      action=`<button type="button" class="button small primary" data-custom-service="${esc(service.id)}">运行服务</button>`;
-    }else if(service.live_call){
-      action=`<button type="button" class="button small primary" data-live-service="${esc(service.id)}">实时查询</button>`;
-    }else{
-      const params=new URLSearchParams({page:'ask'});
-      if(option)params.set('service',service.id);
-      if(service.query_text&&!service.dataset_service)params.set('question',service.query_text);
-      const label=service.dataset_service?'生成数据集':service.kind==='analysis'?'打开统计':'开始查询';
-      action=`<a class="button small primary" href="/user?${esc(params.toString())}">${label}</a>`;
-    }
-  }
-  const edit=service.edit_description?`<button type="button" class="button small" data-dataset-note="${esc(service.id)}">修改说明</button>`
-    :service.editable&&directory.can_prepare_custom_service?`<button type="button" class="button small"
-        data-custom-service="${esc(service.id)}" data-mode="edit">修改说明</button>`:'';
+function capabilityCard(service){
+  const params=new URLSearchParams({page:'ask'});
+  if(service.query_text)params.set('question',service.query_text);
   return `<article class="service-card">
-    <div class="service-card-heading">
-      <span class="service-kind" data-kind="${esc(service.kind)}">${esc(kinds[service.kind]||'查询')}</span>
-      ${service.shared_label?`<span class="service-sharing">${esc(service.shared_label)}</span>`:''}
-    </div>
+    <div class="service-card-heading"><span class="service-kind" data-kind="${esc(service.kind)}">${esc(kinds[service.kind])}</span></div>
     <h2>${esc(service.name)}</h2>
     <p class="service-summary">${esc(service.description)}</p>
+    <div class="service-card-actions"><a class="button small primary" href="/user?${esc(params.toString())}">开始查询</a></div>
+  </article>`;
+}
+
+function serviceCard(service){
+  const status=service.status!==service.shared_label?service.status:'';
+  return `<article class="service-card">
+    <div class="service-card-heading">
+      <span class="service-kind" data-kind="${esc(service.kind)}">${service.kind==='analysis'?'统计分析':'查询'}</span>
+      <span class="service-sharing">${esc(service.shared_label)}</span>
+    </div>
+    <h2>${esc(service.name)}</h2><p class="service-summary">${esc(service.description)}</p>
     ${status?`<p class="service-state">${esc(status)}</p>`:''}
-    <div class="service-card-actions">${action}${edit}</div>
-    ${service.live_call?'<p class="service-live-result" data-live-result aria-live="polite"></p>':''}
-    <details><summary>服务详情</summary>${definitionList([
-      ['说明',service.description],['输入',option?.input_hint||service.input],
-      ['参数',parameters],['输出字段',service.output_fields?.join('、')],['数据粒度',service.dataset_grain],['数据来源',service.source_label]
-    ])}</details>
+    <div class="service-card-actions">
+      ${service.runnable?`<button type="button" class="button small primary" data-custom-service="${esc(service.id)}">运行服务</button>`:''}
+      ${service.editable&&directory.can_prepare_custom_service?`<button type="button" class="button small" data-custom-service="${esc(service.id)}"
+        data-mode="edit">修改说明</button>`:''}
+    </div>
+    <details><summary>服务详情</summary>${definitionList([['说明',service.description]])}</details>
   </article>`;
 }
 
@@ -226,57 +186,23 @@ async function discoveryAction(button,path,body,openTrial=false) {
     button.disabled=false;
   }
 }
-async function runLive(button) {
-  const output = button.closest('article').querySelector('[data-live-result]');
-  button.disabled = true;
-  output.textContent = '正在查询…';
-  try {
-    const response = await fetch('/api/portal/services/' + encodeURIComponent(button.dataset.liveService) + '/run-live', {
-      method: 'POST', credentials: 'same-origin'
-    });
-    if (!response.ok) {
-      const messages = {
-        401: '登录已失效，请重新登录。',
-        403: '当前账户权限无法调用此服务。',
-        404: '这项服务已下架或暂不可用。',
-        409: '服务已更新，请刷新页面后重试。'
-      };
-      output.textContent = messages[response.status] || '实时服务暂不可用，请稍后重试。';
-      return;
-    }
-    const data = await response.json();
-    output.textContent = data.suppressed||data.count==null?'本次未返回记录数。'
-      :'当前记录数 '+Number(data.count).toLocaleString('zh-CN');
-  } catch {
-    output.textContent = '实时服务暂不可用，请稍后重试。';
-  } finally {
-    button.disabled = false;
-  }
-}
-
 main.addEventListener('click', event => {
   const tab=event.target.closest('[data-view]');
   if(tab){switchView(tab.dataset.view);return;}
   const filter=event.target.closest('[data-filter]');
   if(filter){
     if(view==='candidates')candidateState=filter.dataset.filter;
+    else if(view==='mine')personalState=filter.dataset.filter;
     else kind=filter.dataset.filter;
     updateFilterState();
     renderCards();
     return;
   }
-  const live=event.target.closest('[data-live-service]');
-  if(live)runLive(live);
   if(event.target.closest('#new-custom-service'))showCustomService();
   const action=event.target.closest('[data-custom-service]');
   if(action){
     const service=directory.services.find(item=>item.id===action.dataset.customService);
     if(service)showCustomService(service,action.dataset.mode==='edit');
-  }
-  const note=event.target.closest('[data-dataset-note]');
-  if(note){
-    const service=directory.services.find(item=>item.id===note.dataset.datasetNote);
-    if(service)showDatasetDescription(service);
   }
   if(event.target.closest('#reload-service-discovery'))loadDiscovery();
   const scan=event.target.closest('#run-service-discovery');
@@ -313,13 +239,13 @@ const normalize=value=>String(value??'').normalize('NFKC').trim().toLowerCase();
 
 function updateFilterState(){
   for(const button of main.querySelectorAll('[data-filter]')){
-    button.setAttribute('aria-pressed',String(button.dataset.filter===(view==='candidates'?candidateState:kind)));
+    button.setAttribute('aria-pressed',String(button.dataset.filter===(view==='candidates'?candidateState:view==='mine'?personalState:kind)));
   }
 }
 
 function renderFilters(){
   const host=main.querySelector('#service-filters');
-  const choices=view==='candidates'?candidateStates:view==='available'?kinds:{};
+  const choices=view==='candidates'?candidateStates:view==='mine'?personalStates:kinds;
   const ready=discoveryData?.candidates.filter(item=>item.status==='ready').length;
   host.hidden=!Object.keys(choices).length;
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
@@ -347,10 +273,14 @@ function renderCards(){
       ?discoveryData.candidates.some(item=>item.status!=='ready')
         ?'暂无可试运行的候选。可切换到「待补充」查看。':'暂无可试运行的候选。'
       :'暂无待补充的候选。';
-  }else{
-    items=directory.services.filter(item=>view==='mine'?item.owned:item.runnable&&(kind==='all'||item.kind===kind));
+  }else if(view==='mine'){
+    items=directory.services.filter(item=>item.custom_service&&(personalState==='owned'?item.owned:!item.owned&&item.shared));
     cards=serviceCard;
-    message=view==='mine'?'你保存的自定义服务和科研数据集会出现在这里。':'当前权限范围内暂无此类可用服务。';
+    message=personalState==='owned'?'你保存的自定义服务会出现在这里。':'当前没有共享给你的服务。';
+  }else{
+    items=(directory.capabilities||[]).filter(item=>kind==='all'||item.kind===kind);
+    cards=capabilityCard;
+    message='当前账户暂无可用的查询能力。';
   }
   const matches=items.filter(item=>[item.name,item.description].some(value=>normalize(value).includes(search)));
   host.innerHTML=matches.length?`<div class="service-grid">${matches.map(cards).join('')}</div>`

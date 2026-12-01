@@ -11,7 +11,7 @@ from platform_core.access import (require_action, require_resource, require_obje
     project_result, level_for, account_permission)
 from management.intake.flow import IntakeFlow
 from management.catalog.field_library import FieldLibrary
-from management.intake.professional import professional_shape, workbench_policy
+from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.diagnosis_statistics import diagnosis_fields
 from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools
@@ -25,6 +25,21 @@ from management.services import discovery
 from execution.security.output_policy import field_classification
 
 
+CAPABILITIES = (
+    {'id':'query','kind':'query','name':'查询与关联',
+     'description':'按目录字段筛选、排序，并沿已登记的关系组合不同表中的字段。'},
+    {'id':'deduplicate','kind':'cleaning','name':'整行去重',
+     'description':'比较所有输出列。完全相同的行合并，有一列不同就保留。',
+     'query_text':'查【数据范围】，返回【所需字段】，按全部输出列整行去重，返回完整结果。'},
+    {'id':'clean','kind':'cleaning','name':'数据清洗',
+     'description':'检查缺失和异常，可按确认的规则去空格、统一日期、处理空值或换算。',
+     'query_text':'查【数据范围】，返回【所需字段】，按【字段和规则】清洗，返回完整结果。'},
+    {'id':'statistics','kind':'analysis','name':'统计分析',
+     'description':'支持记录数、按字段去重计数、分组、均值、合计和最值。',
+     'query_text':'对【数据范围】按【维度】分组，统计【指标及计算方式】。'},
+)
+
+
 def plan_preview(shape, plan):
     calculation=shape.get('calculation')
     analysis=shape.get('analysis_columns')
@@ -34,7 +49,7 @@ def plan_preview(shape, plan):
             'output_description':CALCULATION_LABELS[calculation['kind']] if calculation else '、'.join(columns),
             'table':' + '.join(table['name'] for table in shape['tables']),
             'filters':shape['filters'],'output_mode':plan['output_mode'],
-            'join_path':shape.get('join_path',[])}
+            'join_path':shape.get('join_path',[]),'cleaning':shape.get('cleaning',[])}
 
 
 def create_router(runtime, identity):
@@ -269,6 +284,7 @@ def create_router(runtime, identity):
             if card['owned'] or card['runnable']:
                 custom_cards.append(card)
         return {'services':cards+custom_cards,
+                'capabilities':list(CAPABILITIES) if can_prepare and connected_ids else [],
                 'query_tools':query_tools,
                 'can_prepare_custom_service':can_prepare,
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
@@ -510,12 +526,13 @@ def create_router(runtime, identity):
         return available,tools
 
     async def prepare_custom(context, principal, provider, decisions=()):
-        from management.intake.semantic_query import prepare
+        from management.intake.semantic_query import prepare, requests_complete_result
 
         available,tools=planning_inputs(principal,context)
         flow=await run_in_threadpool(prepare,runtime,context['description'],principal['id'],available,
                                      provider=provider,permission_context=query_permission_context(principal,available),
-                                     clarifications=decisions,tools=tools,custom_service=context)
+                                     clarifications=decisions,tools=tools,custom_service=context,
+                                     complete_dataset=requests_complete_result(context['description']))
         require_table_scope(principal,(flow.get('professional_preview') or {}).get('tables',[]))
         return {'flow':flow}
 
@@ -657,13 +674,16 @@ def create_router(runtime, identity):
         service_id=body.get('service_id')
         if service_id is not None and (not isinstance(service_id,str) or not 1<=len(service_id)<=100):
             raise DomainError('所选服务编号无效，请重新选择')
-        from management.intake.semantic_query import prepare
+        from management.intake.semantic_query import prepare, requested_steps, requests_complete_result
         available=catalog(principal)
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:
-            raise DomainError('请选择是否生成科研数据集')
+            raise DomainError('请选择是否返回完整查询结果')
+        dataset=dataset or requests_complete_result(text)
+        if service_id and requested_steps(text):
+            raise DomainError('本次包含清洗步骤，请在数据服务中选择「自动选择」，平台会按目录安排清洗与查询。')
         selected=store.get('service',service_id) if service_id else None
-        if not service_id:
+        if not service_id and not dataset:
             exact=[item for item in store.list('service')
                    if (item.get('dataset_definition') or item.get('dataset_builtin'))
                    and item.get('lifecycle')=='published'
@@ -702,7 +722,7 @@ def create_router(runtime, identity):
                 return {'flow':save_professional_flow(shape,principal,True,dataset_info=info,
                             dataset_parameters=body.get('dataset_parameters',{}))}
         if dataset and service_id:
-            raise DomainError('请选择科研数据集服务，或改为自动选择字段生成明细数据集')
+            raise DomainError('此固定服务有自己的交付范围。返回完整匹配明细时，请选择按目录查询。')
         flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
@@ -780,7 +800,7 @@ def create_router(runtime, identity):
         principal=user(request,'demand.create');require_resource(principal,'object')
         body=await request.json()
         dataset=body.get('dataset',False)
-        if type(dataset) is not bool:raise DomainError('请选择是否生成科研数据集')
+        if type(dataset) is not bool:raise DomainError('请选择是否返回完整查询结果')
         shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
         require_table_scope(principal,shape['tables'])
         definitions=FieldLibrary(store).confirmed()
@@ -828,11 +848,11 @@ def create_router(runtime, identity):
         allow_missing=body.get('allow_missing',False)
         if type(allow_missing) is not bool:raise DomainError('请选择是否保留空值')
         dataset=body.get('dataset',False)
-        if type(dataset) is not bool:raise DomainError('请选择是否生成科研数据集')
+        if type(dataset) is not bool:raise DomainError('请选择是否返回完整查询结果')
         shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
         require_table_scope(principal,shape['tables'])
         if dataset:
-            info=dataset_metadata(shape,store,name='科研查询数据集',grain='每行是一条满足筛选和关联条件的结果')
+            info=dataset_metadata(shape,store,name='完整查询结果',grain='每行是一条满足筛选和关联条件的结果')
             return {'flow':save_professional_flow(shape,principal,True,dataset_info=info)}
         return {'flow':save_professional_flow(shape,principal,allow_missing)}
 
@@ -849,7 +869,7 @@ def create_router(runtime, identity):
             scope=dataset_info['grain']+'。在已确认范围内交付完整数据集。'
         draft={'title':title,'entry':'goal','object_scope':scope,
                'time_start':today.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
-               'purpose':'生成科研数据集' if dataset_info else '自主数据查询',
+               'purpose':'交付完整查询结果' if dataset_info else '自主数据查询',
                'quality':'完整率' if allow_missing or shape.get('analysis_columns') else '完整',
                'delivery':'汇总' if calculation else '对象级','execution_constraints':policy,
                'cost':'','attachments':[],'service_ids':[dataset_info['id']] if dataset_info and dataset_info['id'] else [],
@@ -877,7 +897,9 @@ def create_router(runtime, identity):
             if shape['sql']!=flow['query_draft']:
                 raise DomainError('数据集方案与已登记的条件不一致，请重新准备',409)
             return shape
-        return professional_shape(flow.get('query_draft'),store,complete_dataset=bool(dataset))
+        shape=professional_shape(flow.get('query_draft'),store,complete_dataset=bool(dataset))
+        rules=(flow.get('draft',{}).get('execution_constraints') or {}).get('cleaning')
+        return bind_cleaning(shape,rules,store)
 
     @router.post('/queries/{flow_id}/confirm')
     @router.post('/professional/{flow_id}/confirm')
@@ -887,13 +909,15 @@ def create_router(runtime, identity):
             raise DomainError('当前查询不在规格确认阶段',409)
         if body.get('confirmed') is not True or body.get('expected_version')!=flow['version']:
             raise DomainError('请刷新后确认本次查询范围',409)
+        checked=current_dataset_query(flow,principal)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
             available=planning_catalog(principal,flow.get('custom_service'))
-            checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in available},
+            intent_shape=compile_intent(flow['semantic_intent'],store,{t['id'] for t in available},
                                    complete_dataset=bool(flow.get('dataset_service')))
-            if not checked or checked['sql']!=flow['query_draft']:raise DomainError('查询意图与草案不一致，请重新理解查询',409)
-        checked=current_dataset_query(flow,principal)
+            if (not intent_shape or intent_shape['sql']!=flow['query_draft']
+                    or intent_shape.get('cleaning')!=checked.get('cleaning')):
+                raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,checked['tables'])
         flow={**flow,'resources':[{**r,'review_status':'human_confirmed'} for r in flow['resources']]}
         with store.atomic():
@@ -967,6 +991,8 @@ def create_router(runtime, identity):
         if flow.get('query_mode') != 'semantic':
             return False
         shape = flow.get('professional_preview') or {}
+        if shape.get('cleaning'):
+            return False
         connected = {table['id'] for table in available if table.get('connected')}
         tables = {table['id'] for table in shape.get('tables', [])}
         if not tables or not tables <= connected:
@@ -1006,7 +1032,7 @@ def create_router(runtime, identity):
             from management.intake.semantic_query import compile_intent
             checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)},
                                    complete_dataset=bool(flow.get('dataset_service')))
-            if not checked or checked['sql']!=shape['sql']:
+            if not checked or checked['sql']!=shape['sql'] or checked.get('cleaning')!=shape.get('cleaning'):
                 raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,shape['tables'])
         confirmed=FieldLibrary(store).confirmed()

@@ -60,6 +60,7 @@
 .service-card-heading {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
 .service-kind {padding:3px 7px;border-radius:5px;background:#eaf1f7;color:#365873;font-size:11px;font-weight:650}
 .service-kind[data-kind="analysis"] {background:#dceefc;color:#1c578c}
+.service-kind[data-kind="cleaning"] {background:#dcf2f1;color:#185d61}
 .service-kind[data-kind="dataset"],.service-kind[data-kind="ready"] {background:#dcf2f1;color:#185d61}
 .service-kind[data-kind="pending"] {background:#f6eee1;color:#805522}
 .service-sharing,.service-state {color:var(--fabric-muted);font-size:12px}

@@ -148,6 +148,72 @@ class SemanticQueryTest(PortalTest):
         self.assertTrue(all(r['review_status']=='pending' for r in f['resources']))
         self.assertEqual(self.finish(f),[[2.0],[1.0]])
 
+    def test_cleaning_precedes_complete_delivery_and_compares_every_output_column(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany('INSERT INTO observations VALUES (?,?,?)',[
+                ('Z',11.0,' 2026/01/01 '), ('Z',11.0,'2026-01-01'),
+                ('Z',11.0,'2026-01-02'), ('Z',None,'   '), ('Z',9.0,'2026年2月3日'),
+            ])
+        request='查询Z组的观测日期和数值，日期去空格并统一日期格式，检查缺失值，整行去重，返回完整结果'
+        intent=self.intent(summary=request,selection='records',
+            outputs=['observations.observed_at','observations.value'],
+            filters=[{'field':'observations.cohort','op':'=','value':'Z'}],
+            order_by=[{'field':'observations.observed_at','direction':'asc'}],limit=200,
+            cleaning=[
+                {'op':'trim','field':'observations.observed_at'},
+                {'op':'date_iso','field':'observations.observed_at'},
+                {'op':'missing_report','field':'observations.value'},
+            ])
+        with patch('management.intake.semantic_query.interpret',return_value=intent):
+            flow=self.post('/api/portal/queries',{'text':request,'auto_execute':True})['flow']
+        self.assertFalse(self.e.store.list('job'))
+        self.assertIsNone(flow['dataset_service']['id'])
+        self.assertTrue(flow['professional_preview']['distinct'])
+        result=self.run_analysis(flow)
+        self.assertEqual(result['notice'],'完整数据集')
+        self.assertEqual(len(result['rows']),4)
+        self.assertCountEqual(result['rows'],[
+            ['2026-01-01',11.0],['2026-01-02',11.0],['',None],['2026-02-03',9.0],
+        ])
+        with closing(sqlite3.connect(self.data/'his.db')) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observations WHERE cohort='Z'").fetchone()[0],5)
+
+    def test_aggregate_uses_cleaned_field_values(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany('INSERT INTO observations VALUES (?,?,?)',[
+                ('Z',2.0,' 2026/01/01 '),('Z',3.0,'2026-01-01'),('Z',999.0,'  '),
+            ])
+        request='统计Z组，删除日期为空的行，统一日期格式，按日期分组并将数值乘以2换算后求和'
+        intent=self.intent(summary=request,selection='analysis',outputs=[],order_by=[],limit=200,
+            filters=[{'field':'observations.cohort','op':'=','value':'Z'}],
+            analysis={'groups':['observations.observed_at'],'measures':[{'op':'sum','field':'observations.value'}]},
+            cleaning=[{'op':'date_iso','field':'observations.observed_at'},
+                      {'op':'drop_missing','field':'observations.observed_at'},
+                      {'op':'scale','field':'observations.value','factor':2}])
+        result=self.run_analysis(self.ask(intent,request))
+        self.assertEqual(result['rows'],[['2026-01-01',2,10.0]])
+
+    def test_complete_query_request_delivers_more_than_the_standard_preview_limit(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany('INSERT INTO observations VALUES (?,?,?)',
+                           [('Z',float(value),'2026-01-01') for value in range(205)])
+        request='查询Z组的全部数值，返回完整结果'
+        intent=self.intent(summary=request,selection='records',
+            filters=[{'field':'observations.cohort','op':'=','value':'Z'}],
+            order_by=[{'field':'observations.value','direction':'asc'}],limit=200)
+        flow=self.ask(intent,request)
+        self.assertIsNone(flow['dataset_service']['id'])
+        result=self.run_analysis(flow)
+        self.assertEqual(result['notice'],'完整数据集')
+        self.assertEqual(result['rows'],[[float(value)] for value in range(205)])
+
+    def test_generic_capabilities_are_available_without_diagnosis_tables(self):
+        directory=self.client.get('/api/portal/services',headers={'X-Demo-Role':'platform'}).json()
+        cards={card['id']:card for card in directory['capabilities']}
+        self.assertEqual(set(cards),{'query','deduplicate','clean','statistics'})
+        self.assertNotIn('诊断',cards['statistics']['description'])
+        self.assertNotIn('糖尿病',cards['statistics']['query_text'])
+
     def test_distinct_rows_use_all_delivered_columns_after_joining(self):
         with closing(sqlite3.connect(self.data/'his.db')) as db, db:
             db.executescript("CREATE TABLE patient (patient_id TEXT PRIMARY KEY, gender TEXT);"

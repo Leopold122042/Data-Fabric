@@ -11,7 +11,7 @@ paths.mic='M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4 M9 
 document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.closest('.sidebar'))el.innerHTML=icon(el.dataset.icon);});
 const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
 const states={awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
-let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,canRegisterDatasetService=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
+let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
 let autoExecutionError=null;
 let fieldChangeTimer=null;
@@ -148,7 +148,7 @@ function ask(initial='',initialService='',datasetDraft={}){
      <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
      <button class="button small query-service-template" id="query-service-template" type="button" title="用所选服务的模板替换查询内容" hidden>使用模板</button>
     </div><div id="dataset-parameters" class="dataset-parameters" hidden></div>
-    <label id="dataset-option" class="mini-check"><input type="checkbox" id="ask-dataset" ${datasetDraft.dataset?'checked':''}>生成科研数据集</label>
+    <label id="dataset-option" class="mini-check"><input type="checkbox" id="ask-dataset" ${datasetDraft.dataset?'checked':''}>返回完整结果</label>
     <small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
     <small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
@@ -163,7 +163,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <div id="voice-candidate-list" class="voice-candidate-list"></div>
    </details></div>`:''}
   </form>
-  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">科研数据集与运营统计会先展示流程和口径，等你确认后执行。</p><div id="ask-error" role="alert"></div></section>`;
+  <div class="examples" aria-label="示例问题">${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button">${esc(x)}</button>`).join('')}</div><p class="hint">可在需求中写明去重、清洗、统计和完整交付要求。</p><div id="ask-error" role="alert"></div></section>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
@@ -223,11 +223,11 @@ function ask(initial='',initialService='',datasetDraft={}){
     insertedTemplate=tool?.template||(fixed?tool.name:'');
     question.value=insertedTemplate;
    }
-   serviceHint.textContent=tool?.input_hint||(fixed?'核对服务范围与参数后生成数据集。':'');
+   serviceHint.textContent=tool?.input_hint||(fixed?'核对已保存方案的查询范围与参数。':'');
    serviceHint.hidden=!serviceHint.textContent;
    serviceTemplate.hidden=fixed||!tool?.template;
    question.removeAttribute('aria-invalid');
-   submit.innerHTML=(fixed||$('#ask-dataset').checked&&!selectedService?'准备数据集':'开始查询')+' '+icon('send');
+   submit.innerHTML=(fixed||$('#ask-dataset').checked&&!selectedService?'核对完整结果范围':'开始查询')+' '+icon('send');
    updateSubmission();
   };
   const showServiceOptions=(tools,message='')=>{
@@ -256,8 +256,9 @@ function ask(initial='',initialService='',datasetDraft={}){
    focusField(missingFields(tool)[0]);
   };
   question.addEventListener('input',clearServiceValidation);
-  $('#ask-dataset').onchange=()=>{submit.innerHTML=($('#ask-dataset').checked?'准备数据集':'开始查询')+' '+icon('send');};
-  api('/api/portal/services').then(data=>showServiceOptions(Array.isArray(data.query_tools)?data.query_tools:[]))
+  $('#ask-dataset').onchange=()=>{submit.innerHTML=($('#ask-dataset').checked?'核对完整结果范围':'开始查询')+' '+icon('send');};
+  api('/api/portal/services').then(data=>showServiceOptions(
+    (data.query_tools||[]).filter(tool=>!tool.dataset_service||tool.id===initialService)))
    .catch(()=>showServiceOptions([],'暂时无法读取服务，可用自动选择提交。'));
  }
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{question.value=el.textContent;clearServiceValidation();question.focus();});
@@ -271,7 +272,8 @@ function ask(initial='',initialService='',datasetDraft={}){
    showServiceStatus(serviceSelect.disabled?'正在核对所选服务，请稍候。':'原选服务当前不可调用，请重新选择。');
    return;
   }
-  const missing=fixed?[]:missingFields(currentTool());
+  const capabilityTokens=['【数据范围】','【所需字段】','【字段和规则】','【维度】','【指标及计算方式】'];
+  const missing=fixed?[]:[...missingFields(currentTool()),...capabilityTokens.filter(token=>text.includes(token))];
   if(missing.length){
    showServiceStatus(`请补充 ${missing.join('、')} 后再提交。`);
    question.setAttribute('aria-invalid','true');
@@ -282,7 +284,7 @@ function ask(initial='',initialService='',datasetDraft={}){
    const dataset=fixed||(!selectedService&&$('#ask-dataset')?.checked===true);
    const datasetParameters=fixed?Object.fromEntries([...parameterFields.querySelectorAll('input')]
     .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
-   $('#ask-error').innerHTML=loading(fixed?'正在准备数据集方案…':'正在理解问题并安排步骤…');
+   $('#ask-error').innerHTML=loading(fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
    try{
     const response=await api('/api/portal/queries',{text,...(fixed?{dataset_parameters:datasetParameters}:{provider}),
      auto_execute:!dataset,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
@@ -316,6 +318,46 @@ function ask(initial='',initialService='',datasetDraft={}){
  }).catch(error=>{if(generation!==routeGeneration)return;$('#ai-provider-status').textContent=error.message||'读取 AI 接口失败';});
 }
 const calculationLabels={analysis:'组合统计',row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
+
+function cleaningPreview(f){
+ const shape=f.professional_preview;
+ const rules=shape?.cleaning||[];
+ if(!rules.length)return '';
+ const names=new Map((shape.output_fields||[]).map(field=>[field.id,field.name]));
+ const labels={trim:'去首尾空白',date_iso:'统一为 YYYY-MM-DD',drop_missing:'删除空值所在行',
+  fill_missing:'填补为',scale:'乘以',missing_report:'检查缺失值',flag_outliers:'标记范围外数值'};
+ const instructions=rules.map(rule=>{
+  const field=names.get(rule.field)||catalog.flatMap(table=>table.fields).find(item=>item.id===rule.field)?.name||rule.field;
+  const args=rule.op==='fill_missing'?'「'+String(rule.value)+'」':rule.op==='scale'?String(rule.factor)
+   :rule.op==='flag_outliers'?`（${rule.min} 至 ${rule.max}）`:'';
+  return `<li>${esc(fieldLabel(field))} · ${esc(labels[rule.op]||rule.op)}${esc(args)}</li>`;
+ }).join('');
+ return `<div class="notice operation-summary"><strong>清洗规则</strong><ul>${instructions}</ul>
+  <p>${shape.calculation?'规则应用于统计前的明细。':'规则应用于本次查询结果，去重比较处理后的输出列。'}源数据保持原样。</p></div>`;
+}
+
+function resultCleaning(f,columns,rows){
+ const fields=f.professional_preview?.output_fields||[];
+ const rules=f.professional_preview?.cleaning||[];
+ const reports=[];
+ const outliers=new Map();
+ if(fields.length!==columns.length)return {reports,outliers};
+ for(const rule of rules){
+  if(!['missing_report','flag_outliers'].includes(rule.op))continue;
+  const index=fields.findIndex(field=>field.id===rule.field);
+  if(index<0||!columns[index]||!(columns[index]===fields[index].name||columns[index]===fields[index].name+'_'+index))continue;
+  const label=fieldLabel(fields[index].name);
+  if(rule.op==='missing_report'){
+   const count=rows.filter(row=>row[index]==null||typeof row[index]==='string'&&!row[index].trim()).length;
+   reports.push(`${label} · ${count} 个缺失值`);
+  }else{
+   const outside=value=>typeof value==='number'&&(value<rule.min||value>rule.max);
+   outliers.set(index,outside);
+   reports.push(`${label} · ${rows.filter(row=>outside(row[index])).length} 个数值超出 ${rule.min} 至 ${rule.max}`);
+  }
+ }
+ return {reports,outliers};
+}
 const calculationLabel=f=>calculationLabels[f.professional_preview?.calculation?.kind];
 const cohortLabels={diabetes_all:'糖尿病（ICD‑10 E10–E14）',diabetes_type2:'2 型糖尿病（ICD‑10 E11）',diabetes_type1:'1 型糖尿病（ICD‑10 E10）',
  diagnosis:'Doris 诊断数据集',lab:'Doris 检验数据集'};
@@ -474,7 +516,6 @@ function applyFlowResponse(response){
  flow=response.flow;
  demand=response.demand;
  canRecount=response.can_recount===true;
- canRegisterDatasetService=response.can_register_dataset_service===true;
 }
 function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(result.flow.state!==flow.state||result.flow.version!==flow.version){applyFlowResponse(result);renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
 function renderFlow(){
@@ -488,7 +529,7 @@ function renderFlow(){
  const briefText=assistantService
   ?f.assistant_plan?.summary||f.draft?.object_scope||'正在核对请求和可用服务。'
   :(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope
-   :f.professional_preview?(dataset?'按以下筛选条件及关联口径生成数据集。':`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`)
+   :f.professional_preview?(dataset?'按以下筛选条件和关联返回完整记录。':`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`)
     :f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`
      :f.draft?.object_scope||'正在核对查询内容与可用数据。';
  const guidanceStates=['awaiting_chain_confirmation','waiting_manual_spec_confirmation','awaiting_plan_confirmation','attention','waiting_field_classification'];
@@ -503,17 +544,17 @@ function renderFlow(){
  const confirmedHtml=confirmed.length&&['awaiting_chain_confirmation','attention'].includes(f.state)
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
  const queryPage=f.query_mode==='professional'&&!dataset?.id?'query':'ask';
- const datasetSummary=dataset?`<div class="chips"><span class="chip">${icon('database')}${esc(dataset.name||'科研数据集')}</span>${dataset.grain?`<span class="chip">数据粒度 ${esc(dataset.grain)}</span>`:''}</div>`:'';
+ const datasetSummary=dataset?`<div class="chips"><span class="chip">${icon('database')}${esc(dataset.id?dataset.name||'已保存的交付方案':'完整查询结果')}</span>${dataset.grain?`<span class="chip">数据粒度 ${esc(dataset.grain)}</span>`:''}</div>`:'';
  const headingAction=custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
- $('#main').innerHTML=heading(custom?.name||(dataset?'科研数据集':f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
  if(dataset&&f.state==='query_failed'&&/上限|超过|缩小/.test(f.query_error||'')){
   host.innerHTML=`${errorBox(f.query_error)}<p>可用更短的日期范围或按科室分批执行。</p><div class="actions">
    <button class="button primary" id="dataset-revise">调整取数范围</button></div>`;
   $('#dataset-revise').onclick=()=>{
-   if(f.query_draft){builder.dataset=true;builder.sqlOverride=f.query_draft;go('query');}
+   if(f.query_mode==='professional'&&f.query_draft&&!dataset.id){builder.dataset=true;builder.sqlOverride=f.query_draft;go('query');}
    else reviseAsk(f);
   };
   return;
@@ -555,7 +596,7 @@ function renderFlow(){
     <p>本次交付上限 ${esc(dataset.max_rows)} 条，超出时请调整范围。</p></div>`
     :aggregate?aggregateServiceReview(f)
      :steps.length?`<div class="notice operation-summary"><strong>安排的步骤</strong><ol>${steps.map(step=>`<li>${esc(step.label)}</li>`).join('')}</ol></div>`:'';
-   host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并生成数据集':aggregate?'确认并执行统计':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?'修改服务参数':'修改需求')}</button></div>`;
+   host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并查询':aggregate?'确认并执行统计':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?'修改服务参数':'修改需求')}</button></div>`;
    button('confirm-intent',async()=>{
     const response=await queryAction(f.id,'execute',{expected_version:f.version,confirmed:true});
     captureAutoExecutionError(response);
@@ -566,9 +607,9 @@ function renderFlow(){
   }
   const tableNames=(f.professional_preview?.tables||[]).map(table=>catalog.find(t=>t.id===table.id)?.label||table.name||table);
   const level=currentAccess().principal?.level||1;
-  const quality=f.draft?.execution_constraints?.quality_min_complete===0
+  const quality=f.draft?.execution_constraints?.quality_min_complete===0&&!f.professional_preview?.cleaning?.length
    ?'<p>空值按数据源的实际结果保留，以「—」显示。</p>':'';
-  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>${dataset?'请核对数据集的范围与输出字段，平台按本次授权交付。':'字段库中的现有字段已统一确认；这次只需确认查询意图。确认后平台会自动按你的权限执行。'}</p></div><div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并生成数据集':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?.id?'修改服务参数':'修改需求')}</button></div>`;
+  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>${dataset?'请核对查询范围与输出字段，平台按本次授权交付完整结果。':'请核对查询口径。确认后平台按你的权限执行。'}</p></div>${cleaningPreview(f)}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并查询':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?.id?'修改服务参数':'修改需求')}</button></div>`;
   button('confirm-intent',async()=>{const result=await api('/api/portal/queries/'+encodeURIComponent(f.id)+'/execute',{expected_version:f.version,confirmed:true});await useFlow(result.flow);});
   $('#revise').onclick=()=>{if(queryPage==='query'){builder.dataset=Boolean(dataset);builder.sqlOverride=f.query_draft;go('query');}else reviseAsk(f);};return;
  }
@@ -663,7 +704,9 @@ async function readResult(gen,expectedDelivery=null){
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
-  $('#flow-content').innerHTML=flow.dataset_service?'<p>数据集已生成。以下为本次授权范围内的交付结果。</p>':'<p>查询已完成。以下为本次授权范围内的实际返回结果。</p>';
+  $('#flow-content').innerHTML=result.result?.notice==='完整数据集'
+   ?'<p>已完成查询。以下是本次授权范围内的完整匹配结果。</p>'
+   :'<p>查询已完成。以下为本次授权范围内的实际返回结果。</p>';
   renderResult();
  }catch(error){
   if(gen!==routeGeneration)return;
@@ -673,7 +716,7 @@ async function readResult(gen,expectedDelivery=null){
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
 }
 
-async function downloadResultFile(flowId,deliveryId,dataset=false){
+async function downloadResultFile(flowId,deliveryId){
  const params=new URLSearchParams({delivery_id:deliveryId});
  const response=await fetch('/api/portal/queries/'+encodeURIComponent(flowId)+'/download?'+params,
   {headers:headers(),cache:'no-store'});
@@ -685,7 +728,7 @@ async function downloadResultFile(flowId,deliveryId,dataset=false){
  const fileUrl=URL.createObjectURL(await response.blob());
  const file=document.createElement('a');
  file.href=fileUrl;
- file.download=dataset?'科研数据集.xlsx':'查询结果.xlsx';
+ file.download='查询结果.xlsx';
  file.click();
  setTimeout(()=>URL.revokeObjectURL(fileUrl),1000);
 }
@@ -742,6 +785,7 @@ async function showResultCode(dialog, url, expiresAt){
 }
 function renderResult(){
  const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];
+ const {reports,outliers}=resultCleaning(flow,columns,original);
  const dataset=flow.dataset_service;
  const completeDataset=Boolean(dataset)&&result.notice==='完整数据集'&&!result.suppressed;
  const service=isAssistantService(flow),calculation=calculationLabels[result.calculation];
@@ -808,15 +852,15 @@ function renderResult(){
    `<th aria-sort="none"><button data-sort="${i}" title="按${esc(resultLabel(columns[i]))}排序">${esc(resultLabel(columns[i]))}<span aria-hidden="true">↕</span></button></th>`
   ).join('')}</tr></thead><tbody></tbody></table></div></section>`).join('');
  $('#results').innerHTML=`<section class="panel result-panel">
-  <div class="result-head"><div><h2>${dataset?'科研数据集预览':'查询结果预览'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small></div>
+  <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small></div>
    <div class="result-tools"><input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
-    ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}${dataset?'下载数据集 XLSX':'下载表格'}</button>`:''}
-    ${dataset&&(delivery.can_register_dataset_service??canRegisterDatasetService)===true?`<button id="save-dataset-service" class="button small">${icon('plus')}保存为数据集服务</button>`:''}
+    ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
     ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
    </div></div>
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
+  ${reports.length?`<div class="result-sources"><strong>本次交付结果的质量检查</strong>${reports.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${snapshotLines.length?`<div class="result-sources">${snapshotLines.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${skipped.length?`<p class="result-sources">${esc(skipped.join('、'))}已跳过，因为上一步没有返回所需记录。</p>`:''}
   ${tables}<div id="empty-result" class="empty" hidden></div>
@@ -829,7 +873,7 @@ function renderResult(){
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
   <dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
-  <dialog id="dataset-service-dialog" class="result-code-dialog dataset-service-dialog" aria-labelledby="dataset-service-title"></dialog>`;
+`;
  function paint(){
   const query=$('#result-search').value.toLocaleLowerCase();
   filtered=original.filter(row=>row.some(value=>String(displayValue(value)??'').toLocaleLowerCase().includes(query)));
@@ -854,7 +898,8 @@ function renderResult(){
     :paginate?filtered.slice(previewPage*previewSize,(previewPage+1)*previewSize):filtered;
    section.hidden=grouped&&!rows.length;
    section.querySelector('tbody').innerHTML=rows.map(row=>`<tr>${group.indices.map(i=>
-    `<td>${row[i]==null?'<span title="缺失值">—</span>':esc(displayValue(row[i]))}</td>`
+    `<td>${row[i]==null?'<span title="缺失值">—</span>':outliers.get(i)?.(row[i])
+      ?`<mark title="超出已确认范围">${esc(displayValue(row[i]))}</mark>`:esc(displayValue(row[i]))}</td>`
    ).join('')}</tr>`).join('');
   });
   $('#result-count').textContent=resultStatus(query);
@@ -900,61 +945,23 @@ function renderResult(){
   if(!['http:','https:'].includes(url.protocol))throw Error('平台未返回有效的下载链接');
   await showResultCode(dialog,url,link.expires_at);
  });
- button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id,Boolean(dataset)));
+ button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id));
  button('save-custom-service',async()=>{
   await queryAction(flow.id,'custom-service',{expected_version:flow.version});
   location.assign('/user/services?view=mine');
  });
- const saveDataset=$('#save-dataset-service');
- if(saveDataset)saveDataset.onclick=()=>showDatasetServiceForm(flow);
-}
-function showDatasetServiceForm(currentFlow){
- const dialog=$('#dataset-service-dialog');
- dialog.innerHTML=`<form><h2 id="dataset-service-title">保存为数据集服务</h2>
-  <p>保存查询口径和字段，生成供管理员审核发布的服务草稿。</p>
-  <label>服务名称<input class="field-input" name="name" maxlength="100" required></label>
-  <label>用途说明<textarea class="field-input" name="description" rows="2" maxlength="800" required></textarea></label>
-  <label>一行代表什么<input class="field-input" name="grain" maxlength="180" value="${esc(currentFlow.dataset_service?.grain)}" placeholder="例如，一次就诊" required></label>
-  <label class="mini-check"><input type="checkbox" name="adjustable">允许调用者调整已登记的筛选条件</label>
-  <p id="save-dataset-status" role="alert"></p>
-  <div class="result-code-actions"><button type="button" class="button" data-close>取消</button>
-   <button class="button primary" type="submit">保存草稿</button></div></form>`;
- const form=dialog.querySelector('form');
- form.querySelector('[data-close]').onclick=()=>dialog.close();
- form.onsubmit=async event=>{
-  event.preventDefault();
-  const status=dialog.querySelector('#save-dataset-status');
-  const submit=form.querySelector('button[type="submit"]');
-  const fields=new FormData(form);
-  const payload=Object.fromEntries(['name','description','grain'].map(key=>[key,fields.get(key).trim()]));
-  if(Object.values(payload).some(value=>!value)){status.textContent='请填写服务名称、用途和行粒度。';return;}
-  submit.disabled=true;
-  status.textContent='正在保存…';
-  try{
-   await queryAction(currentFlow.id,'dataset-service',{...payload,adjustable:fields.has('adjustable')});
-   if(!dialog.isConnected)return;
-   dialog.innerHTML=`<h2 id="dataset-service-title">服务草稿已保存</h2>
-    <p>可在「我的服务」查看草稿。审核发布后，就能再次生成数据集。</p>
-    <div class="result-code-actions"><a class="button" href="/user/services?view=mine">查看我的服务</a>
-     <button type="button" class="button" data-close>关闭</button></div>`;
-   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-  }catch(error){
-   status.textContent=error.message;
-   submit.disabled=false;
-  }
- };
- dialog.showModal();
 }
 const quote=value=>'"'+String(value).replaceAll('"','""')+'"';
 function builderTables(){return [catalog.find(t=>t.id===builder.table),catalog.find(t=>t.id===builder.join)].filter(Boolean);}
 function builderFields(){return builderTables().flatMap((t,i)=>t.fields.map(f=>({...f,table:t,alias:i?'j':'t'})));}
-function buildSQL(){if(builder.sqlOverride!==null)return builder.sqlOverride;const tables=builderTables(),fields=builderFields(),ref=id=>{const f=fields.find(f=>f.id===id);return f?`${f.alias}.${quote(f.name)}`:null;};if(!tables.length||!builder.fields.length)return '';const outputs=builder.fields.map(ref).filter(Boolean);let sql='SELECT '+outputs.join(', ')+'\nFROM '+quote(tables[0].name)+' t';if(tables[1])sql+='\nJOIN '+quote(tables[1].name)+' j ON t."patient_id" = j."patient_id"';const filters=builder.filters.filter(f=>ref(f.field)&&String(f.value).trim());if(filters.length)sql+='\nWHERE '+filters.map(f=>ref(f.field)+" = '"+String(f.value).replaceAll("'","''")+"'").join('\n  AND ');if(builder.order&&ref(builder.order))sql+='\nORDER BY '+ref(builder.order)+' '+builder.direction.toUpperCase();return builder.dataset?sql:sql+'\nLIMIT '+builder.limit;}
+function buildSQL(){if(builder.sqlOverride!==null)return builder.sqlOverride;const tables=builderTables(),fields=builderFields(),ref=id=>{const f=fields.find(f=>f.id===id);return f?`${f.alias}.${quote(f.name)}`:null;};if(!tables.length||!builder.fields.length)return '';const outputs=builder.fields.map(ref).filter(Boolean);let sql='SELECT '+(builder.distinct?'DISTINCT ':'')+outputs.join(', ')+'\nFROM '+quote(tables[0].name)+' t';if(tables[1])sql+='\nJOIN '+quote(tables[1].name)+' j ON t."patient_id" = j."patient_id"';const filters=builder.filters.filter(f=>ref(f.field)&&String(f.value).trim());if(filters.length)sql+='\nWHERE '+filters.map(f=>ref(f.field)+" = '"+String(f.value).replaceAll("'","''")+"'").join('\n  AND ');if(builder.order&&ref(builder.order))sql+='\nORDER BY '+ref(builder.order)+' '+builder.direction.toUpperCase();return builder.dataset?sql:sql+'\nLIMIT '+builder.limit;}
 async function professional(gen){await loadCatalog();if(gen!==routeGeneration)return;$('#main').innerHTML=heading('专业查询','按自己的方式探索数据。选择字段与精确筛选条件，SQL 可展开编辑。')+`<div class="builder"><aside class="data-picker"><h2>数据目录</h2><input type="search" id="table-search" placeholder="搜索数据表…" aria-label="搜索数据表"><div id="table-list"></div></aside><div class="builder-main" id="builder-main"></div></div>`;renderTableList();$('#table-search').oninput=renderTableList;renderBuilder();}
 function renderTableList(){const q=($('#table-search')?.value||'').toLowerCase();const groups={};for(const t of catalog){if(!(t.name+' '+t.source+' '+t.fields.map(f=>f.label).join(' ')).toLowerCase().includes(q))continue;(groups[t.source]??=[]).push(t);}$('#table-list').innerHTML=Object.entries(groups).map(([source,tables])=>`<p class="source-name">${esc(source)}</p>${tables.map(t=>`<button class="table-option ${builder.table===t.id?'selected':''}" data-table="${esc(t.id)}">${icon('table')}<span>${esc(t.name)}</span><small>${t.fields.length}</small></button>`).join('')}`).join('')||'<div class="empty">没有匹配的数据表</div>';document.querySelectorAll('[data-table]').forEach(el=>el.onclick=()=>{if(builder.sqlOverride!==null&&!confirm('切换数据表将重新生成 SQL，继续吗？'))return;builder={table:el.dataset.table,join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:builder.dataset,sqlOverride:null};const t=builderTables()[0];const field=t.fields.find(f=>f.name==='name')||t.fields.find(f=>f.name==='patient_id')||t.fields[0];if(field)builder.filters=[{field:field.id,value:''}];renderTableList();renderBuilder();});}
 function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fields=builderFields();if(!tables.length&&builder.sqlOverride===null){host.innerHTML='<section class="builder-card empty" style="padding:85px 25px">'+icon('database')+'<h2 style="margin-top:18px">从一张数据表开始</h2><p>在左侧选择数据表，再添加字段和筛选条件。</p></section>';return;}
  const options=(selected,empty=false)=>`${empty?'<option value="">不排序</option>':''}${fields.map(f=>`<option value="${esc(f.id)}" ${f.id===selected?'selected':''}>${esc(f.label)}${tables.length>1?' · '+esc(f.table.name):''}</option>`).join('')}`;
- host.innerHTML=`${builder.sqlOverride!==null?'<div class="notice">当前使用编辑后的 SQL。修改可视化选项将重新生成 SQL。</div>':''}<section class="builder-card"><h2><span class="step-number">1</span>选择输出字段</h2><p class="sub">${esc(tables.map(t=>t.name).join(' + ')||'自定义 SQL')} · 最多选择 10 个字段</p><div class="field-grid">${fields.map(f=>`<label class="field-check"><input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id)?'checked':''}><span>${esc(f.label)}<small>${esc(f.name)}</small></span></label>`).join('')}</div>${tables[0]?.fields.some(f=>f.name==='patient_id')?`<label class="settings-row" style="margin-top:20px"><span class="sub" style="margin:0">关联表（可选）</span><select id="join-table" aria-label="关联表"><option value="">不关联</option>${catalog.filter(t=>t.id!==builder.table&&t.fields.some(f=>f.name==='patient_id')).map(t=>`<option value="${esc(t.id)}" ${builder.join===t.id?'selected':''}>${esc(t.name)} · ${esc(t.source)}</option>`).join('')}</select></label>`:''}</section><section class="builder-card"><h2><span class="step-number">2</span>设置精确筛选</h2><p class="sub">至少填写一个条件；多个条件同时成立。数字和文本均可输入。</p><div id="filters">${builder.filters.map((f,i)=>`<div class="filter-row"><select data-filter-field="${i}" aria-label="第${i+1}个筛选字段">${options(f.field)}</select><span class="equal">等于</span><input class="field-input" data-filter-value="${i}" aria-label="第${i+1}个筛选值" placeholder="输入筛选值" value="${esc(f.value)}"><button class="remove" data-remove="${i}" aria-label="删除第${i+1}个筛选条件">×</button></div>`).join('')}</div><button class="button small" id="add-filter">${icon('plus')}添加条件</button></section><section class="builder-card"><h2><span class="step-number">3</span>结果设置</h2><p class="sub">设置排序和交付方式。</p><div class="settings-row"><label>排序字段<select id="sort-field">${options(builder.order,true)}</select></label><label>排序方向<select id="sort-direction"><option value="desc" ${builder.direction==='desc'?'selected':''}>从大到小 / 从新到旧</option><option value="asc" ${builder.direction==='asc'?'selected':''}>从小到大 / 从旧到新</option></select></label><label id="row-limit-setting" ${builder.dataset?'hidden':''}>最多返回<select id="row-limit">${[1,2,5,10,50,100,200].map(n=>`<option ${n===builder.limit?'selected':''}>${n}</option>`).join('')}</select></label></div><label class="mini-check"><input type="checkbox" id="professional-dataset" ${builder.dataset?'checked':''}>生成科研数据集</label><p class="sub dataset-builder-note" id="professional-dataset-note" ${builder.dataset?'':'hidden'}>交付查询范围内的匹配记录。编辑 SQL 时请省略 LIMIT。</p><details class="details" id="sql-details" ${builder.sqlOverride!==null?'open':''}><summary>查看或编辑 SQL</summary><textarea id="sql-editor" class="sql-editor" spellcheck="false" aria-label="查询 SQL">${esc(buildSQL())}</textarea><div class="sql-note"><span>支持目录字段、精确条件、已确认患者关联、排序和 LIMIT。</span><button id="regenerate-sql" class="button small">按可视化重新生成</button></div></details></section><div id="pro-error" role="alert"></div><div class="builder-footer"><small>准备查询只校验方案，不读取数据。</small><button id="preview-query" class="button primary" ${allowed('demand.create')?'':'disabled'}>${icon('arrow')}准备查询</button></div><div id="pro-preview"></div>`;
+ host.innerHTML=`${builder.sqlOverride!==null?'<div class="notice">当前使用编辑后的 SQL。修改可视化选项将重新生成 SQL。</div>':''}<section class="builder-card"><h2><span class="step-number">1</span>选择输出字段</h2><p class="sub">${esc(tables.map(t=>t.name).join(' + ')||'自定义 SQL')} · 最多选择 10 个字段</p><div class="field-grid">${fields.map(f=>`<label class="field-check"><input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id)?'checked':''}><span>${esc(f.label)}<small>${esc(f.name)}</small></span></label>`).join('')}</div>${tables[0]?.fields.some(f=>f.name==='patient_id')?`<label class="settings-row" style="margin-top:20px"><span class="sub" style="margin:0">关联表（可选）</span><select id="join-table" aria-label="关联表"><option value="">不关联</option>${catalog.filter(t=>t.id!==builder.table&&t.fields.some(f=>f.name==='patient_id')).map(t=>`<option value="${esc(t.id)}" ${builder.join===t.id?'selected':''}>${esc(t.name)} · ${esc(t.source)}</option>`).join('')}</select></label>`:''}</section><section class="builder-card"><h2><span class="step-number">2</span>设置精确筛选</h2><p class="sub">至少填写一个条件；多个条件同时成立。数字和文本均可输入。</p><div id="filters">${builder.filters.map((f,i)=>`<div class="filter-row"><select data-filter-field="${i}" aria-label="第${i+1}个筛选字段">${options(f.field)}</select><span class="equal">等于</span><input class="field-input" data-filter-value="${i}" aria-label="第${i+1}个筛选值" placeholder="输入筛选值" value="${esc(f.value)}"><button class="remove" data-remove="${i}" aria-label="删除第${i+1}个筛选条件">×</button></div>`).join('')}</div><button class="button small" id="add-filter">${icon('plus')}添加条件</button></section><section class="builder-card"><h2><span class="step-number">3</span>结果设置</h2><p class="sub">设置排序和交付方式。</p><div class="settings-row"><label>排序字段<select id="sort-field">${options(builder.order,true)}</select></label><label>排序方向<select id="sort-direction"><option value="desc" ${builder.direction==='desc'?'selected':''}>从大到小 / 从新到旧</option><option value="asc" ${builder.direction==='asc'?'selected':''}>从小到大 / 从旧到新</option></select></label><label id="row-limit-setting" ${builder.dataset?'hidden':''}>最多返回<select id="row-limit">${[1,2,5,10,50,100,200].map(n=>`<option ${n===builder.limit?'selected':''}>${n}</option>`).join('')}</select></label></div><label class="mini-check"><input type="checkbox" id="professional-distinct" ${builder.distinct?'checked':''} ${builder.sqlOverride!==null?'disabled title="请在已编辑的 SQL 中使用 SELECT DISTINCT"':''}>按全部输出列去重</label><label class="mini-check"><input type="checkbox" id="professional-dataset" ${builder.dataset?'checked':''}>返回完整结果</label><p class="sub dataset-builder-note" id="professional-dataset-note" ${builder.dataset?'':'hidden'}>交付查询范围内的匹配记录。编辑 SQL 时请省略 LIMIT。</p><details class="details" id="sql-details" ${builder.sqlOverride!==null?'open':''}><summary>查看或编辑 SQL</summary><textarea id="sql-editor" class="sql-editor" spellcheck="false" aria-label="查询 SQL">${esc(buildSQL())}</textarea><div class="sql-note"><span>支持目录字段、精确条件、已确认患者关联、排序和 LIMIT。</span><button id="regenerate-sql" class="button small">按可视化重新生成</button></div></details></section><div id="pro-error" role="alert"></div><div class="builder-footer"><small>准备查询只校验方案，不读取数据。</small><button id="preview-query" class="button primary" ${allowed('demand.create')?'':'disabled'}>${icon('arrow')}准备查询</button></div><div id="pro-preview"></div>`;
  const changed=()=>{builder.sqlOverride=null;$('#sql-editor').value=buildSQL();$('#pro-preview').replaceChildren();};
+ $('#professional-distinct').onchange=event=>{builder.distinct=event.target.checked;changed();};
  $('#professional-dataset').onchange=event=>{
   builder.dataset=event.target.checked;
   $('#row-limit-setting').hidden=builder.dataset;
@@ -975,13 +982,13 @@ function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fi
    const response=await api('/api/portal/professional/preview',{sql,...datasetOption});
    if(!preview.isConnected||dataset!==builder.dataset||sql!==buildSQL())return;
    const scope=dataset
-    ?`筛选并生成数据集。超过 ${response.max_rows} 条时需要缩小查询范围`
+    ?`返回本次全部匹配记录。超过 ${response.max_rows} 条时需要缩小查询范围`
     :response.calculation?'计算汇总值':`筛选，最多返回 ${response.max_rows} 条`;
-   preview.innerHTML=`<div class="answer-card"><h2>${dataset?'数据集方案已准备好':'查询已准备好'}</h2>
+   preview.innerHTML=`<div class="answer-card"><h2>${dataset?'完整结果范围已准备好':'查询已准备好'}</h2>
     <p>从 ${esc(response.tables.join(' + '))} 按 ${response.filters.length} 个条件${scope}。</p>
     <div class="chips">${response.outputs.map(field=>`<span class="chip">${esc(field.label)}</span>`).join('')}</div>
     <details class="details"><summary>核对查询 SQL</summary><pre>${esc(response.sql)}</pre></details>
-    <div class="actions"><button id="save-pro" class="button primary">${dataset?'确认并生成数据集':'确认意图并执行'}</button></div></div>`;
+    <div class="actions"><button id="save-pro" class="button primary">${dataset?'确认并查询':'确认意图并执行'}</button></div></div>`;
    button('save-pro',async()=>{
     const saved=await api('/api/portal/professional',{sql:dataset?sql:response.sql,confirmed:true,...datasetOption});
     const executed=await queryAction(saved.flow.id,'execute',{expected_version:saved.flow.version,confirmed:true});
@@ -996,7 +1003,7 @@ function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fi
 }
 async function renderRoute(askDraft){
  clearTimeout(fieldChangeTimer);
- voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;canRegisterDatasetService=false;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',askDraft);else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}
+ voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',askDraft);else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}
 }
 bindRole();
 try{await ready();const principal=currentAccess().principal||{},name=principal.display_name||principal.username||'当前账户';setText('#identity',name);setText('#avatar',name.slice(0,1));if($('#connection'))$('#connection').innerHTML='<span class="status-dot"></span>工作空间已连接';await renderRoute();}catch(error){setText('#connection','连接暂不可用');$('#main').innerHTML=errorBox(error);}

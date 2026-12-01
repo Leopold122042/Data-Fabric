@@ -10,15 +10,16 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from platform_core.storage import DomainError, new_id
 from management.intake.ollama import IntakeLLM
-from management.intake.professional import professional_shape, workbench_policy
+from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import (DIABETES_COUNTS, DIAGNOSIS, DIABETES_SCOPES,
-    DIABETES_AGE, DIABETES_AGE_OUTPUTS, DORIS_PEOPLE, SUMMARY_TABLES, person_identifier)
+    DIABETES_AGE, DIABETES_AGE_OUTPUTS, DORIS_PEOPLE, SUMMARY_TABLES, person_identifier, person_role)
 from management.intake.diagnosis_statistics import diagnosis_count_choices, diagnosis_request, model_diagnosis_scopes
 from management.catalog.query_links import executable_links, shortest_paths, orient_path, describe_links
 from management.catalog.field_library import FieldLibrary
 from management.intake.field_references import FieldReferenceChoice, FieldReferences, field_choices, named_projection
 from contracts.execution.filters import filter_values, scalar
 from contracts.execution.constraints import ANALYSIS_MEASURES
+from contracts.execution.cleaning import OPERATIONS
 
 
 INTENT_SCHEMA = {'type':'object','additionalProperties':False,
@@ -36,6 +37,10 @@ INTENT_SCHEMA = {'type':'object','additionalProperties':False,
             'direction':{'type':'string','enum':['asc','desc']}}}},
         'limit':{'type':'integer'}, 'questions':{'type':'array','maxItems':3,'items':{'type':'string'}},
         'distinct':{'type':'boolean'},
+        'cleaning':{'type':'array','maxItems':30,'items':{'type':'object','additionalProperties':False,
+            'required':['op','field'],'properties':{'op':{'type':'string','enum':list(OPERATIONS)},
+                'field':{'type':'string'},'value':{'type':['string','number','boolean']},
+                'min':{'type':'number'},'max':{'type':'number'},'factor':{'type':'number'}}}},
         'analysis':{'type':'object','additionalProperties':False,'required':['groups','measures'],
             'properties':{
                 'groups':{'type':'array','maxItems':4,'items':{'type':'string'}},
@@ -74,6 +79,7 @@ summary_scopes 是目录登记的汇总口径。使用这种表统计人数时�
 筛选具体诊断时使用目录登记的诊断编码或名称字段。diagnosis_scopes 是术语参考范围，只有用户意图与口径一致时才能使用。编码或诊断名称有歧义时提供不同范围的可点选选项。找不到可靠编码时可询问是否按原诊断名称查找。去重患者人数需要实际诊断条件与已登记的人员关联，不能用其他诊断汇总或全库人数代替。
 集合使用op=in和数组，例如["E10","E11"]。闭区间使用op=between和两个端点。编码前缀使用op=prefix和前缀文字，value里不写通配符。保留用户指定的上下界及是否包含端点。
 用户要年龄时优先选择目录中由出生日期计算的age_years，age_basis说明是否估算。明细去重比较所有输出列，整行完全相同时合并。保留用户要求的所有输出字段。用于筛选、关联或排序的隐藏字段不参与整行比较。
+应用户要求清洗时用 cleaning，每项有 op 和明确目录字段 field。支持 trim（去首尾空白）、date_iso（统一年月日格式）、missing_report（检查空值）、flag_outliers（按用户确认的 min 和 max 检查范围）、drop_missing、fill_missing（需 value）、scale（需 factor）。只作用于用户返回的明细字段，或组合统计的分组及计算字段。缺失和异常检查在明细结果展示。清洗不改源库。用户笼统要求清洗时先检查缺失和按全部输出列去重；删除、填补、换算和异常判定参数需要有明确依据，未给出时提供选项或问缺失参数。保留原有筛选和关联，清洗后的值参与去重与统计。
 没有指定条数默认200并说明；最近N条必须找到记录自身的时间字段，降序且limit=N；不足N条返回实际记录。
 “最近”必须按具有时间语义的字段排序，绝不能按patient_id等标识符代替时间排序。没有文书时间或就诊关联不能借用其他记录时间排序；询问用户，不能任意选N条。用户明确允许全量无序时移除排序条件。
 性别等枚举值遵循字段定义；没有映射时保留用户原值，不编造编码。
@@ -99,7 +105,8 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
         name=table['name']
         entry={'table':name,'connected':bool(table.get('connected')),
                'fields':[{'name':f['name'],'label':f['label'],'definition':f.get('definition',''),'type':f.get('type','unknown'),
-                          **({'role_hint':'日期或时间'} if temporal_field(f, f.get('label',''),f.get('type','')) else {}),
+                          **({'role_hint':'人员标识'} if person_identifier({'source_id':table.get('source'),'table':name},f)
+                             else {'role_hint':'日期或时间'} if temporal_field(f, f.get('label',''),f.get('type','')) else {}),
                           'ref':name+'.'+f['name']} for f in table['fields']
                          if not tools or f.get('status','confirmed')=='confirmed'],
                'confirmed_links':table.get('confirmed_links',[])}
@@ -153,7 +160,7 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
     if selected_schema:
         if result.get('operation')=='services':
             result.pop('operation')
-        if any(result.get(key) for key in ('entity','outputs','filters','order_by','analysis','distinct')):
+        if any(result.get(key) for key in ('entity','outputs','filters','order_by','analysis','distinct','cleaning')):
             raise PlanRouteConflict()
         if set(result)-selected_schema['properties'].keys():
             raise DomainError('请只返回所选服务的参数、步骤及必要的澄清问题')
@@ -179,14 +186,13 @@ def person_count_field(store, start, required, tables, fields, visible_tables, s
     by_table={t['id']:t for t in tables}
     confirmed=FieldLibrary(store).confirmed()
     candidates=[f for f in fields if f['parent_id'] in by_table and f['id'] in confirmed
-                and person_identifier(by_table[f['parent_id']],f)]
+                and person_identifier(by_table[f['parent_id']],f,confirmed[f['id']])]
     if selected is not None:
         match=next((f for f in candidates if f['id']==selected),None)
         if not match:
             raise DomainError('统计使用的人员标识已变化，请重新确认',409)
         return match
-    main=next((f for name in ('patient_id','person_id','author_id')
-               for f in candidates if f['parent_id']==start and f['name'].casefold()==name),None)
+    main=next((f for f in candidates if f['parent_id']==start),None)
     if main:
         return main
     _,link_fields,edges=executable_links(store,visible_tables)
@@ -206,7 +212,7 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
         from management.intake.analysis import normalize_analysis_intent
         intent=normalize_analysis_intent(intent)
     required={'summary','entity','outputs','filters','order_by','limit','questions'}
-    optional={'selection','guidance','choices','question_keys','join_path','count_field','distinct','execution_preference','analysis'}
+    optional={'selection','guidance','choices','question_keys','join_path','count_field','distinct','execution_preference','analysis','cleaning'}
     if not required<=set(intent) or set(intent)-required-optional:
         raise DomainError('意图结构不完整，须包含对象、输出、条件、排序、条数和问题')
     if not isinstance(intent['summary'], str) or not intent['summary'].strip():
@@ -352,7 +358,58 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
     if not complete_dataset:
         query=query.limit(1 if aggregate and not groups else intent['limit'])
     if ordering:query=query.order_by(*ordering)
-    return professional_shape(query.sql(dialect='duckdb'),store,complete_dataset=complete_dataset)
+    shape=professional_shape(query.sql(dialect='duckdb'),store,complete_dataset=complete_dataset)
+    rules=intent.get('cleaning',[])
+    if not isinstance(rules,list) or any(not isinstance(rule,dict) or not isinstance(rule.get('field'),str) for rule in rules):
+        raise DomainError('请为每项清洗规则指定一个目录字段')
+    resolved=[{**rule,'field':references.resolve(rule['field'])[1]['id']} for rule in rules]
+    return bind_cleaning(shape,resolved,store)
+
+
+COMPLETE_RESULT = re.compile(r'(?:完整(?:的)?(?:查询)?(?:数据集|结果|明细)|全量(?:的)?(?:查询)?(?:数据集|结果|记录|明细)|(?:返回|导出|下载|交付)(?:匹配的|符合条件的)?(?:所有|全部)(?:匹配|符合条件的)?(?:结果|记录|明细|数据集))')
+CLEANING_PHRASES = {
+    'trim':r'去(?:掉|除)?(?:首尾)?空格|首尾空白',
+    'date_iso':r'(?:日期|格式).{0,6}(?:统一|标准化)|统一.{0,8}(?:日期|格式)',
+    'drop_missing':r'删除.{0,10}(?:空值|为空|为空白)|剔除.{0,8}(?:空值|缺失)',
+    'fill_missing':r'填补|补齐空值|用.{1,20}(?:填充|填补)',
+    'scale':r'单位(?:统一|换算)|换算',
+    'missing_report':r'(?:检查|统计|报告).{0,4}(?:缺失值|空值)|(?:缺失值|空值)(?:报告|检查)',
+    'flag_outliers':r'(?:标记|检查|检测).{0,8}异常|异常(?:值标记|检查)',
+}
+
+
+def requested_steps(text):
+    negated = r'(?:不要|无需|不用|不|别|禁止)\s*$'
+    return {operation for operation, pattern in {'clean':'清洗',**CLEANING_PHRASES}.items()
+            if any(not re.search(negated,text[max(0,match.start()-4):match.start()])
+                   for match in re.finditer(pattern,text))}
+
+
+def requests_complete_result(text):
+    return any(not re.search(r'(?:不|不用|不要|无需)(?:返回|导出|下载|交付)?\s*$',text[max(0,match.start()-10):match.start()])
+               for match in COMPLETE_RESULT.finditer(text))
+
+
+def with_requested_cleaning(intent, text, clarifications):
+    if intent.get('questions'):
+        return intent
+    wording='\n'.join([text,*(item['answer'] for item in clarifications)])
+    required=requested_steps(wording)-{'clean'}
+    rules=intent.get('cleaning',[])
+    if (not isinstance(rules,list) or any(not isinstance(item,dict) or not isinstance(item.get('op'),str)
+                                        for item in rules)):
+        raise DomainError('清洗规则需要明确操作、字段及对应参数')
+    planned={item['op'] for item in rules}
+    # Filling or dropping missing values can be accompanied by an explicit
+    # missing report. Mere mention of missing values does not request removal.
+    missing=required-planned
+    if not rules and (required in (set(), {'missing_report'})) and (
+            'clean' in requested_steps(wording) or required) and intent.get('selection','records')=='records':
+        return {**intent,'cleaning':[{'op':'missing_report','field':field} for field in intent.get('outputs',[])]}
+    if missing:
+        raise DomainError('查询方案缺少以下清洗步骤：'+'、'.join(OPERATIONS[op][0] for op in sorted(missing))
+                          +'。请补充字段和参数，或针对缺失参数提问。')
+    return intent
 
 
 def supported_diabetes_services(catalog):
@@ -465,19 +522,34 @@ def people_count_options(catalog):
 
 def people_question(text, catalog):
     question=re.sub(r'\s+','',unicodedata.normalize('NFKC',text)).rstrip('?。!')
-    match=re.fullmatch(rf'{QUERY_VERBS}(?:(HIS|LIS|PACS|EMR|IoT|Doris|OpenAlex)'
-                       rf'(?:(诊断|检验)(?:数据集)?)?(?:中的|的|中)?)?'
+    aliases={}
+    for table in catalog:
+        source=table['source']
+        for label in (source,source.split('-',1)[0],table.get('source_label'),table['name']):
+            alias=re.sub(r'\s+','',str(label or '')).casefold()
+            if alias:
+                aliases.setdefault(alias,set()).add(source)
+    source_pattern='|'.join(re.escape(alias) for alias in sorted(aliases,key=len,reverse=True))
+    target=(rf'(?:(?P<source>{source_pattern})(?P<scope>诊断|检验)?(?:数据集)?(?:中的|的|中)?)?'
+            if aliases else '')
+    match=re.fullmatch(rf'{QUERY_VERBS}{target}'
                        rf'((?:(?:患者|病人|作者)(?:的)?)?{PEOPLE_MEASURE})',question,re.I)
     if not match:
         return None,[]
-    source,clinical_scope,measure=match.groups()
-    source=source.casefold() if source else None
-    source='doris-nju' if source=='doris' else source
+    source=match.groupdict().get('source')
+    clinical_scope=match.groupdict().get('scope')
+    measure=match.groups()[-1]
+    source_ids=aliases.get(source.casefold(),set()) if source else None
+    named_table=any(table['name'].casefold()==source.casefold() for table in catalog) if source else False
     options=[]
     patient_measure='患者' in measure or '病人' in measure
     for dataset,name,label,filters in people_count_options(catalog):
-        is_author=dataset=='openalex'
-        if (source and dataset!=source) or (patient_measure and is_author) or ('作者' in measure and not is_author):
+        table=next(table for table in catalog if (table['source'],table['name'])==(dataset,name))
+        roles={person_role({'source_id':dataset,'table':name},field) for field in table['fields']
+               if field['status']=='confirmed'}
+        is_author='author' in roles and not roles&{'patient','person'}
+        if (source_ids and (dataset not in source_ids or named_table and name.casefold()!=source.casefold())
+                or (patient_measure and is_author) or ('作者' in measure and not is_author)):
             continue
         if clinical_scope and clinical_scope not in label:
             continue
@@ -645,7 +717,7 @@ def with_result_distinct(intent, text, clarifications, complete_dataset):
         if re.search(r'去重|去掉重复|去除重复|删除重复|合并(?:相同|重复)(?:行|记录)',wording):
             return {**intent,'distinct':True}
     # An explicitly requested complete dataset preserves its source grain.
-    return {**intent,'distinct':not complete_dataset}
+    return {**intent,'distinct':not complete_dataset or 'clean' in requested_steps(text)}
 
 
 def legacy_diabetes_choice(flow, catalog):
@@ -735,9 +807,9 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     store=runtime.management.store
     custom_service=custom_service or (existing or {}).get('custom_service')
     complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service'))
-    if complete_dataset:
-        tools=[tool for tool in tools if tool.get('dataset_builtin')]
     requested_service_id=requested_service_id or (existing or {}).get('requested_service_id')
+    if complete_dataset:
+        tools=[tool for tool in tools if requested_service_id and tool.get('dataset_builtin')]
     if requested_service_id:
         tools=[tool for tool in tools if tool['id']==requested_service_id]
         if not tools:
@@ -762,13 +834,15 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         pair=[field['table']+'.'+field['name'] for field in fields]
         for field in fields:
             by_id[field['parent_id']]['confirmed_links'].append(pair)
-    use_preset=selected_intent is None and not clarifications and not requested_service_id and not complete_dataset
-    preset,options=diabetes_details_question(text,catalog,clarifications) if selected_intent is None and not requested_service_id and not complete_dataset else (None,[])
+    cleaning_requested=bool(requested_steps(text) or any(requested_steps(item['answer']) for item in clarifications))
+    allow_preset=not requested_service_id and not complete_dataset and not cleaning_requested
+    use_preset=selected_intent is None and not clarifications and allow_preset
+    preset,options=diabetes_details_question(text,catalog,clarifications) if selected_intent is None and allow_preset else (None,[])
     stop_reason=None
     option_catalog=catalog
     # A bare coding system does not select a diagnosis or add a filter.
     coding_system_only=all(re.fullmatch(r'ICD[\s‑–—-]*10[。 ]*',item['answer'],re.I) for item in clarifications)
-    if selected_intent is None and not preset and not requested_service_id and coding_system_only and not complete_dataset:
+    if selected_intent is None and not preset and allow_preset and coding_system_only:
         diagnosis=diagnosis_request(text,QUERY_VERBS,PEOPLE_MEASURE,PEOPLE_TOTAL)
         if diagnosis:
             def validate_count(intent):
@@ -798,6 +872,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         if not any(table['name'].casefold()==str(selected_intent.get('entity')).casefold() for table in catalog):
             raise DomainError('当前账户可用目录已变化，请重新发起这项统计。',409)
         intent=with_result_distinct(named_projection(selected_intent,text,catalog),text,clarifications,complete_dataset)
+        intent=with_requested_cleaning(intent,text,clarifications)
         try:
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
@@ -815,12 +890,12 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                          if not any(ref.split('.',1)[0] in fixed_cohort_tables for ref in link)]}
                         for table in catalog if table['name'] not in fixed_cohort_tables]
         model_table_ids={table['id'] for table in option_catalog}
-        feedback=('用户选择生成完整科研数据集。优先匹配口径完全一致的已登记数据集服务；否则使用明细 records。'
+        feedback=('用户要求完整查询结果，使用目录明细 records。'
                   '范围内保留全部行，limit 填默认 200。只在字段、关联、粒度或范围会改变结果且缺失时提问。'
                   if complete_dataset else None)
         selected_route=next((route for item in reversed(clarifications) if item.get('decision_key')==PLAN_ROUTE_KEY
                              for route,label in PLAN_ROUTE_LABELS.items() if item.get('answer')==label),None)
-        force_route=selected_route
+        force_route='query' if (cleaning_requested or complete_dataset) and not requested_service_id else selected_route
         previous_proposal=None
         answered={question_key(item['question']) for item in clarifications}
         decided={item['decision_key'] for item in clarifications if item.get('decision_key')}
@@ -865,6 +940,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     from management.intake.analysis import normalize_analysis_intent
                     intent=normalize_analysis_intent(intent)
                 intent=with_result_distinct(named_projection(intent,text,option_catalog),text,clarifications,complete_dataset)
+                intent=with_requested_cleaning(intent,text,clarifications)
                 if str(intent.get('entity','')).casefold() in fixed_cohort_tables:
                     raise DomainError('当前规划引用了固定诊断范围的预汇总视图。请使用目录中的诊断明细字段及人员关联，并保留实际诊断和其他筛选。')
                 intent,options=published_scope_choice(intent,option_catalog,clarifications)
@@ -873,12 +949,16 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     break
                 # The model may identify the fields and still try to delegate a join.
                 intent,shape=try_link_resolution(intent,store,model_table_ids)
-                if not shape or complete_dataset:
+                completed_intent=with_requested_cleaning(intent,text,clarifications)
+                if not shape or complete_dataset or completed_intent!=intent:
+                    intent=completed_intent
                     shape=compile_intent(intent,store,model_table_ids,complete_dataset=complete_dataset)
                 if shape and re.search('多少人|几个人|患者人数|去重人数',text.split('\n')[0]):
                     calculation=shape.get('calculation') or {}
+                    definitions=FieldLibrary(store).confirmed()
                     distinct_people=any(item['op']=='count_distinct' and person_identifier(
-                        store.require('object',calculation['table']),store.require('object',item['field']))
+                        store.require('object',calculation['table']),store.require('object',item['field']),
+                        definitions.get(item['field']))
                         for item in calculation.get('measures',[]))
                     if intent.get('selection')!='count_people' and not distinct_people:
                         raise DomainError('本次要求统计去重人数，请明确患者标识来源并保留筛选范围。')
@@ -976,14 +1056,14 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     if complete_dataset:
         from management.services.datasets import dataset_metadata
 
-        dataset_info={'id':None,'version':None,'name':'科研查询数据集',
+        dataset_info={'id':None,'version':None,'name':'完整查询结果',
                       'grain':'每行是一条满足筛选和关联条件的结果'}
         if shape:
             dataset_info=dataset_metadata(shape,store,name=dataset_info['name'],grain=dataset_info['grain'])
     draft={'title':text.split('\n')[0][:80],'entry':'goal','object_scope':intent['summary'],
         'time_start':now.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
-        'purpose':'生成科研数据集' if complete_dataset else '按用户需求查询数据',
-        'quality':'完整率' if complete_dataset or (shape and shape.get('analysis_columns')) else '完整',
+        'purpose':'交付完整查询结果' if complete_dataset else '按用户需求查询数据',
+        'quality':'完整率' if complete_dataset or (shape and (shape.get('analysis_columns') or shape.get('cleaning'))) else '完整',
         'delivery':'汇总' if shape and shape.get('calculation') else '对象级',
         'execution_constraints':policy,'cost':'','attachments':[],'service_ids':[],
         'query_draft':shape['sql'] if shape else None}

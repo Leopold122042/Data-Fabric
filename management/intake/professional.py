@@ -6,6 +6,7 @@ from management.intake.calculations import (person_identifier, summary_count_kin
 from management.catalog.query_links import MAX_JOIN_TABLES, executable_links, describe_links
 from contracts.execution.constraints import DATASET_MAX_ROWS, QUERY_MAX_ROWS
 from contracts.execution.filters import filter_values
+from contracts.execution.cleaning import REPORTS, normalize_cleaning
 
 
 def professional_shape(sql, store, *, complete_dataset=False):
@@ -110,7 +111,7 @@ def professional_shape(sql, store, *, complete_dataset=False):
                 and not any(value for key,value in aggregate.this.args.items() if key!='expressions')):
             measure_field = resolve(aggregate.this.expressions[0])
             measure_table=next(table for table in tables if table['id']==measure_field['parent_id'])
-            if not person_identifier(measure_table,measure_field):
+            if not person_identifier(measure_table,measure_field,definitions.get(measure_field['id'])):
                 raise DomainError('去重人数需要已确认的人员标识；可另选统计记录数')
             kind = 'person_count'
         elif isinstance(aggregate, exp.Max):
@@ -244,11 +245,30 @@ def workbench_policy(shape, allow_missing=False):
                          and (item.get('source_classification')!='health' or item.get('operation')=='count_distinct')
                          for item in shape['analysis_columns'])
     common={'time_field':None,'circulation_modes':['download' if file_allowed else 'controlled_compute'],
-            'quality_min_complete':0 if allow_missing or shape.get('analysis_columns') else 1,'max_rows':shape['max_rows'],
+            'quality_min_complete':0 if allow_missing or shape.get('analysis_columns') or shape.get('cleaning') else 1,
+            'max_rows':shape['max_rows'],
             'min_group_size':0}
+    if shape.get('cleaning'):
+        common['cleaning']=shape['cleaning']
     if calculation:
         return {**common,'scope':{'kind':'aggregate_lookup','filters':shape['filters'],'all_rows':not shape['filters']},
                 'output_mode':'aggregate','calculation':calculation}
     return {**common,'scope':{'kind':'lookup','filters':shape['filters']},'output_mode':'object',
             **({'complete_dataset':True} if shape.get('complete_dataset') else {}),
             'field_outputs':[f['id'] for f in shape['output_fields']]}
+
+
+def bind_cleaning(shape, rules, store):
+    if not rules:
+        return shape
+    calculation = shape.get('calculation')
+    fields = {field['id']:field for field in shape['output_fields']}
+    if calculation:
+        if calculation['kind'] != 'analysis':
+            raise DomainError('请指定需要先清洗的分组字段或计算字段，再生成组合统计')
+        ids = calculation['groups']+[item['field'] for item in calculation['measures']]
+        fields = {oid:store.require('object',oid) for oid in dict.fromkeys(ids)}
+    checked = normalize_cleaning(rules, fields)
+    if calculation and any(rule['op'] in REPORTS for rule in checked):
+        raise DomainError('缺失和异常检查需要展示明细中的字段。请先检查明细，或明确统计前的转换规则。')
+    return {**shape,'cleaning':checked}

@@ -259,9 +259,12 @@ def create_field_plan(runtime,flow,specification,actor):
     approved_ids=[item['id'] for item in flow.get('resources',[])
         if item.get('review_status')=='human_confirmed']
     if flow.get('query_mode') in ('professional','semantic'):
-        from management.intake.professional import professional_shape
+        from management.intake.professional import bind_cleaning, professional_shape
         shape=professional_shape(spec_body.get('query_draft'),runtime.management.store,
                                  complete_dataset=complete_dataset)
+        shape=bind_cleaning(shape,policy.get('cleaning'),runtime.management.store)
+        if shape.get('cleaning')!=(flow.get('professional_preview') or {}).get('cleaning'):
+            raise DomainError('清洗规则与已确认查询不一致，请重新确认',403)
         if not {table['id'] for table in shape['tables']}<=set(approved_ids):
             raise DomainError('专业查询表尚未确认',409)
     else:

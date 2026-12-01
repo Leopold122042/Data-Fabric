@@ -12,6 +12,7 @@ from contracts.execution.constraints import fingerprint
 from management.catalog.field_library import FieldLibrary
 from management.catalog.query_links import executable_links
 from management.intake.assistant_services import SERVICE_STEPS_SCHEMA, available_tools, validate_proposal
+from contracts.execution.cleaning import OPERATIONS
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.field_references import field_ref, map_field_references, table_name
 from management.intake.flow import IntakeFlow
@@ -201,7 +202,8 @@ def _proposal_shape(proposal,snapshot,scope,tools):
     calculation=shape.get('calculation')
     outputs=([item['label'] for item in shape['analysis_columns']] if shape.get('analysis_columns')
              else [CALCULATION_LABELS[calculation['kind']]] if calculation else [field['name'] for field in shape['output_fields']])
-    method=[]
+    method=[store.require('object',rule['field'])['name']+' · '+OPERATIONS[rule['op']][0]
+            for rule in shape.get('cleaning',[])]
     if calculation and calculation['kind']=='person_count':
         person=store.require('object',calculation['field'])
         method.append('按 '+person['table']+'.'+person['name']+' 去重计数')
@@ -321,6 +323,8 @@ class ServiceDiscovery:
                 'analysis 为 {groups:字段数组,measures:[{op:avg|sum|min|max|count_distinct,field:字段}]}。'
                 '字段全部使用目录 ref。分类字段和数值字段可以组合生成分组计数或数值汇总。明确使用现有范围的汇总允许 filters=[]。'
                 '明细要有合法筛选，缺筛选具体值时在 gap 说明。dataset 只用 records，limit=200。'
+                '需要清洗时，在 description 写清规则，intent.cleaning 按实际返回字段或统计字段列出操作。'
+                '只建议能由目录确认的规则。不要猜测填充值、单位换算倍数或异常范围。'
                 'modules 只能用 tools 中已登记模块，每个步骤含 id,service_id,arguments,outputs。'
                 'arguments 是 {name,value} 或 {name,from_step,column,row}。modules 的 intent=null。'
                 '不涉及模块时 steps=[]。缺少患者映射、时间字段或确认的计算口径时，保留已知原样字段，'

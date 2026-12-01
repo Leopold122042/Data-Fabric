@@ -5,6 +5,7 @@ from pathlib import Path
 import medsim
 from platform_core.storage import DomainError,new_id
 from execution.query.expressions import compile_expression,mapping_expression
+from execution.query.cleaning import Cleaning
 from execution.security.output_policy import field_type,field_classification
 from contracts.execution.constraints import COMPLETE_DATASET_NOTICE, DATASET_MAX_ROWS, QUERY_MAX_ROWS, validate_calculation
 from management.intake.calculations import person_identifier, summary_count_kind, SUMMARY_SCOPES, validate_summary_scope
@@ -14,7 +15,7 @@ from contracts.execution.filters import bind_filter, filter_values
 def quote(value):return '"'+str(value).replace('"','""')+'"'
 
 
-def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit):
+def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit, cleaning, bound):
     """Choose a fact row once per group, even when the join produces several matches."""
     base_field = next(fid for fid,field in fields.items() if field['parent_id']==calculation['table'])
     base_alias = locations[base_field].split('.')[0]
@@ -22,8 +23,8 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     measures = calculation['measures']
     measure_ids = list(dict.fromkeys(item['field'] for item in measures))
     joined = [base_alias+'.rowid AS base_row']
-    joined.extend(f'{locations[fid]} AS g{i}' for i,fid in enumerate(groups))
-    joined.extend(f'{locations[fid]} AS m{i}' for i,fid in enumerate(measure_ids))
+    joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS g{i}' for i,fid in enumerate(groups))
+    joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS m{i}' for i,fid in enumerate(measure_ids))
     group_names = [f'g{i}' for i in range(len(groups))]
     selected = [f'{alias} AS {quote(fields[fid]["name"])}' for alias,fid in zip(group_names,groups)]
     selected.append('COUNT(*) AS count')
@@ -158,9 +159,12 @@ class Queries:
                             or (item['op']!='count_distinct' and (field_type(field) not in ('integer','number')
                                 or field_classification(field)=='identifier'))):
                         raise DomainError('统计量必须使用基础表内适用的已分类字段')
-            if calculation['kind']=='person_count' and not (measure and measure['parent_id']==table['id']
-                                                            and person_identifier(table,measure)):
-                raise DomainError('去重人数需要已确认的人员标识字段')
+            if calculation['kind']=='person_count':
+                from management.catalog.field_library import FieldLibrary
+
+                definition=FieldLibrary(self.management.store).confirmed().get(calculation['field'])
+                if not (measure and measure['parent_id']==table['id'] and person_identifier(table,measure,definition)):
+                    raise DomainError('去重人数需要已确认的人员标识字段')
             if calculation['kind'] in SUMMARY_SCOPES and not (measure and summary_count_kind(table,measure)==calculation['kind']):
                 raise DomainError('人数汇总仅可使用已登记的汇总视图')
             data['calculation']=calculation
@@ -310,6 +314,10 @@ class Queries:
         calculation=view.get('calculation')
         analytic=(calculation or {}).get('kind')=='analysis'
         complete_dataset=view.get('complete_dataset') is True
+        cleaning_rules=constraints.get('cleaning',[])
+        if cleaning_rules and ((calculation and calculation['kind']!='analysis')
+                               or view.get('projections') or view.get('pseudonymize_fields')):
+            raise DomainError('清洗需要明确绑定本次输出或组合统计使用的目录字段',403)
         requested_limit=view.get('row_limit')
         if complete_dataset != (constraints.get('complete_dataset') is True):
             raise DomainError('视图的数据集完整交付要求与授权查询条件不一致',403)
@@ -338,6 +346,9 @@ class Queries:
                 sources.append(chosen)
         from execution.security.output_policy import view_output_policy,sensitive_output_allowed
         fields_by_id={f['id']:f for _,_,_,fields in sources for f in fields}
+        cleaning_fields=(calculation['groups']+[item['field'] for item in calculation['measures']]
+                         if analytic else view.get('output_fields',view['fields']))
+        cleaning=Cleaning(cleaning_rules,cleaning_fields,fields_by_id)
         output_policy=view_output_policy(view,fields_by_id)
         required={c['field'] for c in constraints.get('filters',[])}|({constraints['time_field']} if constraints.get('time_field') else set())
         if not required<=set(view['field_versions']):raise DomainError('查询缺少执行条件字段',403)
@@ -425,7 +436,7 @@ class Queries:
                     remote_order=[]
                     remote_limit=source_budget+1
                     if (mode=='object' and len(sources)==1 and requested_limit
-                            and not view.get('distinct') and not complete_dataset):
+                            and not view.get('distinct') and not complete_dataset and not cleaning_rules):
                         remote_order=[(byid[item['field']]['name'],item['direction'],item['nulls_first'])
                                       for item in view.get('order_by',[])]
                         remote_limit=requested_limit
@@ -479,8 +490,10 @@ class Queries:
             names=[name if names.count(name)==1 else name+'_'+str(i) for i,name in enumerate(names)]
             if mode=='aggregate':names=['count_group' if name=='count' else name for name in names]
             bound=[]
-            output_expressions=[compile_expression(
-                projections.get(oid,{'expression':{'field':oid}})['expression'],locations,bound) for oid in selected]
+            predicates.extend(cleaning.exclusions(locations))
+            output_expressions=[cleaning.expression(oid,compile_expression(
+                projections.get(oid,{'expression':{'field':oid}})['expression'],locations,bound),bound)
+                for oid in selected] if not analytic else []
             projection=[expr+' AS '+quote(name) for expr,name in zip(output_expressions,names)]
             metric='COUNT(*)'
             if calculation and calculation['kind']=='person_count':
@@ -493,8 +506,8 @@ class Queries:
             order_by=view.get('order_by',[])
             ordering=','.join(locations[item['field']]+' '+item['direction'].upper()+
                 (' NULLS FIRST' if item['nulls_first'] else ' NULLS LAST') for item in order_by)
-            ordered_distinct=(mode=='object' and view.get('distinct')
-                              and any(item['field'] not in selected for item in order_by))
+            ordered_distinct=(mode=='object' and view.get('distinct') and order_by
+                              and (cleaning_rules or any(item['field'] not in selected for item in order_by)))
             sql='SELECT '+('DISTINCT ' if view.get('distinct') and not ordered_distinct else '')+','.join(projection)+' FROM '+tables+(' WHERE '+' AND '.join(predicates) if predicates else '')
             if mode=='aggregate':sql+=(' GROUP BY '+','.join(str(i+1) for i in range(len(selected))) if selected else '')+' HAVING '+metric+' >= '+str(int(min_group))
             if ordered_distinct:
@@ -506,7 +519,8 @@ class Queries:
                 sql+=' ORDER BY '+ordering
             sql+=' LIMIT '+str(row_budget+1 if complete_dataset else requested_limit or QUERY_MAX_ROWS+1)
             if analytic:
-                sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201)
+                sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201,
+                                 cleaning,bound)
             physical_plan=con.execute('EXPLAIN '+sql,bound).fetchall()[-1][-1]
             import threading
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()
