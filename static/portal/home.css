@@ -1,0 +1,344 @@
+/* The /user overview uses Lingzhi's shared tokens with the portal base stylesheet. */
+.qj-home {
+  --qj-home-rail: 212px;
+  --rail-motion: 0s;
+  --rail-fade: 0s;
+  --rail-enter: 0s;
+  --rail-ease: cubic-bezier(.4, 0, .2, 1);
+  --qj-home-gutter: clamp(24px, 2.6vw, 42px);
+  --ink: var(--qj-text);
+  --muted: var(--qj-muted);
+  --line: var(--qj-border);
+  --accent: var(--qj-brand);
+  color: var(--qj-text);
+  background: var(--qj-canvas);
+  font: 400 var(--qj-size-ui)/1.55 var(--qj-font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.qj-home.sidebar-motion-ready {
+  --rail-motion: 320ms;
+  --rail-fade: 140ms;
+  --rail-enter: 100ms;
+}
+.qj-home .sidebar-toggle svg path:last-child {transition: transform var(--rail-motion) var(--rail-ease)}
+.qj-home :is(a, button, summary):focus-visible {outline: 2px solid var(--qj-brand); outline-offset: 3px}
+.qj-home .app {display: grid; grid-template-columns: var(--qj-home-rail) minmax(0, 1fr)}
+.qj-home .body {display: flex; flex-direction: column; min-width: 0; margin: 0}
+.qj-home #main {
+  width: 100%; max-width: 1580px; min-height: 0;
+  margin: 0 auto; padding: 30px var(--qj-home-gutter) 26px;
+}
+.qj-home .page-footer {
+  flex-wrap: wrap; gap: 4px 12px;
+  margin: 0 var(--qj-home-gutter); padding: 12px 0;
+  border-color: var(--qj-border); color: var(--qj-muted);
+  font-size: var(--qj-size-meta);
+}
+.qj-home .sidebar {
+  position: sticky; top: 0; width: auto; height: 100vh; height: 100dvh;
+  min-width: 0; padding: 0 14px 18px; overflow-y: auto;
+  background: var(--qj-surface); border-color: var(--qj-border);
+}
+.qj-home .sidebar-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  min-height: 80px; padding: 0 4px; border-bottom: 2px solid var(--qj-ink);
+}
+.qj-home .brand {gap: 8px; min-width: 0; padding: 0; color: var(--qj-ink)}
+.qj-home .qj-brand-mark {display: block; width: 64px; height: 64px; flex: none}
+.qj-home .sidebar-brand-name {
+  font: 850 26px/1.25 var(--qj-font-title); white-space: nowrap;
+}
+.qj-home :is(.sidebar-toggle, .icon-button) {
+  display: grid; place-items: center; flex: none;
+  width: 34px; height: 34px; padding: 0;
+  border: 0; border-radius: var(--qj-radius-panel); background: transparent; color: var(--qj-muted);
+}
+.qj-home :is(.sidebar-toggle, .icon-button):hover {color: var(--qj-brand-deep); background: var(--qj-brand-soft)}
+.qj-home :is(.sidebar-toggle, .icon-button, .nav-group-links, .logout-button) svg {width: 18px; height: 18px}
+.qj-home #nav {
+  display: grid; align-content: start; gap: 22px; flex-shrink: 1; min-height: 0;
+  margin: 18px 0; padding: 3px; overflow-y: auto;
+}
+.qj-home .nav-group-title {margin: 0 0 7px; padding: 0 9px; color: var(--qj-muted); font-size: 12px; line-height: 18px}
+.qj-home .nav-group-links {display: grid; gap: 3px}
+.qj-home #nav a {
+  gap: 10px; min-height: 39px; padding: 8px 9px;
+  border-radius: var(--qj-radius-panel); color: var(--qj-muted);
+}
+.qj-home #nav a > [data-icon] {display: flex}
+.qj-home #nav a:hover {color: var(--qj-brand-deep); background: var(--qj-brand-soft)}
+.qj-home #nav a.active {
+  background: var(--qj-brand-soft); color: var(--qj-brand);
+  box-shadow: inset 3px 0 var(--qj-brand); font-weight: 650;
+}
+.qj-home #nav a:focus-visible {outline-offset: 0}
+.qj-home .nav-tag {border: 0; margin-left: auto; padding: 0; color: inherit; font: inherit; font-size: 12px}
+.qj-home .workspace-note {display: none}
+.qj-home .sidebar-bottom {margin-top: auto; padding: 0}
+.qj-home .logout-button {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 10px;
+  border: 0; border-radius: var(--qj-radius-panel);
+  background: transparent; color: var(--qj-muted); font-size: var(--qj-size-meta);
+}
+.qj-home .logout-button:hover {background: var(--qj-brand-soft); color: var(--qj-brand-deep)}
+.qj-home .profile {display: flex; gap: 9px; margin-top: 10px; padding: 14px 4px 0}
+.qj-home .profile > div {min-width: 0; overflow-wrap: anywhere}
+.qj-home .avatar {
+  width: 32px; height: 32px; flex: none; border-radius: 50%;
+  background: var(--qj-brand-soft); color: var(--qj-brand); font-weight: 650;
+}
+.qj-home .profile strong {font-size: 13px; font-weight: 600}
+.qj-home .profile small {color: var(--qj-muted); font-size: 12px; line-height: 18px}
+.qj-home .topbar {
+  height: auto; min-height: 60px; padding: 8px var(--qj-home-gutter);
+  gap: 12px; background: var(--qj-surface); border-color: var(--qj-border);
+  font-size: var(--qj-size-meta);
+}
+.qj-home .topbar-right {gap: 12px; min-width: 0}
+.qj-home .topbar :is(.breadcrumb, .divider, .connection, .permission-pill) {
+  color: var(--qj-muted); font-size: var(--qj-size-meta);
+}
+.qj-home .permission-pill {
+  min-width: 0; overflow-wrap: anywhere; padding: 4px 9px;
+  border: 1px solid var(--qj-border); border-radius: var(--qj-radius-panel); background: var(--qj-canvas);
+}
+.qj-home .topbar-right .connection {display: inline-flex; align-items: center; gap: 6px; white-space: nowrap}
+.qj-home .status-dot {width: 7px; height: 7px; margin: 0; background: var(--qj-success)}
+.qj-home .hero {align-items: center; gap: 12px; margin: 0 0 18px}
+.qj-home .title-lockup {display: flex; align-items: center; flex-wrap: wrap; gap: 6px 13px}
+.qj-home .hero h1 {
+  margin: 0; color: var(--qj-ink);
+  font: 900 var(--qj-size-title)/1.2 var(--qj-font-title); letter-spacing: -.03em;
+}
+.qj-home .workspace-name {
+  display: inline-block; padding: 2px 7px 4px; background: var(--qj-ink); color: var(--qj-on-brand);
+  font: 400 23px/1 var(--qj-font-display); letter-spacing: .018em; text-transform: uppercase;
+}
+.qj-home .hero p, .qj-home .entry:not(.ai) p, .qj-home .panel-head p, .qj-home .query-title {
+  margin: 4px 0 0; color: var(--qj-muted); overflow-wrap: anywhere;
+  font: 500 var(--qj-size-body)/1.62 var(--qj-font-prose); font-variant-numeric: normal;
+}
+.qj-home .home-tools {display: flex; align-items: center; justify-content: end; gap: 4px 12px; flex-wrap: wrap}
+.qj-home .date-tag {
+  display: inline; padding: 0; margin: 0; color: var(--qj-muted); background: transparent;
+  border: 0; white-space: nowrap; font-size: var(--qj-size-meta);
+}
+.qj-home .entry-grid {grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; margin: 0}
+.qj-home .entry:hover {transform: none; box-shadow: none}
+.qj-home .entry:not(.ai) {
+  display: flex; flex-direction: column; align-items: start; justify-content: center; gap: 0;
+  min-height: 172px; padding: 17px 23px 20px;
+  border: 1px solid var(--qj-border-strong); border-top: 4px solid var(--qj-ink);
+  border-radius: var(--qj-radius-panel); background: var(--qj-surface);
+}
+.qj-home .entry:not(.ai):hover {border-color: var(--qj-brand); border-top-color: var(--qj-brand)}
+.qj-home .entry:not(.ai) .entry-symbol {display: none}
+.qj-home .entry:not(.ai) .tiny-label {
+  max-width: calc(100% - 36px); margin: 0 0 6px; color: var(--qj-ink);
+  font: 400 var(--qj-size-display)/1.02 var(--qj-font-display); letter-spacing: .006em; text-transform: uppercase;
+}
+.qj-home .entry:not(.ai) h2 {
+  margin: 0; color: var(--qj-ink);
+  font: 850 var(--qj-size-entry)/1.36 var(--qj-font-title); letter-spacing: -.015em;
+}
+.qj-home .entry:not(.ai) .arrow {
+  position: absolute; inset: 14px 14px auto auto; display: grid; place-items: center;
+  width: 28px; height: 28px; background: var(--qj-ink); color: var(--qj-on-brand);
+  font: 400 19px/1 var(--qj-font-ui);
+}
+.qj-home .stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 16px 0 20px; padding: 15px 0;
+  border: 1px solid var(--qj-border); border-radius: var(--qj-radius-panel); background: var(--qj-surface);
+}
+.qj-home .stat {min-width: 0; padding: 0 20px; border: 0; border-radius: 0; background: transparent; overflow-wrap: anywhere}
+.qj-home .stat + .stat {border-left: 1px solid var(--qj-border)}
+.qj-home .stat-label {justify-content: start; align-items: center; gap: 8px; color: var(--qj-muted); font-size: 13px}
+.qj-home .stat-label svg {order: -1; color: inherit}
+.qj-home .stat-number {margin: 2px 0; color: var(--qj-text); font: 650 32px/1.2 var(--qj-font-ui); letter-spacing: -.025em}
+.qj-home .stat small, .qj-home .text-link {color: var(--qj-muted); font-size: var(--qj-size-meta)}
+.qj-home .activity {
+  display: grid; grid-template-columns: minmax(0, 1.87fr) minmax(285px, 1fr); gap: 16px; align-items: start;
+}
+.qj-home .activity .panel {
+  min-width: 0; margin: 0; border: 1px solid var(--qj-border); border-top: 2px solid var(--qj-ink);
+  border-radius: var(--qj-radius-panel); background: var(--qj-surface);
+}
+.qj-home .panel-head {align-items: center; gap: 12px; padding: 18px 18px 13px}
+.qj-home .panel-head h2 {color: var(--qj-ink); font: 800 var(--qj-size-section)/1.4 var(--qj-font-title)}
+.qj-home .panel-head p {margin-top: 2px}
+.qj-home .text-link {white-space: nowrap}
+.qj-home .table-scroll {margin: 0 17px 8px; max-height: none; overflow: visible}
+.qj-home .recent table {width: 100%; table-layout: fixed}
+.qj-home .recent th, .qj-home .recent td {font-size: var(--qj-size-meta); color: var(--qj-muted)}
+.qj-home .recent th {position: static; padding: 7px 5px; border: 0; background: var(--qj-canvas)}
+.qj-home .recent td {padding: 12px 5px; border-bottom-color: var(--qj-border); overflow-wrap: anywhere}
+.qj-home .recent th:first-child {width: 41%}
+.qj-home .recent th:nth-child(2) {width: 16%}
+.qj-home .recent th:nth-child(3) {width: 18%}
+.qj-home .recent th:nth-child(4) {width: 21%}
+.qj-home .recent th:last-child {width: 4%}
+.qj-home .recent td:last-child {padding-left: 0; text-align: right}
+.qj-home .recent td:last-child a {color: var(--qj-brand)}
+.qj-home .query-title {display: block; margin: 0; color: var(--qj-text)}
+.qj-home .query-title:hover {color: var(--qj-brand-deep); text-decoration: underline}
+.qj-home .query-title > span:first-child {display: none}
+.qj-home .status {gap: 4px; padding: 2px 6px; border-radius: var(--qj-radius-panel); font-size: var(--qj-size-meta); font-weight: 550}
+.qj-home .status svg {width: 13px; height: 13px}
+.qj-home .status.ok {color: var(--qj-success); background: var(--qj-success-bg)}
+.qj-home .status.pending {color: var(--qj-warning); background: var(--qj-warning-bg)}
+.qj-home .status.error {color: var(--qj-error); background: var(--qj-error-bg)}
+.qj-home .status.running {color: var(--qj-running); background: var(--qj-running-bg)}
+.qj-home .field-change-list {padding: 0 18px}
+.qj-home .field-change-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 1px 8px; padding: 10px 0;
+}
+.qj-home .field-change-row:hover {background: var(--qj-canvas)}
+.qj-home .field-change-table {grid-row: 1 / 3; gap: 0}
+.qj-home .field-change-table strong {color: var(--qj-text); font: 700 16px/1.5 var(--qj-font-title)}
+.qj-home .field-change-table small, .qj-home .field-change-when,
+.qj-home .field-change-checks, .qj-home .field-change-empty, .qj-home .empty {
+  color: var(--qj-muted); font-size: var(--qj-size-meta);
+}
+.qj-home .field-change-counts {grid-area: 1 / 2; justify-content: end; gap: 2px 6px; font-size: var(--qj-size-meta)}
+.qj-home .field-change-when {grid-area: 2 / 2; justify-content: end; gap: 6px}
+.qj-home .field-change-when svg {width: 12px; height: 12px}
+.qj-home .field-change-checks {gap: 2px 13px; padding: 9px 18px 11px; border-top: 1px solid var(--qj-border)}
+.qj-home .field-change-failure {color: var(--qj-warning)}
+.qj-home .field-change-failure, .qj-home .field-change-empty {padding: 4px 18px 14px; overflow-wrap: anywhere}
+.qj-home .field-change-more > summary {padding-inline: 18px; color: var(--qj-brand-deep)}
+.qj-home .loading {color: var(--qj-muted)}
+.qj-home .spinner {border-color: var(--qj-border); border-top-color: var(--qj-brand)}
+.qj-home .page-heading h1 {font: 800 var(--qj-size-section)/1.4 var(--qj-font-title)}
+.qj-home .page-heading p {color: var(--qj-muted); font: 500 var(--qj-size-body)/1.62 var(--qj-font-prose)}
+.qj-home .button {
+  border-color: var(--qj-border-strong); border-radius: var(--qj-radius-panel);
+  background: var(--qj-surface); color: var(--qj-brand-deep); font-size: var(--qj-size-ui);
+}
+.qj-home .button:hover {background: var(--qj-brand-soft)}
+.qj-home #toast {background: var(--qj-ink); color: var(--qj-on-brand)}
+.qj-home #toast.error {background: var(--qj-error)}
+.qj-home .notice.error {background: var(--qj-error-bg); color: var(--qj-error); border-color: currentColor}
+
+@media (min-width: 901px) and (max-width: 1230px) {
+  .qj-home {--qj-home-rail: 192px; --qj-home-gutter: 24px}
+  .qj-home .brand {gap: 6px}
+  .qj-home .activity {grid-template-columns: minmax(0, 1fr)}
+  .qj-home .field-change-list {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px}
+}
+@media (min-width: 901px) {
+  .qj-home .app {transition: grid-template-columns var(--rail-motion) var(--rail-ease)}
+  .qj-home .sidebar {overflow-x: hidden; transition: padding-inline var(--rail-motion) var(--rail-ease)}
+  .qj-home .sidebar-heading {position: relative; min-height: 92px}
+  .qj-home .sidebar-heading .brand {
+    position: absolute; left: 4px; top: 50%; transform: translateY(-50%);
+    transition: top var(--rail-motion) var(--rail-ease), transform var(--rail-motion) var(--rail-ease);
+  }
+  .qj-home .qj-brand-mark {transition: width var(--rail-motion) var(--rail-ease), height var(--rail-motion) var(--rail-ease)}
+  .qj-home .sidebar-toggle {
+    position: absolute; right: 0; bottom: 50%; translate: 0 50%;
+    transition: right var(--rail-motion) var(--rail-ease), bottom var(--rail-motion) var(--rail-ease), translate var(--rail-motion) var(--rail-ease);
+  }
+  .qj-home :is(.sidebar-brand-name, .sidebar-nav-label, .nav-tag, .profile > div, .sidebar-logout-label) {
+    white-space: nowrap;
+    transition: opacity var(--rail-fade) ease var(--rail-enter);
+  }
+  .qj-home .sidebar .profile :is(strong, small) {display: block; overflow: hidden; text-overflow: ellipsis}
+  .qj-home :is(.nav-group, .nav-group-links, #nav a) {min-width: 0}
+  .qj-home #nav {overflow-x: hidden; transition: gap var(--rail-motion) var(--rail-ease)}
+  .qj-home .nav-group-title {
+    height: 18px; overflow: hidden; white-space: nowrap;
+    transition: height var(--rail-motion) var(--rail-ease), margin var(--rail-motion) var(--rail-ease), opacity var(--rail-fade) ease var(--rail-enter);
+  }
+  .qj-home #nav a, .qj-home .logout-button, .qj-home .profile {overflow: hidden; transition: padding var(--rail-motion) var(--rail-ease)}
+  .qj-home .logout-button {display: flex; width: 100%}
+  .qj-home :is(#nav a, .logout-button) > [data-icon] {flex: none}
+  .qj-home.sidebar-collapsed {--qj-home-rail: 70px}
+  .qj-home.sidebar-collapsed .sidebar {padding-inline: 6px}
+  .qj-home.sidebar-collapsed .sidebar-heading .brand {top: 4px; transform: translateY(0)}
+  .qj-home.sidebar-collapsed .sidebar-toggle {right: calc(50% - 17px); bottom: 1px; translate: 0 0}
+  .qj-home.sidebar-collapsed .qj-brand-mark {width: 50px; height: 50px}
+  .qj-home.sidebar-collapsed :is(.sidebar-brand-name, .sidebar-nav-label, .nav-group-title, .nav-tag, .profile > div, .sidebar-logout-label) {
+    opacity: 0; pointer-events: none; --rail-enter: 0s;
+  }
+  .qj-home.sidebar-collapsed .sidebar-heading .brand {max-width: 100%; overflow: hidden}
+  .qj-home.sidebar-collapsed .nav-group-title {height: 0; margin-bottom: 0}
+  .qj-home.sidebar-collapsed #nav {gap: 12px}
+  .qj-home.sidebar-collapsed #nav a {padding-left: 16px}
+  .qj-home.sidebar-collapsed .profile {padding-left: 12px}
+  .qj-home.sidebar-collapsed .logout-button {padding-left: 19px}
+}
+@media (min-width: 901px) and (max-width: 1230px) {
+  .qj-home:not(.sidebar-collapsed) .sidebar-heading .brand {left: 0}
+}
+@media (max-width: 900px) {
+  .qj-home {--qj-home-gutter: 20px}
+  .qj-home .app {display: block}
+  .qj-home .sidebar {
+    position: relative; inset: auto; width: auto; height: auto; overflow: visible; gap: 0;
+    display: grid; grid-template-rows: auto 1fr;
+    transition: grid-template-rows var(--rail-motion) var(--rail-ease);
+    padding: 0 var(--qj-home-gutter); border: 0; border-bottom: 1px solid var(--qj-border);
+  }
+  .qj-home .sidebar-heading {min-height: 64px; padding: 0}
+  .qj-home .qj-brand-mark {width: 52px; height: 52px}
+  .qj-home #nav {display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 6px 0; overflow: visible}
+  .qj-home .nav-group, .qj-home .nav-group-links {display: contents}
+  .qj-home .nav-group-title, .qj-home .nav-tag {display: none}
+  .qj-home #nav a {min-height: 44px; padding: 5px 8px; gap: 6px; font-size: 13px}
+  .qj-home .sidebar-bottom {display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0 12px}
+  .qj-home .profile {order: -1; padding: 0; margin: 0; border: 0}
+  .qj-home .logout-button {flex: none; min-height: 44px}
+  .qj-home .sidebar-drawer {
+    display: block; overflow: hidden; min-height: 0;
+    transition: opacity var(--rail-fade) ease var(--rail-enter), visibility 0s;
+  }
+  .qj-home.sidebar-collapsed .sidebar {grid-template-rows: auto 0fr}
+  .qj-home.sidebar-collapsed .sidebar-drawer {
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity var(--rail-fade) ease, visibility 0s var(--rail-motion);
+  }
+  .qj-home :is(.sidebar-toggle, .icon-button) {width: 44px; height: 44px}
+  .qj-home .topbar {min-height: 48px; padding-block: 3px}
+  .qj-home .activity {grid-template-columns: minmax(0, 1fr)}
+  .qj-home .topbar-right {gap: 6px}
+}
+@media (max-width: 670px) {
+  .qj-home {--qj-home-gutter: 16px}
+  .qj-home #main {padding-block: 17px 14px}
+  .qj-home .topbar {flex-wrap: wrap; gap: 3px 12px}
+  .qj-home .topbar-right {flex-wrap: wrap; gap: 2px 6px}
+  .qj-home .hero {align-items: start; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 14px}
+  .qj-home .home-tools {justify-content: start; gap: 4px 9px}
+  .qj-home .workspace-name {font-size: 19px; padding: 2px 5px 3px}
+  .qj-home .entry-grid {grid-template-columns: minmax(0, 1fr); gap: 10px}
+  .qj-home .entry:not(.ai) {min-height: 126px; padding: 14px 15px 15px}
+  .qj-home .entry:not(.ai) .arrow {inset: 10px 10px auto auto; width: 26px; height: 26px; font-size: 17px}
+  .qj-home .stats {grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 0 14px; padding: 0}
+  .qj-home .stat {padding: 10px 14px}
+  .qj-home .stat:nth-child(odd) {border-left: 0}
+  .qj-home .stat:nth-child(n+3) {border-top: 1px solid var(--qj-border)}
+  .qj-home .stat-number {font-size: 27px}
+  .qj-home .activity {gap: 14px}
+  .qj-home .panel-head {padding: 13px 13px 9px}
+  .qj-home .table-scroll {margin: 0 13px 5px}
+  .qj-home .recent table, .qj-home .recent tbody {display: block}
+  .qj-home .recent thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  .qj-home .recent tr {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center; gap: 4px 8px; padding: 9px 0; border-top: 1px solid var(--qj-border);
+  }
+  .qj-home .recent td {display: block; padding: 0; border: 0}
+  .qj-home .recent td:first-child {grid-column: 1 / 4}
+  .qj-home .recent td:nth-child(2) {grid-area: 2 / 1}
+  .qj-home .recent td:nth-child(3) {grid-area: 2 / 2}
+  .qj-home .recent td:nth-child(4) {grid-area: 2 / 3}
+  .qj-home .recent td:last-child {grid-area: 1 / 4}
+  .qj-home .status {padding: 1px 5px}
+  .qj-home .field-change-list, .qj-home .field-change-checks,
+  .qj-home .field-change-more > summary, .qj-home .field-change-failure, .qj-home .field-change-empty {padding-inline: 13px}
+}
+@media (max-width: 460px) {
+  .qj-home .topbar > div:first-child {display: none}
+  .qj-home .topbar-right {display: grid; grid-template-columns: minmax(0, 1fr) auto auto; width: 100%}
+  .qj-home .permission-pill {padding: 0; border: 0; background: transparent; line-height: 1.35}
+}

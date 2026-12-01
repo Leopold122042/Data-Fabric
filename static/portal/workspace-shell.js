@@ -23,13 +23,13 @@ if(aside){
  aside.setAttribute('aria-label','主导航');
  aside.innerHTML=`
   <div class="sidebar-heading">
-   <a class="brand" data-full-navigation href="/user" aria-label="数据编织平台">
-    <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-    <span class="sidebar-brand-name">数据编织平台<small>DATA WORKSPACE</small></span>
+   <a class="brand" data-full-navigation href="/user" aria-label="灵织，返回工作台总览">
+    <img class="qj-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="64" height="64">
+    <span class="sidebar-brand-name">灵织</span>
    </a>
-   <button class="sidebar-toggle" type="button" aria-controls="nav"></button>
+   <button class="sidebar-toggle" type="button" aria-controls="nav" data-press-feedback></button>
   </div>
-  <nav id="nav" aria-label="工作空间导航">
+  <div class="sidebar-drawer"><nav id="nav" aria-label="工作空间导航">
    ${groups.map(group=>`
     <div class="nav-group" role="group" aria-label="${group.label}">
      <p class="nav-group-title">${group.label}</p>
@@ -47,9 +47,10 @@ if(aside){
    <div class="workspace-note"><span class="status-dot"></span>你的数据，清晰可用<p>从一个问题，到一个答案。</p></div>
    <button class="logout-button" id="logout-button" type="button" aria-label="退出登录"><span data-icon="logout"></span><span class="sidebar-logout-label">退出登录</span></button>
    <div class="profile"><span class="avatar" id="avatar">用</span><div><strong id="identity">账户</strong><small id="identity-scope">正在读取账户权限…</small></div></div>
-  </div>`;
+  </div></div>`;
  aside.querySelectorAll('[data-icon]').forEach(el=>el.replaceChildren(icon(el.dataset.icon)));
  const toggle=aside.querySelector('.sidebar-toggle');
+ toggle.append(icon('sidebarClose'));
  const titledItems=aside.querySelectorAll('.brand, #nav a, .logout-button');
  function setSidebarCollapsed(collapsed){
   document.body.classList.toggle('sidebar-collapsed',collapsed);
@@ -57,19 +58,24 @@ if(aside){
   toggle.setAttribute('aria-expanded',String(!collapsed));
   toggle.setAttribute('aria-label',label);
   toggle.title=label;
-  toggle.replaceChildren(icon(collapsed?'sidebarOpen':'sidebarClose'));
   titledItems.forEach(item=>{
    if(collapsed)item.title=item.getAttribute('aria-label');
    else item.removeAttribute('title');
   });
  }
+ const compact = matchMedia('(max-width: 900px)');
  function restoreSidebar(){
-  try{setSidebarCollapsed(localStorage.getItem(sidebarPreference)==='1');}
-  catch{}
+  let collapsed = compact.matches && document.body.classList.contains('qj-home');
+  try{
+   const saved = localStorage.getItem(sidebarPreference);
+   if (saved !== null) collapsed = saved === '1';
+  }catch{}
+  setSidebarCollapsed(collapsed);
  }
- setSidebarCollapsed(false);
  restoreSidebar();
+ compact.addEventListener('change', restoreSidebar);
  toggle.addEventListener('click',()=>{
+  document.body.classList.add('sidebar-motion-ready');
   const collapsed=!document.body.classList.contains('sidebar-collapsed');
   setSidebarCollapsed(collapsed);
   try{localStorage.setItem(sidebarPreference,collapsed?'1':'0');}

@@ -74,3 +74,6 @@
  .field-change-counts {grid-row: 2; grid-column: 1 / -1}
  .field-change-more > summary, .field-change-failure, .field-change-empty {padding-inline: 18px}
 }
+.sidebar-drawer {display: contents}
+.sidebar-toggle svg path:last-child {transform-box: fill-box; transform-origin: center}
+.sidebar-toggle[aria-expanded="false"] svg path:last-child {transform: rotate(180deg)}

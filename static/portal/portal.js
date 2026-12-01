@@ -1,5 +1,6 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
-import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.69';
+import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
+import '/static/portal/query-entry.js?v=0.1.93';
 
 const $=s=>document.querySelector(s);
 const setText=(selector,value)=>{const element=$(selector);if(element)element.textContent=value;};
@@ -17,7 +18,6 @@ let autoExecutionError=null;
 let fieldChangeTimer=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
-const page=()=>new URL(location.href).searchParams.get('page')||'home';
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
 async function api(path,body){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok)throw Error(result.error||result.detail||'请求未完成');return result;}
 const queryAction=(id,action,body)=>api('/api/portal/queries/'+encodeURIComponent(id)+'/'+action,body);
@@ -29,19 +29,52 @@ function captureAutoExecutionError(response){
  autoExecutionError=typeof message==='string'&&message&&response.flow?.id
   ?{flowId:response.flow.id,message}:null;
 }
-function badge(state){const style=state==='query_completed'?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';return `<span class="status ${style}">${state==='query_completed'?'✓ ':''}${esc(states[state]||'处理中')}</span>`;}
+function badge(state, showPendingIcon = false) {
+ const style = state==='query_completed'?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';
+ const mark = style === 'ok' ? '<span aria-hidden="true">✓</span> ' : showPendingIcon && style === 'pending' ? icon('clock') : '';
+ return `<span class="status ${style}">${mark}${esc(states[state] || '处理中')}</span>`;
+}
 function heading(title,subtitle,action=''){return `<div class="page-heading"><div><p class="eyebrow">DATA WORKSPACE</p><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div>${action}</div>`;}
 function loading(text='正在加载…'){return `<div class="loading"><span class="spinner"></span>${esc(text)}</div>`;}
 function errorBox(error){return `<div class="notice error" role="alert">${esc(error.message||error)}</div>`;}
 async function task(button,fn){if(busy)return;busy=true;button.disabled=true;const old=button.innerHTML;button.textContent='处理中…';try{await fn();}catch(error){toast(error.message,true);const host=$('#action-error');if(host)host.innerHTML=errorBox(error);}finally{busy=false;if(button.isConnected){button.disabled=false;button.innerHTML=old;}}}
 function button(id,fn){const el=$('#'+id);if(el)el.onclick=()=>task(el,fn);}
 function go(next,id,askDraft){const url=new URL(location.href);url.search='';url.searchParams.set('page',next);if(id)url.searchParams.set('flow',id);history.pushState(null,'',url);renderRoute(askDraft);}
-document.addEventListener('click',event=>{const a=event.target.closest('a');if(!a||a.hasAttribute('data-full-navigation')||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||a.target||a.hasAttribute('download'))return;const url=new URL(a.href,location.href);if(url.origin!==location.origin||url.pathname!==location.pathname)return;event.preventDefault();history.pushState(null,'',url);renderRoute();});
+document.addEventListener('click', event => {
+ const anchor = event.target.closest('a');
+ if (!anchor || anchor.hasAttribute('data-full-navigation') || anchor.target || anchor.hasAttribute('download')) return;
+ if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+ const url = new URL(anchor.href, location.href);
+ if (url.origin !== location.origin || url.pathname !== location.pathname) return;
+ if (url.hash && url.search === location.search) {
+  if (anchor.matches('.skip')) {
+   event.preventDefault();
+   $('#main').focus();
+  }
+  return;
+ }
+ event.preventDefault();
+ history.pushState(null, '', url);
+ renderRoute();
+});
 window.addEventListener('popstate',renderRoute);$('#refresh').onclick=()=>renderRoute();
 window.addEventListener('pagehide',()=>voiceInput?.dispose());
 async function loadCatalog(){if(catalogLoaded)return;catalog=(await api('/api/portal/catalog')).tables;catalogLoaded=true;}
 const fieldLabel=name=>{const found=catalog.flatMap(t=>t.fields).find(f=>f.name===name);return found?.label||name;};
-function recentTable(rows){if(!rows.length)return '<div class="empty">还没有查询记录。从上方选择一种方式，开始第一次查询。</div>';return `<div class="table-scroll"><table><thead><tr><th>查询内容</th><th>查询方式</th><th>状态</th><th>更新时间</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><a class="query-title" href="?page=${r.query_mode==='professional'?'query':'ask'}&flow=${encodeURIComponent(r.id)}"><span>${icon(r.query_mode==='professional'?'sliders':'spark')}</span><span>${esc((r.request_text||'未命名查询').split('\n')[0])}</span></a></td><td>${r.query_mode==='professional'?'专业查询':'自然语言'}</td><td>${badge(r.state)}</td><td>${esc(date(r.updated_at))}</td><td><a aria-label="打开查询" href="?page=${r.query_mode==='professional'?'query':'ask'}&flow=${encodeURIComponent(r.id)}">↗</a></td></tr>`).join('')}</tbody></table></div>`;}
+function recentTable(rows) {
+ if (!rows.length) return '<div class="empty">还没有查询记录。从上方选择一种方式，开始第一次查询。</div>';
+ const records = rows.map(row => {
+  const professional = row.query_mode === 'professional';
+  const href = `?page=${professional ? 'query' : 'ask'}&amp;flow=${encodeURIComponent(row.id)}`;
+  const title = esc((row.request_text || '未命名查询').split('\n')[0]);
+  return `<tr>
+   <td><a class="query-title" href="${href}"><span>${icon(professional ? 'sliders' : 'spark')}</span><span>${title}</span></a></td>
+   <td>${professional ? '专业查询' : '自然语言'}</td><td>${badge(row.state, true)}</td><td>${esc(date(row.updated_at))}</td>
+   <td><a aria-label="打开查询：${title}" href="${href}">↗</a></td>
+  </tr>`;
+ });
+ return `<div class="table-scroll"><table aria-labelledby="recent-title"><thead><tr><th>查询内容</th><th>查询方式</th><th>状态</th><th>更新时间</th><th aria-label="打开查询"></th></tr></thead><tbody>${records.join('')}</tbody></table></div>`;
+}
 const fieldChangeDate = new Intl.DateTimeFormat('zh-CN', {
  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
@@ -76,11 +109,11 @@ function fieldChangePanel(data, expanded = false) {
  const visible = events.slice(0, previewCount);
  const more = events.slice(previewCount);
  return `<section class="panel field-change-panel" id="field-changes" aria-labelledby="field-changes-title">
-  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>最近 7 天的字段变更 · 北京时间</p></div>
-   <div class="field-change-checks">${lastCheck ? `<span>上次检查 ${lastCheck}</span>` : '<span>等待首次自动检查</span>'}${nextCheck ? `<span>下次检查 ${nextCheck}</span>` : ''}</div>
-  </div>${failure}
+  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>最近 7 天的字段变更 · 北京时间</p></div></div>
+  ${failure}
   ${visible.length ? `<ul class="field-change-list">${visible.map(fieldChangeRow).join('')}</ul>` : '<p class="field-change-empty">最近 7 天暂无字段变更记录。</p>'}
-  ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary>查看其余 ${more.length} 条记录</summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
+  ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary data-press-feedback><span class="qj-hover-label">查看其余 ${more.length} 条记录</span></summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
+  <div class="field-change-checks">${lastCheck ? `<span>上次检查 ${lastCheck}</span>` : '<span>等待首次自动检查</span>'}${nextCheck ? `<span>下次检查 ${nextCheck}</span>` : ''}</div>
  </section>`;
 }
 function scheduleFieldChanges(gen, status) {
@@ -105,11 +138,29 @@ function scheduleFieldChanges(gen, status) {
 async function home(gen){
  const data=await api('/api/portal/overview');if(gen!==routeGeneration)return;
  $('#main').innerHTML=`
-  <section class="hero"><div><h1>数据工作台</h1><p>选择自然语言查询，或按表和字段构建查询。</p></div><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></section>
-  <section class="entry-grid" aria-label="开始查询"><a class="entry ai" href="?page=ask"><span class="entry-symbol">${icon('spark')}</span><div><span class="tiny-label">ASK WITH AI</span><h2>用自然语言提问</h2><p>描述你想了解的内容，让 AI 帮你找到数据。</p></div><span class="arrow">↗</span></a><a class="entry" href="?page=query"><span class="entry-symbol">${icon('sliders')}</span><div><span class="tiny-label">BUILD YOUR QUERY</span><h2>自主构建查询</h2><p>选择数据、字段与条件，掌握每一步。</p></div><span class="arrow">↗</span></a></section>
+  <section class="hero" aria-labelledby="home-title">
+   <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1><span class="workspace-name" lang="en">Workspace</span></div>
+    <p>选择自然语言查询，或按表和字段构建查询。</p></div>
+   <div class="home-tools"><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span>
+    <button type="button" class="qj-motion-toggle" data-qj-pause data-press-feedback><span class="qj-hover-label">暂停波纹</span></button></div>
+  </section>
+  <section class="entry-grid" aria-label="开始查询">
+   <a class="entry ai qj-motion-card" data-qj-motion href="?page=ask" aria-labelledby="home-ask-title" aria-describedby="home-ask-summary">
+    <div class="qj-card-copy"><span class="tiny-label qj-card-en" lang="en">Natural language</span>
+     <h2 class="qj-card-title" id="home-ask-title">用自然语言提问</h2><p class="qj-card-body" id="home-ask-summary">描述你想了解的内容，让 AI 帮你找到数据。</p></div>
+    <span class="arrow qj-card-arrow" aria-hidden="true">↗</span>
+   </a>
+   <a class="entry" href="?page=query" aria-labelledby="home-query-title" aria-describedby="home-query-summary">
+    <div><span class="tiny-label" lang="en">Query builder</span><h2 id="home-query-title">自主构建查询</h2><p id="home-query-summary">选择数据、字段与条件，掌握每一步。</p></div>
+    <span class="arrow" aria-hidden="true">↗</span>
+   </a>
+  </section>
   <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database','当前可用的来源'],[data.tables,'可见数据表','table','当前角色可查看的目录'],[data.fields,'目录字段','grid','已登记的可见字段'],[data.query_count,'查询记录','chart',data.scope]].map(([n,l,i,s])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div><small>${esc(s)}</small></div>`).join('')}</section>
-  ${fieldChangePanel(data)}
-  <section class="panel"><div class="panel-head" style="padding-bottom:18px"><div><h2>最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>`;
+  <div class="activity">
+   <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
+   ${fieldChangePanel(data)}
+  </div>`;
+ window.LingzhiQueryEntry.mount($('#main'));
  scheduleFieldChanges(gen, data.field_change_status);
 }
 function modelName(id){return ({qwen:'通义千问',deepseek:'DeepSeek',ollama:'Ollama'})[id]||id||'AI';}
@@ -548,7 +599,7 @@ function renderFlow(){
  const headingAction=custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
- $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
  if(dataset&&f.state==='query_failed'&&/上限|超过|缩小/.test(f.query_error||'')){
   host.innerHTML=`${errorBox(f.query_error)}<p>可用更短的日期范围或按科室分批执行。</p><div class="actions">
@@ -1003,7 +1054,34 @@ function renderBuilder(){const host=$('#builder-main'),tables=builderTables(),fi
 }
 async function renderRoute(askDraft){
  clearTimeout(fieldChangeTimer);
- voiceInput?.dispose();voiceInput=null;clearTimeout(poll);const gen=++routeGeneration;busy=false;flow=null;delivery=null;const p=Object.hasOwn(names,page())?page():'home';setText('#page-label',names[p]);document.title=names[p]+' · 数据编织平台';document.querySelectorAll('#nav a').forEach(a=>{const active=a.dataset.page===p;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});$('#main').innerHTML=loading();const params=new URLSearchParams(location.search),id=params.get('flow');try{if(id){await loadFlow(id,gen);}else if(p==='home')await home(gen);else if(p==='ask')ask(askDraft?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',askDraft);else if(p==='query')await professional(gen);}catch(error){if(gen===routeGeneration)$('#main').innerHTML=heading('暂时无法加载','你的查询记录仍保留在平台中。')+errorBox(error)+'<button class="button" id="retry-page">重试</button>';button('retry-page',renderRoute);}
+ clearTimeout(poll);
+ voiceInput?.dispose();
+ voiceInput = null;
+ busy = false;
+ flow = null;
+ delivery = null;
+ const gen = ++routeGeneration;
+ const route = window.syncPortalRouteTheme();
+ setText('#page-label', names[route]);
+ document.title = names[route] + ' · 灵织';
+ for (const anchor of document.querySelectorAll('#nav a')) {
+  const active = anchor.dataset.page === route;
+  anchor.classList.toggle('active', active);
+  if (active) anchor.setAttribute('aria-current', 'page');
+  else anchor.removeAttribute('aria-current');
+ }
+ $('#main').innerHTML = loading();
+ const params = new URLSearchParams(location.search), id = params.get('flow');
+ try {
+  if (id) await loadFlow(id, gen);
+  else if (route === 'home') await home(gen);
+  else if (route === 'ask') ask(askDraft?.text ?? params.get('question') ?? '', askDraft?.serviceId ?? params.get('service') ?? '', askDraft);
+  else if (route === 'query') await professional(gen);
+ } catch (error) {
+  if (gen !== routeGeneration) return;
+  $('#main').innerHTML = heading('暂时无法加载', '你的查询记录仍保留在平台中。') + errorBox(error) + '<button class="button" id="retry-page">重试</button>';
+  button('retry-page', renderRoute);
+ }
 }
 bindRole();
 try{await ready();const principal=currentAccess().principal||{},name=principal.display_name||principal.username||'当前账户';setText('#identity',name);setText('#avatar',name.slice(0,1));if($('#connection'))$('#connection').innerHTML='<span class="status-dot"></span>工作空间已连接';await renderRoute();}catch(error){setText('#connection','连接暂不可用');$('#main').innerHTML=errorBox(error);}
