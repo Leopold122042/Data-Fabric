@@ -1,6 +1,6 @@
 /* Lingzhi visual tokens. Loading this file defines values without restyling a page. */
-@import url("./lingzhi-colors.css");
-@import url("./lingzhi-typography.css");
+@import url("./lingzhi-colors.css?v=2");
+@import url("./lingzhi-typography.css?v=2");
 
 :root {
   --qj-space-1: 4px;
