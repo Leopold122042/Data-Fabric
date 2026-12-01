@@ -32,10 +32,11 @@ document.addEventListener('click', event => {
   // Escape and selecting a table can also switch views during a press.
   let selection;
   if (mode) {
+    const selected = control.matches('[role="tab"]') ? 'aria-selected' : 'aria-pressed';
     selection = new MutationObserver(() => {
-      if (control.getAttribute('aria-pressed') !== 'true') press.cancel();
+      if (control.getAttribute(selected) !== 'true') press.cancel();
     });
-    selection.observe(control, {attributes: true, attributeFilter: ['aria-pressed']});
+    selection.observe(control, {attributes: true, attributeFilter: [selected]});
   }
   const finish = () => {
     selection?.disconnect();

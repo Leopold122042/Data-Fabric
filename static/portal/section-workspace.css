@@ -1,0 +1,132 @@
+/* Shared section masthead and controls for the service and query workspaces. */
+.qj-section .section-heading {
+  position: relative;
+  isolation: isolate;
+  container: section-masthead / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 22px;
+  margin: 0 0 22px;
+  padding: 18px clamp(16px, 2vw, 28px) 20px;
+  overflow: hidden;
+  border-block: 2px solid var(--qj-ink);
+  border-bottom-width: 1px;
+  background: var(--qj-surface);
+}
+.qj-section .section-heading::before,
+.qj-section .section-heading::after {
+  content: "";
+  position: absolute; z-index: -1; inset: 0 0 0 50%;
+  --slant: clamp(24px, 3.4vw, 60px);
+  pointer-events: none;
+}
+.qj-section .section-heading::after {
+  background: var(--qj-brand-soft);
+  clip-path: polygon(var(--slant) 0, 100% 0, 100% 100%, 0 100%);
+}
+.qj-section .section-heading::before {
+  background: var(--qj-brand-ring);
+  transform: translateX(-12px);
+  clip-path: polygon(var(--slant) 0, calc(var(--slant) + 4px) 0, 4px 100%, 0 100%);
+}
+.qj-section .section-heading-copy {
+  display: grid; gap: 5px;
+  min-width: 0; flex: 1 1 460px;
+}
+.qj-section .section-heading:has(> .section-display) {
+  --masthead-min-height: clamp(118px, 8.5vw, 160px);
+  display: grid; grid-template-columns: 45% 55%;
+  gap: 0; min-height: var(--masthead-min-height); padding: 0;
+}
+.qj-section .section-heading:has(> .section-display) .section-heading-copy {
+  padding: 16px clamp(16px, 2vw, 28px);
+}
+.qj-section .section-title {margin: 0; color: var(--qj-ink); font: 900 var(--qj-size-title)/1.22 var(--qj-font-title); letter-spacing: -.035em; overflow-wrap: anywhere}
+.qj-section .section-display {
+  --watermark-cap: calc(var(--masthead-min-height) / 2);
+  place-self: end; margin: 0 clamp(6px, .65vw, 14px) 3px 0;
+  color: var(--qj-watermark); white-space: nowrap; pointer-events: none; user-select: none;
+  font: 400 min(7.25cqi, var(--watermark-cap))/1 var(--qj-font-display);
+  font-size-adjust: ch-width .38; letter-spacing: -.02em; text-transform: uppercase;
+  -webkit-text-stroke: clamp(.75px, .017em, 1.2px) #000;
+  paint-order: stroke fill;
+}
+.qj-section .section-intro {grid-column: 1; margin: 0; color: var(--qj-muted); font: 500 var(--qj-size-body)/1.65 var(--qj-font-prose)}
+.qj-section .section-heading > .button {background: var(--qj-surface)}
+.qj-section #main :is(button,summary,select,input,textarea,a):focus-visible {outline: 2px solid var(--qj-brand); outline-offset: 2px}
+.qj-section #main :is(input,textarea,select) {max-width: 100%; accent-color: var(--qj-brand)}
+.qj-section #main select, .qj-section #main .field-input {
+  min-width: 0; border: 1px solid var(--qj-border-strong); border-radius: var(--qj-radius-panel);
+  background: var(--qj-surface); color: var(--qj-text); font: 400 var(--qj-size-ui)/1.45 var(--qj-font-ui);
+}
+.qj-section #main select {min-height: 36px; padding: 5px 9px}
+.qj-section #main .button {min-height: 36px; font-weight: 600}
+.qj-section #main .button.primary {background: var(--qj-brand); border-color: var(--qj-brand); color: var(--qj-on-brand)}
+.qj-section #main .button.primary:enabled:hover {background: var(--qj-brand-deep); border-color: var(--qj-brand-deep)}
+.qj-section #main :is(button,select,input,textarea):disabled {cursor: not-allowed}
+.qj-section #main .button:disabled {opacity: .56}
+.qj-section #main .mini-check {align-items: center; color: var(--qj-text); font-size: var(--qj-size-ui)}
+.qj-section #main .mini-check input {width: 16px; height: 16px; flex: none}
+
+/* Query confirmations, results and downloads are shared by both query routes. */
+.qj-section .conversation {max-width: 1080px; margin-inline: 0}
+.qj-section .user-bubble {background: var(--qj-brand-soft); color: var(--qj-text); border-left: 3px solid var(--qj-brand); border-radius: 0; overflow-wrap: anywhere; font: 500 16px/1.6 var(--qj-font-prose)}
+.qj-section .assistant-head {font: 650 14px/1.45 var(--qj-font-ui); color: var(--qj-text); flex-wrap: wrap}
+.qj-section .assistant-brand-mark {width: 34px; height: 34px; flex: none}
+.qj-section .ai-model-badge {border-radius: 2px; border-color: var(--qj-border); color: var(--qj-muted); overflow-wrap: anywhere; font-size: 12px}
+.qj-section :is(.answer-card,.result-panel) {min-width: 0; background: var(--qj-surface); border: 1px solid var(--qj-border); border-top: 2px solid var(--qj-ink); border-radius: var(--qj-radius-panel)}
+.qj-section .answer-card h2, .qj-section .result-head h2 {font: 750 var(--qj-size-section)/1.4 var(--qj-font-title)}
+.qj-section .answer-card p {color: var(--qj-muted); font: 500 var(--qj-size-body)/1.6 var(--qj-font-prose); overflow-wrap: anywhere}
+.qj-section .answer-card .chip {background: var(--qj-brand-soft); color: var(--qj-brand-deep); border-radius: 2px; font-size: 13px}
+.qj-section .notice {background: var(--qj-warning-bg); color: var(--qj-warning); border-color: currentColor; border-radius: var(--qj-radius-panel)}
+.qj-section .operation-summary {background: var(--qj-brand-soft); color: var(--qj-text); border-color: var(--qj-brand-ring)}
+.qj-section .notice.error, .qj-section .notice.error p {background: var(--qj-error-bg); color: var(--qj-error)}
+.qj-section .details summary {color: var(--qj-brand-deep); font: 600 14px/1.5 var(--qj-font-ui)}
+.qj-section .details pre {color: var(--qj-text); background: var(--qj-canvas); border-radius: 2px}
+.qj-section .details ul, .qj-section :is(.result-foot,.result-head small,.result-sources,.assistant-step-status) {color: var(--qj-muted); font-size: 13px}
+.qj-section .result-head, .qj-section .result-foot {flex-wrap: wrap}
+.qj-section .result-head h2 {display: flex; flex-wrap: wrap; align-items: center; gap: 8px}
+.qj-section .result-panel :is(td,th) {max-width: 48ch; color: var(--qj-text); font-size: 14px; overflow-wrap: anywhere}
+.qj-section .result-panel .table-scroll {overflow: auto}
+.qj-section .result-sources {padding: 0 20px 12px; overflow-wrap: anywhere}
+.qj-section .result-sources p {margin: 0; line-height: 1.6}
+.qj-section .assistant-result-group {border-top: 1px solid var(--qj-border)}
+.qj-section .assistant-result-group h3 {margin: 0; padding: 12px 20px; font: 700 17px/1.4 var(--qj-font-title)}
+.qj-section .assistant-review dl {display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 12px}
+.qj-section .assistant-review dd {margin: 0; font-weight: 600; overflow-wrap: anywhere}
+.qj-section :is(.assistant-details,.assistant-review) ol {padding-inline-start: 22px}
+.qj-section :is(.assistant-details,.assistant-review) li {margin-block: 5px; overflow-wrap: anywhere}
+.qj-section .result-code-dialog {
+  width: min(410px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 20px;
+  background: var(--qj-surface); color: var(--qj-text);
+  border: 1px solid var(--qj-border); border-top: 3px solid var(--qj-brand); border-radius: 3px;
+}
+.qj-section .result-code-dialog::backdrop {background: #19182199}
+.qj-section .result-code-dialog header, .qj-section :is(.result-code-actions,.dataset-preview-pager) {display: flex; align-items: center; flex-wrap: wrap; gap: 8px}
+.qj-section .result-code-dialog header {justify-content: space-between}
+.qj-section .result-code-dialog h2 {margin: 0; font: 750 21px/1.4 var(--qj-font-title)}
+.qj-section :is(.result-code-link,.dataset-service-dialog form) {display: grid; gap: 8px}
+.qj-section .result-code-image {width: min(264px,100%); margin: 16px auto}
+.qj-section .result-code-image canvas {display: block; width: 100%; height: auto; image-rendering: pixelated}
+.qj-section :is(.result-code-actions,.dataset-preview-pager) {justify-content: flex-end; margin-top: 12px}
+.qj-section .dataset-preview-pager {padding: 8px 16px}
+.qj-section .dataset-dictionary {padding-inline-start: 22px; overflow-wrap: anywhere}
+.qj-section .dataset-dictionary small {display: block}
+@media (max-width: 670px) {
+  .qj-section .section-heading {margin-bottom: 14px; gap: 8px; padding: 13px 10px 14px}
+}
+@container section-masthead (max-width: 38rem) {
+  .qj-section .section-heading:has(> .section-display) .section-heading-copy {
+    grid-column: 1 / -1; padding: 14px 12px 8px;
+  }
+  .qj-section .section-display {grid-column: 1 / -1; font-size: min(11.2cqi, var(--watermark-cap))}
+}
+@media (pointer: coarse) {
+  .qj-section #main :is(.button,select) {min-height: 44px}
+}
+@media (forced-colors: active) {
+  .qj-section .section-display, .qj-section .section-heading::before,
+  .qj-section .section-heading::after {display: none}
+}

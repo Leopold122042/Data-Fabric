@@ -1,3 +1,5 @@
+import {icon} from '/static/shared/icons.js?v=0.1.50';
+
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tabs={available:'可用服务',mine:'我的服务',candidates:'候选服务'};
@@ -74,11 +76,12 @@ function definitionList(lines){
 function capabilityCard(service){
   const params=new URLSearchParams({page:'ask'});
   if(service.query_text)params.set('question',service.query_text);
-  return `<article class="service-card">
-    <div class="service-card-heading"><span class="service-kind" data-kind="${esc(service.kind)}">${esc(kinds[service.kind])}</span></div>
-    <h2>${esc(service.name)}</h2>
+  const glyph={query:'network',deduplicate:'layers',clean:'sliders',statistics:'chart'}[service.id]||'database';
+  return `<article class="service-card capability-card">
+    <div class="service-card-heading"><span class="service-glyph">${icon(glyph).outerHTML}</span>
+      <h2>${esc(service.name)}</h2></div>
     <p class="service-summary">${esc(service.description)}</p>
-    <div class="service-card-actions"><a class="button small primary" href="/user?${esc(params.toString())}">开始查询</a></div>
+    <div class="service-card-actions"><a class="service-start" href="/user?${esc(params.toString())}" aria-label="开始查询：${esc(service.name)}">开始查询 ${icon('arrow').outerHTML}</a></div>
   </article>`;
 }
 
@@ -96,7 +99,7 @@ function serviceCard(service){
       ${service.editable&&directory.can_prepare_custom_service?`<button type="button" class="button small" data-custom-service="${esc(service.id)}"
         data-mode="edit">修改说明</button>`:''}
     </div>
-    <details><summary>服务详情</summary>${definitionList([['说明',service.description]])}</details>
+    <details><summary data-press-feedback><span class="qj-hover-label">服务详情</span></summary>${definitionList([['说明',service.description]])}</details>
   </article>`;
 }
 
@@ -118,7 +121,7 @@ function discoveryCard(item,canPreview) {
     <h2>${esc(item.name)}</h2><p class="service-summary">${esc(item.description)}</p>
     ${item.status==='ready'&&canPreview?`<div class="service-card-actions">
       <button type="button" class="button small primary" data-candidate="${esc(item.id)}" data-version="${esc(item.version)}">准备试运行</button></div>`:''}
-    <details><summary>候选详情</summary>
+    <details><summary data-press-feedback><span class="qj-hover-label">候选详情</span></summary>
       ${definitionList([['说明',item.description],['推荐依据',item.reason],['待核对',item.gap],...lines])}
     </details>
   </article>`;
@@ -146,7 +149,7 @@ async function loadDiscovery() {
       host.innerHTML=`
       <p class="discovery-summary" role="status">${esc(data.message)}</p>
       ${data.can_manage?`<details class="discovery-settings" ${open?'open':''}>
-        <summary>检查设置</summary>
+        <summary data-press-feedback><span class="qj-hover-label">检查设置</span></summary>
         <p>上次成功检查 ${esc(stamp(data.last_success_at))} · 下次计划检查 ${esc(stamp(data.next_check_at))}（上海时间）</p>
         <form id="discovery-schedule">
           <label>每日检查时间 <input class="field-input" type="time" name="daily_time" value="${esc(data.daily_time)}" required></label>
@@ -251,7 +254,7 @@ function renderFilters(){
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
     const count=ready===undefined||view!=='candidates'?''
       :` <span>${key==='ready'?ready:discoveryData.candidates.length-ready}</span>`;
-    return `<button type="button" data-filter="${key}">${label}${count}</button>`;
+    return `<button type="button" data-filter="${key}" data-press-feedback><span class="qj-hover-label">${label}${count}</span></button>`;
   }).join('');
   updateFilterState();
 }
@@ -323,16 +326,19 @@ function currentView(){
 async function load(){
   directory=await portalRequest('services');
   main.innerHTML=`
-    <div class="service-header">
-      <div><h1>数据服务</h1><p>${esc(directory.permission?.label||'按账户权限提供服务')}</p></div>
+    <header class="section-heading"><div class="section-heading-copy">
+      <h1 class="section-title">数据服务</h1>
+      <p class="section-intro">${esc(directory.permission?.label||'按账户权限提供服务')}</p>
+    </div><span class="section-display" lang="en" aria-hidden="true">Service Catalog</span></header>
+    <div class="catalog-toolbar">
+      <div class="service-tabs" role="tablist" aria-label="数据服务分类">
+        ${Object.entries(tabs).map(([key,label])=>`<button type="button" role="tab" id="service-tab-${key}"
+          aria-controls="service-panel" data-view="${key}" data-press-feedback="mode"><span class="qj-hover-label">${label}</span></button>`).join('')}
+      </div>
       <div class="service-tools">
         <input class="field-input" id="service-search" type="search" placeholder="搜索服务名称或说明" aria-label="搜索服务">
         ${directory.can_prepare_custom_service?'<button type="button" id="new-custom-service" class="button primary">新建自定义服务</button>':''}
       </div>
-    </div>
-    <div class="service-tabs" role="tablist" aria-label="数据服务分类">
-      ${Object.entries(tabs).map(([key,label])=>`<button type="button" role="tab" id="service-tab-${key}"
-        aria-controls="service-panel" data-view="${key}">${label}</button>`).join('')}
     </div>
     <section id="service-panel" role="tabpanel" tabindex="0"></section>
     <p id="service-error" class="notice error" role="alert" hidden></p>
