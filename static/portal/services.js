@@ -2,15 +2,13 @@ import {icon} from '/static/shared/icons.js?v=0.1.50';
 
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const tabs={available:'可用服务',mine:'我的服务',candidates:'候选服务',skills:'Skill'};
-const kinds={all:'全部',query:'查询与关联',cleaning:'去重与清洗',analysis:'统计分析'};
+const tabs={available:'可用服务',mine:'我的服务',skills:'Skill'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
-const candidateStates={ready:'可试运行',pending:'待补充'};
+const candidateStates={all:'全部',ready:'可运行',needs_context:'需补充'};
 let directory;
 let view='available';
-let kind='all';
 let personalState='owned';
-let candidateState='ready';
+let candidateState='all';
 let discoveryData;
 let discoveryPoll;
 let skillDirectory;
@@ -74,16 +72,18 @@ function definitionList(lines){
     `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')+'</dl>';
 }
 
-function capabilityCard(service){
-  const params=new URLSearchParams({page:'ask'});
-  if(service.query_text)params.set('question',service.query_text);
-  const glyph={query:'network',deduplicate:'layers',clean:'sliders',statistics:'chart'}[service.id]||'database';
-  return `<article class="service-card capability-card">
-    <div class="service-card-heading"><span class="service-glyph">${icon(glyph).outerHTML}</span>
-      <h2>${esc(service.name)}</h2></div>
-    <p class="service-summary">${esc(service.description)}</p>
-    <div class="service-card-actions"><a class="service-start" href="/user?${esc(params.toString())}" aria-label="开始查询：${esc(service.name)}">开始查询 ${icon('arrow').outerHTML}</a></div>
-  </article>`;
+function commonServices(capabilities){
+  const entries=capabilities.map(service=>{
+    const params=new URLSearchParams({page:'ask'});
+    if(service.query_text)params.set('question',service.query_text);
+    const glyph={query:'network',deduplicate:'layers',clean:'sliders',statistics:'chart'}[service.id]||'database';
+    return `<li><a class="common-service-link" href="/user?${esc(params.toString())}">
+      <span class="common-service-icon" aria-hidden="true">${icon(glyph).outerHTML}</span>
+      <span><strong>${esc(service.name)}</strong><small>${esc(service.description)}</small></span>
+      ${icon('arrow').outerHTML}</a></li>`;
+  });
+  return `<article class="service-card common-services"><h2>通用服务</h2>
+    <ul class="common-service-list">${entries.join('')}</ul></article>`;
 }
 
 function serviceCard(service){
@@ -104,27 +104,38 @@ function serviceCard(service){
   </article>`;
 }
 
-function discoveryCard(item,canPreview) {
-  const status={ready:'可以试运行',needs_context:'待补充口径',needs_review:'依赖已变化',offline:'来源暂不可用'};
+function discoveryCard(item,canRun) {
   const plan=item.plan||{};
+  const runnable=item.status==='ready',canComplete=item.status==='needs_context';
+  const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
   const lines=[
-    ['数据来源',item.sources],
-    ['字段',item.fields],
-    ['关联路径',(plan.join_path||[]).map(link=>link.from_table+'.'+link.from_field+' → '+link.to_table+'.'+link.to_field)],
-    ['筛选条件',(plan.filters||[]).map(filter=>filter.field+' '+filter.op+' '+filter.value)],
-    ['调用模块',plan.modules],
-    ['计算方式',plan.method],
-    ['输出字段',plan.outputs],
-    ['可核对的关联字段',(item.hints||[]).map(hint=>hint.join(' ↔ '))],
-  ].map(([label,values])=>[label,values?.join('、')]);
+    ['数据来源',item.sources?.join('、')],
+    ['筛选范围',plan.all_records?'当前授权范围内的全部记录':(plan.filters||[])
+      .map(filter=>filter.field+' '+filter.op+' '+filter.value).join('；')],
+    ['分组字段',plan.groups?.join('、')],
+    ['统计指标',plan.metrics?.join('、')],
+    ['输出列',plan.outputs?.join('、')],
+    ['返回上限',plan.limit?(plan.groups?.length?plan.limit+' 组':plan.limit+' 条'):''],
+  ];
+  const detail=[
+    ['已匹配字段',item.fields?.join('、')],
+    ['关联路径',(plan.join_path||[]).map(link=>link.from_table+'.'+link.from_field+' → '+link.to_table+'.'+link.to_field).join('；')],
+    ['调用模块',plan.modules?.join('、')],
+    ['计算方式',plan.method?.join('；')],
+    ['可核对的关联字段',(item.hints||[]).map(hint=>hint.join(' ↔ ')).join('；')],
+    ['推荐依据',item.reason],
+  ];
   return `<article class="service-card">
-    <div class="service-card-heading"><span class="service-kind" data-kind="${item.status==='ready'?'ready':'pending'}">${esc(status[item.status]||item.status)}</span></div>
-    <h2>${esc(item.name)}</h2><p class="service-summary">${esc(item.description)}</p>
-    ${item.status==='ready'&&canPreview?`<div class="service-card-actions">
-      <button type="button" class="button small primary" data-candidate="${esc(item.id)}" data-version="${esc(item.version)}">准备试运行</button></div>`:''}
-    <details><summary data-press-feedback><span class="qj-hover-label">候选详情</span></summary>
-      ${definitionList([['说明',item.description],['推荐依据',item.reason],['待核对',item.gap],...lines])}
-    </details>
+    <div class="service-card-heading"><h2>${esc(item.name)}</h2>
+      ${runnable||canComplete?`<span class="service-kind" data-kind="${runnable?'query':'analysis'}">${runnable?'可运行':'需补充'}</span>`:''}</div>
+    <p class="service-summary">${esc(item.description)}</p>
+    ${definitionList(lines)}
+    ${item.gap?`<p class="service-summary" role="status">${esc(item.gap)}</p>`:''}
+    ${canRun&&(runnable||canComplete)?`<div class="service-card-actions">
+      <a class="button small primary" href="/user?${esc(params.toString())}">${runnable?'带入查询':'补充后查询'}</a></div>`:''}
+    ${detail.some(([,value])=>value)?`<details><summary data-press-feedback><span class="qj-hover-label">候选详情</span></summary>
+      ${definitionList(detail)}
+    </details>`:''}
   </article>`;
 }
 
@@ -136,7 +147,7 @@ async function loadDiscovery() {
     const data=await portalRequest('service-discovery');
     if(!host.isConnected)return;
     const candidatesChanged=JSON.stringify(data.candidates)!==JSON.stringify(discoveryData?.candidates)
-      ||data.can_preview!==discoveryData?.can_preview;
+      ||data.can_run!==discoveryData?.can_run;
     discoveryData=data;
     const checking=['queued','running'].includes(data.phase);
     const stamp=iso=>iso?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',
@@ -175,14 +186,13 @@ async function loadDiscovery() {
   }
 }
 
-async function discoveryAction(button,path,body,openTrial=false) {
+async function discoveryAction(button,path,body) {
   const status=main.querySelector('#discovery-error');
   button.disabled=true;
   status.hidden=true;
   try{
-    const response=await portalRequest(path,body);
-    if(openTrial)location.assign('/user?page=ask&flow='+encodeURIComponent(response.flow.id));
-    else if(view==='candidates')await loadDiscovery();
+    await portalRequest(path,body);
+    if(view==='available')await loadDiscovery();
   }catch(error){
     status.textContent=error.message;
     status.hidden=false;
@@ -195,9 +205,8 @@ main.addEventListener('click', event => {
   if(tab){switchView(tab.dataset.view);return;}
   const filter=event.target.closest('[data-filter]');
   if(filter){
-    if(view==='candidates')candidateState=filter.dataset.filter;
+    if(view==='available')candidateState=filter.dataset.filter;
     else if(view==='mine')personalState=filter.dataset.filter;
-    else kind=filter.dataset.filter;
     updateFilterState();
     renderCards();
     return;
@@ -211,9 +220,7 @@ main.addEventListener('click', event => {
   if(event.target.closest('#reload-service-discovery'))loadDiscovery();
   const scan=event.target.closest('#run-service-discovery');
   if(scan)discoveryAction(scan,'service-discovery/run',{});
-  const candidate=event.target.closest('[data-candidate]');
-  if(candidate)discoveryAction(candidate,'service-discovery/'+encodeURIComponent(candidate.dataset.candidate)+'/preview',
-    {expected_version:Number(candidate.dataset.version)},true);
+
 });
 main.addEventListener('input',event=>{
   if(event.target.id==='service-search')renderCards();
@@ -243,7 +250,7 @@ const normalize=value=>String(value??'').normalize('NFKC').trim().toLowerCase();
 
 function updateFilterState(){
   for(const button of main.querySelectorAll('[data-filter]')){
-    button.setAttribute('aria-pressed',String(button.dataset.filter===(view==='candidates'?candidateState:view==='mine'?personalState:kind)));
+    button.setAttribute('aria-pressed',String(button.dataset.filter===(view==='mine'?personalState:candidateState)));
   }
 }
 
@@ -315,12 +322,12 @@ main.addEventListener('submit',async event=>{
 
 function renderFilters(){
   const host=main.querySelector('#service-filters');
-  const choices=view==='skills'?{}:view==='candidates'?candidateStates:view==='mine'?personalStates:kinds;
-  const ready=discoveryData?.candidates.filter(item=>item.status==='ready').length;
+  const choices=view==='skills'?{}:view==='mine'?personalStates:candidateStates;
   host.hidden=!Object.keys(choices).length;
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
-    const count=ready===undefined||view!=='candidates'?''
-      :` <span>${key==='ready'?ready:discoveryData.candidates.length-ready}</span>`;
+    const candidates=discoveryData?.candidates;
+    const count=view==='available'&&candidates
+      ?` <span>${key==='all'?candidates.length:candidates.filter(item=>item.status===key).length}</span>`:'';
     return `<button type="button" data-filter="${key}" data-press-feedback><span class="qj-hover-label">${label}${count}</span></button>`;
   }).join('');
   updateFilterState();
@@ -340,25 +347,21 @@ function renderCards(){
     items=skillDirectory.skills;
     cards=skillCard;
     message='当前没有已发布的 Skill。';
-  }else if(view==='candidates'){
-    if(!discoveryData){
-      host.innerHTML='';
-      return;
-    }
-    items=discoveryData.candidates.filter(item=>(item.status==='ready')===(candidateState==='ready'));
-    cards=item=>discoveryCard(item,discoveryData.can_preview);
-    message=candidateState==='ready'
-      ?discoveryData.candidates.some(item=>item.status!=='ready')
-        ?'暂无可试运行的候选。可切换到「待补充」查看。':'暂无可试运行的候选。'
-      :'暂无待补充的候选。';
   }else if(view==='mine'){
     items=directory.services.filter(item=>item.custom_service&&(personalState==='owned'?item.owned:!item.owned&&item.shared));
     cards=serviceCard;
     message=personalState==='owned'?'你保存的自定义服务会出现在这里。':'当前没有共享给你的服务。';
   }else{
-    items=(directory.capabilities||[]).filter(item=>kind==='all'||item.kind===kind);
-    cards=capabilityCard;
-    message='当前账户暂无可用的查询能力。';
+    const capabilities=(directory.capabilities||[]).filter(item=>[item.name,item.description,'通用服务']
+      .some(value=>normalize(value).includes(search)));
+    const common=candidateState==='all'&&capabilities.length?commonServices(capabilities):'';
+    const candidates=(discoveryData?.candidates||[]).filter(item=>
+      (candidateState==='all'||item.status===candidateState)&&[item.name,item.description]
+        .some(value=>normalize(value).includes(search)));
+    const entries=common+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
+    host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
+      discoveryData?`<p class="service-empty" role="status">没有匹配的服务。</p>`:'';
+    return;
   }
   const matches=items.filter(item=>[item.name,item.description].some(value=>normalize(value).includes(search)));
   host.innerHTML=matches.length?`<div class="service-grid">${matches.map(cards).join('')}</div>`
@@ -385,12 +388,12 @@ function switchView(next,updateUrl=true){
   panel.setAttribute('aria-labelledby','service-tab-'+view);
   panel.innerHTML=`
     <div id="service-filters" class="service-filters" role="group" aria-label="服务筛选"></div>
-    ${view==='candidates'?`<div id="discovery-status" class="discovery-status"><p role="status">正在读取候选服务…</p></div>
+    ${view==='available'?`<div id="discovery-status" class="discovery-status"><p role="status">正在读取候选服务…</p></div>
       <p id="discovery-error" role="alert" hidden></p>`:''}
     <div id="service-cards"></div>`;
   renderFilters();
   renderCards();
-  if(view==='candidates')loadDiscovery();
+  if(view==='available')loadDiscovery();
   if(view==='skills')loadSkills();
 }
 

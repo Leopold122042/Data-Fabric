@@ -144,22 +144,25 @@ def add_skill_sheets(workbook, report, header):
             sheet.cell(index, 3).number_format = '0.0%'
 
     if report['charts']:
-        sheet = workbook.create_sheet('数值分布')
+        grouped = any(chart.get('kind')=='grouped' for chart in report['charts'])
+        sheet = workbook.create_sheet('分组图表' if grouped else '数值分布')
         sheet.column_dimensions['A'].width = 35
         start = 1
         for distribution in report['charts']:
             name = header(distribution['column'])
             _write_cell(sheet.cell(start, 1), name)
-            _write_cell(sheet.cell(start + 1, 1), '数值区间')
-            _write_cell(sheet.cell(start + 1, 2), '记录数')
+            group_chart = distribution.get('kind')=='grouped'
+            category, metric = ('分组',name) if group_chart else ('数值区间','记录数')
+            _write_cell(sheet.cell(start + 1, 1), category)
+            _write_cell(sheet.cell(start + 1, 2), metric)
             for index, bucket in enumerate(distribution['bins'], start + 2):
                 _write_cell(sheet.cell(index, 1), bucket['label'])
                 _write_cell(sheet.cell(index, 2), bucket['count'])
             end = start + 1 + len(distribution['bins'])
             chart = BarChart()
             chart.title = name
-            chart.x_axis.title = '数值区间'
-            chart.y_axis.title = '记录数'
+            chart.x_axis.title = category
+            chart.y_axis.title = metric
             chart.legend = None
             chart.add_data(Reference(sheet, min_col=2, min_row=start + 1, max_row=end), titles_from_data=True)
             chart.set_categories(Reference(sheet, min_col=1, min_row=start + 2, max_row=end))

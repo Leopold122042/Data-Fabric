@@ -858,7 +858,7 @@ def route_choices(preferred, reason):
 
 def prepare(runtime, text, actor, catalog, existing=None, provider=None, permission_context=None,
             selected_intent=None, clarifications=(), recorded_by=None, tools=(), requested_service_id=None,
-            complete_dataset=False, custom_service=None, skill=None, template_parameters=None):
+            complete_dataset=False, custom_service=None, skill=None, template_parameters=None, fixed_intent=False, candidate_query=None):
     from management.intake.assistant_services import PLAN_ROUTE_KEY, PLAN_ROUTE_LABELS, PlanRouteConflict
 
     from management.intake.skills import SKILLS, definition, summary_config
@@ -868,6 +868,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         current=existing['skill']
         skill=definition(store,current['id'],trial=current['trial'],existing=True)
     custom_service=custom_service or (existing or {}).get('custom_service')
+    candidate_query=candidate_query or (existing or {}).get('candidate_query')
     report_skill = skill is not None and skill['id'] in SKILLS
     workbook_summary = includes_workbook_summary(skill)
     complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service')) or bool(skill and skill['id']=='export')
@@ -905,7 +906,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         for field in fields:
             by_id[field['parent_id']]['confirmed_links'].append(pair)
     cleaning_requested=bool(requested_steps(text) or any(requested_steps(item['answer']) for item in clarifications))
-    allow_preset=not skill and not requested_service_id and not complete_dataset and not cleaning_requested
+    allow_preset=not candidate_query and not skill and not requested_service_id and not complete_dataset and not cleaning_requested
     use_preset=selected_intent is None and not clarifications and allow_preset
     preset,options=diabetes_details_question(text,catalog,clarifications) if selected_intent is None and allow_preset else (None,[])
     stop_reason=None
@@ -944,8 +945,10 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         if not workbook_summary:
             selected_intent = {key: value for key, value in selected_intent.items() if key != 'delivery_summary'}
         complete_dataset=complete_dataset or selected_intent.get('delivery_summary') is not None
-        intent=with_result_distinct(named_projection(selected_intent,text,catalog),text,clarifications,complete_dataset or report_skill)
-        intent=with_requested_cleaning(intent,text,clarifications)
+        intent=selected_intent
+        if not fixed_intent:
+            intent=with_result_distinct(named_projection(intent,text,catalog),text,clarifications,complete_dataset or report_skill)
+            intent=with_requested_cleaning(intent,text,clarifications)
         try:
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
@@ -1006,7 +1009,8 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                         intent['execution_preference']='review'
                     return save_flow(runtime,text,actor,client,intent,steps,tools,existing,clarifications,recorded_by,
                                      requested_service_id=requested_service_id, complete_dataset=complete_dataset,
-                                     custom_service=custom_service, template_parameters=template_parameters,skill=skill)
+                                     custom_service=custom_service, template_parameters=template_parameters,skill=skill,
+                                     candidate_query=candidate_query)
                 if intent.pop('service_steps', None):
                     raise PlanRouteConflict()
                 if force_route and (not skill or selected_route):
@@ -1168,6 +1172,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             **({'skill_summary':summary} if summary else {}),
             **({'dataset_service':dataset_info} if dataset_info else {}),
             **({'custom_service':custom_service} if custom_service else {}),
+            **({'candidate_query':candidate_query} if candidate_query else {}),
             **({'requested_service_id':requested_service_id} if requested_service_id else {}),
             'ai_provider':client.provider_id,'ai_model':client.model,
             'semantic_intent':intent,'user_guidance':guidance,'verified_guidance':verified,

@@ -50,6 +50,15 @@ def build_skill_report(flow, result, principal):
         'skill_name': skill['name'],
         'skill_version': skill['version'],
     }
+    binding = flow.get('candidate_query')
+    dimensions = []
+    if binding:
+        preview = flow.get('professional_preview') or {}
+        dimensions = [item['name'] for item in preview.get('analysis_columns',[]) if item.get('field')]
+        dimensions = dimensions or binding.get('group_columns',[])
+        if not all(name in columns for name in dimensions):
+            dimensions = []
+    group_indices = [columns.index(name) for name in dimensions]
     for index, name in enumerate(columns):
         values = [row[index] for row in rows
                   if row[index] is not None and (not isinstance(row[index], str) or row[index].strip())]
@@ -62,6 +71,15 @@ def build_skill_report(flow, result, principal):
                 'numeric_count': len(numeric),
                 'min': min(numeric) if numeric else None, 'max': max(numeric) if numeric else None,
             })
-        if report['charts'] is not None and numeric and len(numeric) == len(values):
-            report['charts'].append({'column': name, 'numeric_count': len(numeric), 'bins': histogram(numeric)})
+        if report['charts'] is not None and numeric and len(numeric) == len(values) and name not in dimensions:
+            chart = {'column': name, 'numeric_count': len(numeric)}
+            if group_indices:
+                chart.update(kind='grouped', bins=[
+                    {'label': ' / '.join(str(row[i]) if row[i] is not None else '空值' for i in group_indices),
+                     'count': row[index]}
+                    for row in rows if number(row[index])
+                ])
+            else:
+                chart['bins'] = histogram(numeric)
+            report['charts'].append(chart)
     return report

@@ -1,5 +1,5 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
-import {mountTemplateOptions} from '/static/portal/template-options.js?v=5';
+import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
 import '/static/portal/query-entry.js?v=0.1.93';
 
@@ -192,28 +192,33 @@ function reviseAsk(f){
   location.assign('/user/services?trial='+encodeURIComponent(f.id));
   return;
  }
- const text=(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0];
+ const text=(f.request_text||'').split(/\n(?:用户(?:补充：|针对)|本次输入框所选口径)/)[0];
  go('ask',null,{text,serviceId:f.dataset_service?.id||f.requested_service_id||'',
   dataset:Boolean(f.dataset_service&&!f.dataset_service.id),parameters:f.dataset_parameters||{},
-  skill:f.skill?.id||'auto',skillTrial:f.skill?.trial});
+  skill:f.skill?.id||'auto',skillTrial:f.skill?.trial,candidate:f.candidate_query});
 }
 function ask(initial='',initialService='',datasetDraft={}){
  const enabled=allowed('demand.create'),generation=routeGeneration;
  voiceInput?.dispose();
+ const candidate=datasetDraft.candidate;
  const voiceControls=enabled?`<button class="button small voice-button" id="voice-input" type="button" data-press-feedback aria-pressed="false" aria-describedby="voice-status" title="使用浏览器识别语音">${icon('mic')}<span class="qj-hover-label">语音输入</span></button>
   <button class="voice-dictation" id="voice-dictation" type="button" data-press-feedback><span class="qj-hover-label">系统听写</span></button>`:'';
- $('#main').innerHTML=heading('自然语言查询','描述想要的结果，数据助手会安排查询和服务步骤。','','Natural language')+`<div class="ask-workspace">
+ $('#main').innerHTML=heading('自然语言查询','描述想要的结果，数据助手会安排查询和服务步骤。','','Natural language')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
   <form id="ask-form" class="composer">
+   ${candidate?`<div class="notice operation-summary"><strong>${esc(candidate.name)}</strong>
+    ${candidate.gap?`<p>${esc(candidate.gap)}</p>`:''}
+    ${candidate.matched_fields.length?`<p>已匹配字段 ${esc(candidate.matched_fields.map(ref=>candidate.fields[ref]).join('、'))}</p>`:''}
+    <a href="/user/services">返回可用服务</a></div>`:''}
    <label class="ask-question-label" for="question">你想从数据中了解什么？</label>
    <textarea id="question" maxlength="4000" placeholder="${defaultQuestionPlaceholder}" required ${enabled?'aria-describedby="query-service-hint query-service-status"':'disabled'}>${esc(initial)}</textarea>
    <div id="template-options" hidden></div>
    <div class="composer-options">
     <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status">仅向模型发送需求文字和当前可见目录元数据。</small></div>
-    ${enabled?`<div class="query-service-picker">
+    ${enabled?`${candidate?'':`<div class="query-service-picker">
      <label for="query-service">数据服务</label>
      <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
      <button class="button small query-service-template" id="query-service-template" type="button" data-press-feedback title="用所选服务的模板替换查询内容" hidden><span class="qj-hover-label">使用模板</span></button>
-    </div><div class="query-service-picker">
+    </div>`}<div class="query-service-picker">
      <label for="query-skill">Skill</label>
      <select id="query-skill" aria-describedby="query-skill-status" disabled>
       <option value="auto">自动选择</option><option value="none">普通查询</option>
@@ -224,7 +229,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
    <div class="composer-foot"><small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
-    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">开始查询 ${icon('send')}</button></div>
+    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">${candidate?'运行':'开始查询'} ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
    <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
@@ -234,17 +239,28 @@ function ask(initial='',initialService='',datasetDraft={}){
     <div id="voice-candidate-list" class="voice-candidate-list"></div>
    </details></div>`:''}
   </form>
-  <aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}<p class="hint">可在需求中写明去重、清洗、统计和完整交付要求。</p></aside><div id="ask-error" role="alert"></div></div>`;
+  ${candidate?'':`<aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}<p class="hint">可在需求中写明去重、清洗、统计和完整交付要求。</p></aside>`}<div id="ask-error" role="alert"></div></div>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
  const parameterFields=$('#dataset-parameters'),providerSelect=$('#ai-provider'),submit=$('#ask-submit');
  const editor=mountTemplateOptions(question,$('#template-options'));
+ let candidateDraft=datasetDraft.candidate?.editor_options||candidate?.composer?.initial_values;
+ let candidateManual=Boolean(datasetDraft.candidate?.manual);
+ if(candidate){
+  if(!candidateManual)editor.show({...candidate.composer,initial_values:candidateDraft||{}});
+  for(const id of ['#voice-input','#voice-dictation'])$(id)?.addEventListener('click',()=>{
+   if(editor.isCurrent())candidateDraft=editor.parameters();
+   candidateManual=true;
+   editor.close();
+   updateSubmission();
+  },true);
+ }
  let selectedService=initialService,toolsById=new Map();
  let insertedTemplate='',freeText=null,providerConfigured=false;
  let parameterService='';
  const skillSelect=$('#query-skill'),skillStatus=$('#query-skill-status');
- const skillChoice=datasetDraft.skill||'auto',skillTrial=datasetDraft.skillTrial===true;
+ const skillChoice=datasetDraft.skill||(candidate?'none':'auto'),skillTrial=datasetDraft.skillTrial===true;
  let skillsLoading=enabled,skillsReady=false,skillOptions=new Map();
  function updateSkill(){
   if(!skillSelect)return;
@@ -280,8 +296,11 @@ function ask(initial='',initialService='',datasetDraft={}){
  const useFullResult=()=>isDatasetTool()||(!selectedService&&datasetDraft.dataset===true);
  const updateSubmission=()=>{
   providerSelect.disabled=!enabled||!providerConfigured;
-  submit.disabled=!enabled||skillsLoading||(skillTrial&&!skillsReady)||(!isDatasetTool()&&!providerConfigured);
+  const fixedCandidate=candidate&&editor.isCurrent()&&!editor.manual()&&!candidateManual;
+  submit.disabled=!enabled||skillsLoading||(skillTrial&&!skillsReady)
+    ||(!fixedCandidate&&!isDatasetTool()&&!providerConfigured);
  };
+ if(candidate)$('#ask-form').addEventListener('input',updateSubmission);
  const missingFields=tool=>(tool?.required_placeholders||[]).filter(token=>question.value.includes(token));
  const showServiceStatus=message=>{
   serviceStatus.textContent=message;
@@ -374,7 +393,8 @@ function ask(initial='',initialService='',datasetDraft={}){
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
   const text=question.value.trim(),provider=providerSelect.value,fixed=isDatasetTool();
-  if(!enabled||!text||skillsLoading||(!fixed&&!providerConfigured))return;
+  const editedCandidate=candidate?(candidateManual||!editor.isCurrent()||editor.manual()):false;
+  if(!enabled||!text||skillsLoading||(!fixed&&(!candidate||editedCandidate)&&!providerConfigured))return;
   if(skillTrial&&!skillsReady){
    showServiceStatus('当前无法读取所选草稿，请从数据服务重新关联。');
    return;
@@ -396,11 +416,13 @@ function ask(initial='',initialService='',datasetDraft={}){
    const dataset=useFullResult();
    const datasetParameters=fixed?Object.fromEntries([...parameterFields.querySelectorAll('input')]
     .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
-   $('#ask-error').innerHTML=loading(fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
+   $('#ask-error').innerHTML=loading(candidate&&!editedCandidate?'正在核对查询条件…':fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
    try{
     const parameters=fixed?{dataset_parameters:datasetParameters}:{provider,
-     ...(editor.isCurrent()?{template_parameters:editor.parameters()}:{})};
+     ...(!candidate&&editor.isCurrent()?{template_parameters:editor.parameters()}:{})};
     const response=await api('/api/portal/queries',{text,...parameters,
+     ...(candidate?{candidate:{id:candidate.id,version:candidate.version,
+      options:editor.isCurrent()?editor.parameters():candidateDraft||{},manual:editedCandidate}}:{}),
      skill:skillsReady?skillSelect.value:'none',...(skillTrial?{skill_trial:true}:{}),
      auto_execute:!dataset&&!skillTrial,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
@@ -478,7 +500,9 @@ const cohortLabels={diabetes_all:'糖尿病（ICD‑10 E10–E14）',diabetes_ty
  diagnosis:'Doris 诊断数据集',lab:'Doris 检验数据集'};
 function outputFields(f){
  const shape=f.professional_preview;
- if(shape?.analysis_columns)return shape.analysis_columns.map(item=>({field_name:item.name,label:item.label}));
+ const candidateLabels=f.candidate_query?.column_labels;
+ if(shape?.analysis_columns)return shape.analysis_columns.map(item=>({field_name:item.name,label:candidateLabels?.[item.name]||item.label}));
+ if(candidateLabels&&f.candidate_query.fixed)return Object.entries(candidateLabels).map(([field_name,label])=>({field_name,label}));
  if(calculationLabel(f))return [{field_name:'count',label:calculationLabel(f)}];
  return shape?.output_fields?.map(x=>({field_name:x.name,classification:x.classification}))||f.field_lookup?.output_fields||[];
 }
@@ -492,13 +516,14 @@ function operationSummary(f){
   `<li>${esc(edge.from_table+'.'+edge.from_field)} → ${esc(edge.to_table+'.'+edge.to_field)} <small>${esc(edge.basis)}</small></li>`).join('')}</ol></div>`:'';
  const calculation=calculationLabel(f);
  if(shape.analysis_columns){
-  const groups=shape.calculation.groups.map(label);
+  const candidateLabels=f.candidate_query?.column_labels;
+  const groups=shape.analysis_columns.filter(item=>item.field).map(item=>candidateLabels?.[item.name]||label(item.field));
   const metrics=shape.analysis_columns.filter(item=>item.name.startsWith('metric_')).map(item=>item.label);
   const base=shape.tables.find(table=>table.id===shape.calculation.table);
   return path+`<div class="notice operation-summary"><strong>组合统计计划</strong>
    <ol><li>从 ${esc(base?.name||'基础表')} 取数，${esc(conditions||'使用可访问的整表范围')}。</li>
     <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。</li>
-    <li>交付基础记录数${metrics.length?'、'+esc(metrics.join('、')):''}。${groups.length?'最多返回 '+shape.max_rows+' 组。':''}</li></ol></div>`;
+    <li>交付${esc(candidateLabels?.count||'基础记录数')}${metrics.length?'、'+esc(metrics.join('、')):''}。${groups.length?'最多返回 '+shape.max_rows+' 组。':''}</li></ol></div>`;
  }
  if(calculation){
   const scope=['diabetes_count','doris_people_count'].includes(shape.calculation.kind)?cohortLabels[shape.filters[0]?.value]:conditions;
@@ -713,10 +738,10 @@ function renderFlow(){
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
  const queryPage=f.query_mode==='professional'&&!dataset?.id?'query':'ask';
  const datasetSummary=dataset?`<div class="chips"><span class="chip">${icon('database')}${esc(dataset.id?dataset.name||'已保存的交付方案':'完整查询结果')}</span>${dataset.grain?`<span class="chip">数据粒度 ${esc(dataset.grain)}</span>`:''}</div>`:'';
- const headingAction=custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
+ const headingAction=f.candidate_query?'<a class="button small" href="/user/services">返回可用服务</a>':custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
- $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(f.candidate_query?.name||custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
  if(f.query_mode==='metadata_skill'){
   host.innerHTML=skillMetadata(f);
@@ -802,6 +827,13 @@ function renderFlow(){
  if(f.state==='awaiting_query_submission'||f.state==='query_failed'){
   const retrying=f.state==='query_failed',principal=currentAccess().principal;
   const authorization=f.authorization_request;
+  if(retrying&&f.candidate_query){
+   host.innerHTML=errorBox(f.query_error||'查询执行失败。')+'<div class="actions">'+
+    (f.candidate_query.fixed?'<a class="button primary" href="/user/services">返回可用服务</a>'
+     :'<button id="candidate-revise" class="button primary">补充后查询</button>')+'</div>';
+   if($('#candidate-revise'))$('#candidate-revise').onclick=()=>reviseAsk(f);
+   return;
+  }
   const qualityFailed=retrying&&f.query_error_kind==='delivery_quality';
   const error=f.query_error==='交付复核未通过：quality'
    ?'数据已经读取，部分输出字段为空，完整率未达到本次交付要求。':f.query_error;
@@ -1048,12 +1080,17 @@ function renderSkillReport(report, label) {
    <td>${esc(rate)}</td><td>${esc(field.distinct ?? '—')}</td>
    <td>${esc(field.min ?? '—')}</td><td>${esc(field.max ?? '—')}</td></tr>`;
  }).join('');
- const figures = charts?.map(chart => `<figure class="skill-distribution">
-  <figcaption>${esc(label(chart.column))} · ${esc(chart.numeric_count)} 个有效数值</figcaption>
-  <ul>${chart.bins.map(bin => `<li><span>${esc(bin.label)}</span>
-   <meter min="0" max="${esc(chart.numeric_count)}" value="${esc(bin.count)}" aria-label="${esc(bin.label)}"></meter>
-   <span>${esc(bin.count)}</span></li>`).join('')}</ul>
- </figure>`).join('');
+ const grouped=charts?.some(chart=>chart.kind==='grouped');
+ const figures = charts?.map(chart => {
+  const isGrouped=chart.kind==='grouped',values=chart.bins.map(item=>item.count);
+  const low=isGrouped?Math.min(0,...values):0,high=isGrouped?Math.max(0,...values):chart.numeric_count;
+  return `<figure class="skill-distribution">
+   <figcaption>${esc(label(chart.column))} · ${esc(chart.numeric_count)} ${isGrouped?'组':'个有效数值'}</figcaption>
+   <ul>${chart.bins.map(bin => `<li><span>${esc(bin.label)}</span>
+    <meter min="${esc(low)}" max="${esc(high===low?high+1:high)}" value="${esc(bin.count)}" aria-label="${esc(bin.label)}"></meter>
+    <span>${esc(bin.count)}</span></li>`).join('')}</ul>
+  </figure>`;
+ }).join('');
  return `
   ${profile ? `<section class="panel result-panel" aria-labelledby="skill-profile-title">
    <div class="result-head"><div><h2 id="skill-profile-title">数据体检</h2><small>${esc(scope)}</small></div></div>
@@ -1062,7 +1099,7 @@ function renderSkillReport(report, label) {
    </tr></thead><tbody>${profileRows}</tbody></table></div>
   </section>` : ''}
   ${charts ? `<section class="panel result-panel" aria-labelledby="skill-chart-title">
-   <div class="result-head"><div><h2 id="skill-chart-title">数值分布</h2><small>${esc(scope)} 横条表示区间内的记录数。</small></div></div>
+   <div class="result-head"><div><h2 id="skill-chart-title">${grouped?'分组图表':'数值分布'}</h2><small>${esc(scope)} ${grouped?'横条显示各组的指标值。':'横条表示区间内的记录数。'}</small></div></div>
    ${figures || '<p class="empty">本次结果没有可绘图的纯数值字段。</p>'}
   </section>` : ''}`;
 }
@@ -1085,7 +1122,7 @@ function renderResult(){
  const analysisColumnLabels=new Map((flow.professional_preview?.analysis_columns||[]).map(item=>[item.name,item.label]));
  const datasetColumns=Array.isArray(dataset?.columns)?dataset.columns.filter(item=>columns.includes(item.name)):[];
  const datasetColumnLabels=new Map(datasetColumns.map(item=>[item.name,item.label]));
- const resultLabel=name=>datasetColumnLabels.get(name)??analysisColumnLabels.get(name)??(name==='count'&&calculation?calculation
+ const resultLabel=name=>flow.candidate_query?.column_labels?.[name]??datasetColumnLabels.get(name)??analysisColumnLabels.get(name)??(name==='count'&&calculation?calculation
   :service?serviceColumnLabel(name,flow):fieldLabel(name));
  const indices=columns.map((_,index)=>index);
  const sectionKeys=sectionIndex<0?[]:[...new Set(original.map(row=>row[sectionIndex]))];
@@ -1471,12 +1508,24 @@ async function renderRoute(askDraft){
  try {
   if (id) await loadFlow(id, gen);
   else if (route === 'home') await home(gen);
-  else if (route === 'ask') ask(askDraft?.text ?? params.get('question') ?? '', askDraft?.serviceId ?? params.get('service') ?? '',
-   {...askDraft,skill:askDraft?.skill??params.get('skill'),skillTrial:askDraft?.skillTrial??(params.get('skill_trial')==='1')});
+  else if (route === 'ask') {
+   const id=askDraft?.candidate?.id??params.get('candidate');
+   let candidate;
+   if(id){
+    const version=askDraft?.candidate?.version??params.get('candidate_version');
+    candidate=await api('/api/portal/service-discovery/'+encodeURIComponent(id)+'/draft?expected_version='+encodeURIComponent(version));
+    if(gen!==routeGeneration)return;
+   }
+   ask(askDraft?.text??candidate?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',
+    {...askDraft,candidate:candidate?{...candidate,...(askDraft?.candidate||{})}:undefined,
+     skill:askDraft?.skill??params.get('skill'),skillTrial:askDraft?.skillTrial??(params.get('skill_trial')==='1')});
+  }
   else if (route === 'query') await professional(gen);
  } catch (error) {
   if (gen !== routeGeneration) return;
-  $('#main').innerHTML = heading('暂时无法加载', '你的查询记录仍保留在平台中。') + errorBox(error) + '<button class="button" id="retry-page">重试</button>';
+  const candidateContext=params.has('candidate')||askDraft?.candidate;
+  $('#main').innerHTML = heading('暂时无法加载', '你的查询记录仍保留在平台中。') + errorBox(error)
+   + (candidateContext?'<a class="button" href="/user/services">返回可用服务</a>':'<button class="button" id="retry-page">重试</button>');
   button('retry-page', renderRoute);
  }
 }

@@ -1,4 +1,5 @@
 """Role-scoped user workbench projections and explicit query preparation."""
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
@@ -24,13 +25,14 @@ from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from management.services.datasets import (check_dataset_definition, dataset_metadata, dataset_service_shape,
     save_dataset_service)
 from management.services import custom
-from management.services import discovery
-from execution.security.output_policy import field_classification
+from management.services import candidate_templates, discovery
+from execution.security.output_policy import field_classification, policy_for
 
 
 CAPABILITIES = (
     {'id':'query','kind':'query','name':'查询与关联',
-     'description':'按目录字段筛选、排序，并沿已登记的关系组合不同表中的字段。'},
+     'description':'按目录字段筛选、排序，并沿已登记的关系组合不同表中的字段。',
+     'query_text':'查【数据范围】，返回【所需字段】。'},
     {'id':'deduplicate','kind':'cleaning','name':'整行去重',
      'description':'比较所有输出列。完全相同的行合并，有一列不同就保留。',
      'query_text':'查【数据范围】，返回【所需字段】，按全部输出列整行去重，返回完整结果。'},
@@ -676,19 +678,27 @@ def create_router(runtime, identity):
                  and can_access_table(principal,table)}
         return allowed,tools
 
+    def candidate_output_blocker(card, principal):
+        if level_for(principal)==1 and card['status']=='ready' and not card['plan'].get('scalar_count'):
+            return '当前账户只能查看单值计数，无法查看这项候选的输出。'
+        return None
+
     @router.get('/service-discovery')
     def service_discovery(request:Request):
         principal=user(request);require_resource(principal,'demand')
         allowed,tools=discovery_access(principal)
         snapshot=discovery.DiscoveryCatalog(runtime)
-        versions={tool['id']:tool['version'] for tool in tools}
+        runtime.service_discovery.reconcile_distributions(snapshot)
         can_manage=principal.get('role')=='platform'
         cards=[card for row in store.list(discovery.CANDIDATE)
-               if (card:=discovery.candidate_card(row,snapshot,allowed,versions,can_review_all=can_manage))]
+               if (card:=discovery.candidate_card(row,snapshot,allowed,tools,can_review_all=can_manage))]
+        for card in cards:
+            if blocker:=candidate_output_blocker(card,principal):
+                card.update(status='restricted',gap=blocker)
         cards.sort(key=lambda item:(item['status']!='ready',item['name']))
         return {**runtime.service_discovery.status(),'candidates':cards,
                 'can_manage':can_manage,
-                'can_preview':can_prepare_custom_service(principal)}
+                'can_run':can_prepare_custom_service(principal)}
 
     @router.post('/service-discovery/run')
     def run_service_discovery(request:Request):
@@ -705,40 +715,133 @@ def create_router(runtime, identity):
         runtime.service_discovery.configure(body.get('daily_time'),principal['id'])
         return runtime.service_discovery.status()
 
-    @router.post('/service-discovery/{candidate_id}/preview')
-    async def preview_discovered_service(candidate_id:str,request:Request):
-        principal=user(request,'demand.create');require_action(principal,'demand.understand')
-        body=await request.json()
+    def checked_candidate(candidate_id, version, principal, *, complete=False):
         row=store.require(discovery.CANDIDATE,candidate_id)
-        snapshot=discovery.DiscoveryCatalog(runtime)
         allowed,tools=discovery_access(principal)
+        if not set(row['discovery_scope'])<=allowed:
+            raise DomainError('当前账户无法使用这项候选服务',403)
+        if row.get('superseded_by') or type(version) is not int or version!=row['version']:
+            raise DomainError('候选方案已变化，请返回候选服务使用当前版本。',409)
+        snapshot=discovery.DiscoveryCatalog(runtime)
         scope=set(row['table_ids'])
         tools=[tool for tool in tools if set(tool['source_objects'])<=scope]
-        card=discovery.candidate_card(row,snapshot,allowed,{tool['id']:tool['version'] for tool in tools})
+        card=discovery.candidate_card(row,snapshot,allowed,tools)
         if not card:
-            raise DomainError('当前账户无法使用这项候选服务',403)
-        if not isinstance(body,dict) or type(body.get('expected_version')) is not int or body['expected_version']!=row['version']:
-            raise DomainError('候选方案已变化，请刷新后再试',409)
-        if card['status']!='ready':
-            raise DomainError(card['gap'],409)
+            raise DomainError('当前账户无法使用这项候选服务或其中的模块',403)
+        if complete and (blocker:=candidate_output_blocker(card,principal)):
+            raise DomainError(blocker,403)
+        if card['status'] not in (('ready',) if complete else ('needs_context','ready')):
+            raise DomainError(card['gap'] or '请补充查询条件后提交',503 if card['status']=='offline' else 409)
+        return row, card, snapshot, tools
+
+    def candidate_planning(principal, binding):
+        row,_,_,tools=checked_candidate(binding['id'],binding['version'],principal)
+        scope=set(row['table_ids'])
+        return [table for table in catalog(principal) if table['id'] in scope],tools
+
+    @router.get('/service-discovery/{candidate_id}/draft')
+    def discovered_service_draft(candidate_id:str,expected_version:int,request:Request):
+        principal=user(request,'demand.create');require_action(principal,'demand.understand')
+        row,card,snapshot,tools=checked_candidate(candidate_id,expected_version,principal)
         proposal=row['proposal']
-        discovery._proposal_shape(proposal,snapshot,scope,tools)
-        context=custom.trial_context(store,{'name':proposal['name'],'description':proposal['description']},principal)
-        context['candidate_scope']=sorted(scope)
+        intent=proposal.get('intent') or {}
+        fields={field['ref']:field['label'] for oid in row['table_ids'] for field in snapshot.fields[oid]
+                if field['status']=='confirmed'}
+        def matching(items):
+            return [item for item in items if isinstance(item,str) and item in fields] if isinstance(items,list) else []
+
+        composition=intent.get('analysis')
+        groups=matching(composition.get('groups',[]) if isinstance(composition,dict) else [])
+        outputs=matching(intent.get('outputs',[]))
+        matched=matching(proposal['fields'])
+        filters=[{**item,'label':fields[item['field']]} for item in intent.get('filters',[])
+                 if isinstance(item,dict) and set(item)=={'field','op','value'}
+                 and isinstance(item['field'],str) and item['field'] in fields and discovery._literal_present(item['value'])]
+        lines=[proposal['name'], '主题说明：'+proposal['description']]
+        if matched:
+            lines.append('已匹配字段（可调整）：'+'、'.join(matched))
         if proposal['operation']=='modules':
-            from management.intake.assistant_services import save_flow, validate_proposal
-            intent={'summary':proposal['description'],'questions':[],'execution_preference':'review',
-                    'service_steps':proposal['steps']}
-            steps=validate_proposal(intent,tools)
-            flow=save_flow(runtime,context['description'],principal['id'],None,intent,steps,tools,None,(),None,
-                           custom_service=context)
-        else:
-            from management.intake.semantic_query import prepare
-            available=[table for table in catalog(principal) if table['id'] in scope]
-            flow=await run_in_threadpool(prepare,runtime,context['description'],principal['id'],available,
-                    selected_intent=proposal['intent'],permission_context=query_permission_context(principal,available),
-                    complete_dataset=proposal['operation']=='dataset',custom_service=context)
-        return {'flow':flow}
+            index={tool['id']:tool for tool in tools}
+            for step in proposal['steps']:
+                tool=index.get(step.get('service_id')) if isinstance(step,dict) else None
+                if not tool:
+                    continue
+                arguments=[f"{arg['name']} = {arg['value']}" for arg in step.get('arguments',[])
+                           if isinstance(arg,dict) and arg.get('name') in tool['parameters']['properties']
+                           and discovery._literal_present(arg.get('value'))]
+                columns=[tool.get('column_labels',{}).get(col,col) for col in step.get('outputs',[])
+                         if isinstance(col,str) and col in tool['columns']]
+                lines.append('候选模块：'+tool['name']+
+                             ('，已有条件 '+ '；'.join(arguments) if arguments else '')+
+                             ('，已选输出 '+'、'.join(columns) if columns else ''))
+        if groups:
+            lines.append('按以下字段分组：'+'、'.join(groups))
+        if outputs:
+            lines.append('输出字段：'+'、'.join(outputs))
+        if filters:
+            lines.append('已知筛选条件：'+'；'.join(f"{item['field']} {item['op']} {item['value']}" for item in filters))
+        return {'id':card['id'],'version':card['version'],'name':card['name'],'gap':card['gap'],
+                'text':'\n'.join(lines),'fields':fields,'matched_fields':matched,
+                'outputs':outputs,'filters':filters,'status':card['status'],
+                'composer':candidate_templates.build(row,card,snapshot,tools)}
+
+    def execute_candidate_template(candidate_id,version,principal,text,skill,options=None):
+        from management.intake.semantic_query import prepare
+        from management.intake.assistant_services import save_flow, validate_proposal
+
+        with runtime.execution.lock, store.atomic():
+            row,card,snapshot,tools=checked_candidate(candidate_id,version,principal,complete=options is None)
+            proposal=row['proposal']
+            if options is None:
+                intent,steps,unchanged=proposal['intent'],proposal['steps'],True
+            else:
+                template=candidate_templates.build(row,card,snapshot,tools)
+                intent,steps,unchanged=candidate_templates.configured(row,template,options,ready=card['status']=='ready')
+                if unchanged and (blocker:=candidate_output_blocker(card,principal)):
+                    raise DomainError(blocker,403)
+            binding={key:card[key] for key in ('id','version','name')}
+            binding.update(fixed=unchanged,editor_options=options)
+            if unchanged:
+                binding['column_labels']=card['plan']['column_labels']
+                binding['group_columns']=card['plan'].get('group_columns',[])
+            elif proposal['operation']!='modules' and intent['selection']=='analysis':
+                binding['column_labels']=row.get('reviewed_distribution') or {}
+            text=text or proposal['name']
+            if proposal['operation']=='modules':
+                module_intent={'summary':proposal['name'],'questions':[],'execution_preference':'review',
+                               'service_steps':steps}
+                steps=validate_proposal(module_intent,tools)
+                if len(steps)==1:
+                    tool=next(tool for tool in tools if tool['id']==steps[0]['service_id'])
+                    dimensions=tool.get('group_columns',[])
+                    if set(dimensions)<=set(steps[0]['outputs']):
+                        binding['group_columns']=dimensions
+                flow=save_flow(runtime,text,principal['id'],None,module_intent,steps,tools,None,(),None,
+                               candidate_query=binding,skill=skill)
+            else:
+                scope=set(row['table_ids'])
+                available=[table for table in catalog(principal) if table['id'] in scope]
+                flow=prepare(runtime,text,principal['id'],available,selected_intent=intent,
+                             complete_dataset=proposal['operation']=='dataset',fixed_intent=True,
+                             candidate_query=binding,skill=skill)
+            if flow['state']=='awaiting_chain_confirmation':
+                return {'flow':flow}
+            return execute_ready_flow(flow,principal)
+
+    @router.post('/service-discovery/{candidate_id}/run')
+    async def run_discovered_service(candidate_id:str,request:Request):
+        principal=user(request,'demand.create');require_action(principal,'demand.understand')
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请刷新并核对候选方案',409)
+
+        return await run_in_threadpool(execute_candidate_template,candidate_id,body.get('expected_version'),
+                                       principal,None,None)
+
+    @router.post('/service-discovery/{candidate_id}/preview')
+    def obsolete_candidate_preview(candidate_id:str,request:Request):
+        user(request,'demand.create')
+        raise DomainError('候选操作已更新，请刷新候选页后使用「运行」或「补充后查询」。',409)
 
     @router.post('/custom-services/preview')
     async def preview_custom_service(request:Request):
@@ -810,6 +913,33 @@ def create_router(runtime, identity):
             raise DomainError('所选服务编号无效，请重新选择')
         from management.intake.semantic_query import prepare, requested_steps, requests_complete_result
         available=catalog(principal)
+        binding=body.get('candidate')
+        scoped_tools=None
+        candidate_options=None
+        manual_candidate=False
+        if binding is not None:
+            if (not isinstance(binding,dict) or not isinstance(binding.get('id'),str)
+                    or not re.fullmatch(r'CAND-[0-9a-f]{24}',binding['id'])):
+                raise DomainError('候选服务编号无效，请重新打开候选卡片')
+            row,card,snapshot,scoped_tools=checked_candidate(binding['id'],binding.get('version'),principal)
+            candidate_options=binding.get('options')
+            manual_candidate=binding.get('manual',False)
+            if type(manual_candidate) is not bool or (candidate_options is not None and not isinstance(candidate_options,dict)):
+                raise DomainError('候选查询选项无效，请重新打开编辑。')
+            binding={key:card[key] for key in ('id','version','name')}
+            if candidate_options is not None and manual_candidate:
+                template=candidate_templates.build(row,card,snapshot,scoped_tools)
+                expected,steps,_=candidate_templates.configured(row,template,candidate_options,ready=card['status']=='ready')
+                binding.update(editor_options=candidate_options,manual=True)
+                if expected:
+                    binding['selection']={key:expected[key] for key in
+                                          ('entity','selection','outputs','filters','analysis') if key in expected}
+                else:
+                    from management.intake.assistant_services import validate_proposal
+
+                    binding['module_steps']=validate_proposal({'service_steps':steps},scoped_tools)
+
+            available=[table for table in available if table['id'] in row['table_ids']]
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:
             raise DomainError('请选择是否返回完整查询结果')
@@ -823,8 +953,15 @@ def create_router(runtime, identity):
             raise DomainError('请选择有效的 Skill')
         if trial:
             skill_admin(request)
+        if candidate_options is not None and not manual_candidate:
+            if service_id:
+                raise DomainError('请先返回可用服务更换查询模板。')
+            skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
+                                         selection,trial=trial,fixed_dataset=True)
+            return await run_in_threadpool(execute_candidate_template,binding['id'],binding['version'],
+                                           principal,text.strip(),skill,candidate_options)
         selected=store.get('service',service_id) if service_id else None
-        if not service_id and not dataset:
+        if binding is None and not service_id and not dataset:
             exact=[item for item in store.list('service')
                    if (item.get('dataset_definition') or item.get('dataset_builtin'))
                    and item.get('lifecycle')=='published'
@@ -836,7 +973,9 @@ def create_router(runtime, identity):
         fixed_dataset=bool(selected and (selected['id']==HBA1C_DATASET_SERVICE or selected.get('dataset_definition')))
         if dataset and service_id and not fixed_dataset:
             raise DomainError('此固定服务有自己的交付范围。返回完整匹配明细时，请选择按目录查询。')
-        tools=[] if fixed_dataset else available_tools(runtime,principal)
+        if binding and fixed_dataset:
+            raise DomainError('请在候选来源内调整筛选或输出字段，再提交查询')
+        tools=[] if fixed_dataset else (scoped_tools if binding else available_tools(runtime,principal))
         if service_id and not fixed_dataset and not any(tool['id']==service_id for tool in tools):
             raise DomainError('所选服务当前不可用或超出账户范围，请重新选择',403)
         skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
@@ -874,15 +1013,19 @@ def create_router(runtime, identity):
                                       grain=selected['dataset_definition']['grain'],service=selected)
                 return {'flow':save_professional_flow(shape,principal,True,dataset_info=info,
                             dataset_parameters=body.get('dataset_parameters',{}),skill=skill)}
-        flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
+        planning_text=text.strip()
+        if binding and manual_candidate:
+            scope=binding.get('selection') or binding.get('module_steps')
+            planning_text+='\n本次输入框所选口径（保留已选字段和条件）：'+json.dumps(scope,ensure_ascii=False)
+        flow=await run_in_threadpool(prepare,runtime,planning_text,principal['id'],available,
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
                                      tools=tools,requested_service_id=service_id,
                                      complete_dataset=dataset,skill=skill,
-                                     template_parameters=body.get('template_parameters'))
+                                     template_parameters=body.get('template_parameters'),candidate_query=binding)
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
-        return await maybe_execute(flow,principal,available,body.get('auto_execute') is True)
+        return await maybe_execute(flow,principal,available,body.get('auto_execute') is True and not manual_candidate)
 
     @router.post('/queries/{flow_id}/clarify')
     async def clarify_query(flow_id:str,request:Request):
@@ -913,7 +1056,11 @@ def create_router(runtime, identity):
         history=[*history,*additions]
         if len(text)+sum(len(item['question'])+len(item['answer']) for item in history)>12000:
             raise DomainError('补充内容过长，请重新描述需求')
-        available,tools=planning_inputs(principal,flow.get('custom_service'))
+        binding=flow.get('candidate_query')
+        if binding and binding.get('fixed'):
+            raise DomainError('请返回候选服务并使用「运行」重新提交。',409)
+        available,tools=(candidate_planning(principal,binding) if binding else
+                         planning_inputs(principal,flow.get('custom_service')))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
                                         provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
@@ -943,7 +1090,11 @@ def create_router(runtime, identity):
             raise DomainError('请刷新当前查询后重试',409)
         from management.intake.semantic_query import prepare, query_dialogue
         text,history=query_dialogue(flow)
-        available,tools=planning_inputs(principal,flow.get('custom_service'))
+        binding=flow.get('candidate_query')
+        if binding and binding.get('fixed'):
+            raise DomainError('请返回候选服务并使用「运行」重新提交。',409)
+        available,tools=(candidate_planning(principal,binding) if binding else
+                         planning_inputs(principal,flow.get('custom_service')))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
                                         provider=flow.get('ai_provider'),
                                         permission_context=query_permission_context(principal,available),
@@ -1288,9 +1439,39 @@ def create_router(runtime, identity):
             updated, job = queue_plan(flow, spec, plan, principal, automatic, live=True)
         return execution_response(updated, job, principal)
 
+    def require_candidate_skill(flow,plan,principal):
+        skill=(flow.get('skill') or {}).get('id')
+        if not skill:
+            return
+        if level_for(principal)<2:
+            raise DomainError('当前账户的结果查看范围无法使用此 Skill。',403)
+        if skill=='xlsx':
+            from execution.result_downloads import download_permissions
+
+            if not download_permissions(plan,principal)['can_download']:
+                raise DomainError('当前结果允许查看。Excel 交付需要可导出的字段和账户权限。',403)
+        elif skill=='scientific-visualization':
+            columns=(policy_for(plan) or {}).get('columns',{})
+            if not any(rule.get('type') in ('integer','number') and rule.get('classification')!='identifier'
+                       for rule in columns.values()):
+                raise DomainError('科研图表需要数值指标。请在输入框中选择计数或允许交付的数值字段。')
+
     def queue_plan(flow, spec, plan, principal, automatic, *, view=None, preview=None, live=False):
         if context:=flow.get('custom_service'):
             custom.current_service(store,context,principal)
+        if binding:=flow.get('candidate_query'):
+            row,_,_,_=checked_candidate(binding['id'],binding['version'],principal,complete=binding.get('fixed',False))
+            source_ids=set(row['table_ids'])
+            shape=flow.get('professional_preview') or {}
+            used={table['id'] for table in shape.get('tables',[])}
+            used.update(resource['id'] for resource in flow.get('resources',[]) if resource.get('kind')=='table')
+            if not used<=source_ids:
+                raise DomainError('执行方案的来源已超出候选范围，请重新提交。',403)
+            candidate_templates.require_selected_scope(binding,flow)
+            calculation=shape.get('calculation') or {}
+            if level_for(principal)==1 and (not calculation or calculation.get('groups') or calculation.get('measures')):
+                raise DomainError('当前账户只能查看单值计数，无法查看本次选定的输出。',403)
+            require_candidate_skill(flow,plan,principal)
         require_plan_scope(principal,runtime,plan)
         if automatic:
             from execution.security.output_policy import output_authorization_requirements

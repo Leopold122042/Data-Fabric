@@ -389,9 +389,14 @@ class SemanticQueryTest(PortalTest):
         anonymous_scope={'X-Demo-Role':'requester'}
         self.assertEqual(self.client.get(base,headers=anonymous_scope).json()['candidates'],[])
         self.assertEqual(self.client.post(base+'/run',json={},headers=anonymous_scope).status_code,403)
-        flow=self.post(base+'/'+ready['id']+'/preview',{'expected_version':ready['version']})['flow']
-        self.assertTrue(flow['custom_service']['trial'])
-        self.assertEqual(self.run_analysis(flow)['rows'],[['女']])
+        flow=self.post(base+'/'+ready['id']+'/run',{'expected_version':ready['version']})['flow']
+        self.assertEqual(flow['state'],'query_queued')
+        self.assertEqual(flow['candidate_query']['id'],ready['id'])
+        job=self.e.run(self.e.store.require('job',flow['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        url='/api/portal/queries/'+flow['id']
+        self.client.get(url,headers=headers)
+        self.assertEqual(self.post(url+'/result',{})['result']['rows'],[['女']])
 
         self.post(base+'/run',{})
         with patch.object(worker,'_propose',side_effect=AssertionError('目录无变化')) as model:

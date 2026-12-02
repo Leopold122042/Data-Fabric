@@ -103,3 +103,10 @@
 
 .template-multi-actions { clear: both; padding-top: .75rem; border-top: 1px solid #eeeaf5; }
 .template-multi-actions .button { flex: 0 0 auto; min-height: 36px; width: auto; padding: .45rem .9rem; font-size: .9rem; line-height: 1.3; }
+
+.ask-workspace.candidate-composer { grid-template-columns: minmax(0, 1fr); }
+.template-filters { display: grid; gap: .65rem; }
+.template-filter { display: grid; gap: .4rem; border: 1px solid var(--mf-border, #ccd9e2); border-radius: .4rem; padding: .65rem; }
+.template-filter legend { padding-inline: .25rem; }
+.template-filter button { justify-self: start; }
+.template-popover .template-choice-list button[hidden] { display: none; }

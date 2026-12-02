@@ -1,6 +1,6 @@
 // The editable sentence mirrors the native textarea used by submission and dictation.
 export function mountTemplateOptions(question, container) {
-  let tool, sentence, panel, active;
+  let tool, sentence, panel, active, baseline, resize;
   const values = new Map();
   const tokens = new Map();
   function button(label, action, className = 'button small') {
@@ -19,6 +19,7 @@ export function mountTemplateOptions(question, container) {
   function close() {
     dismiss();
     tool = null;
+    resize?.disconnect();
     values.clear();
     tokens.clear();
     container.replaceChildren();
@@ -40,6 +41,13 @@ export function mountTemplateOptions(question, container) {
     question.value = copy.innerText.trim();
     question.removeAttribute('aria-invalid');
   }
+  function signature() {
+    const copy = sentence.cloneNode(true);
+    for (const token of copy.querySelectorAll('[data-template-key]')) {
+      token.replaceWith(document.createTextNode('{{'+token.dataset.templateKey+'}}'));
+    }
+    return copy.textContent.trim();
+  }
   function display(value) {if(Array.isArray(value))return value.map(display).join('、');return value === true ? '是' : value === false ? '否' : String(value);}
   function updateToken(token) {
     const field = token.field;
@@ -49,11 +57,126 @@ export function mountTemplateOptions(question, container) {
       text = selected.some(value => value !== undefined)
         ? (selected[0] ?? '不限') + ' 至 ' + (selected[1] ?? '不限') + (field.range === 'age' ? '岁' : '')
         : '';
-    } else text = selected[0] === undefined ? '' :
-      field.choices?.find(choice => choice.value === selected[0])?.label || display(selected[0]);
+    } else if (field.type === 'filters') {
+      text = (selected[0] || []).map(condition => {
+        const label = field.choices.find(choice => choice.value === condition.field)?.label || condition.field;
+        const shown = Array.isArray(condition.value) && condition.op==='between'
+          ? condition.value.map(display).join(' 至 ') : display(condition.value ?? '待选择');
+        return label+' '+field.operators[condition.op]+' '+shown;
+      }).join('；') || (field.required ? '' : '不限');
+    } else if (selected[0] !== undefined) {
+      const labels = new Map((field.choices || []).map(choice => [choice.value,choice.label]));
+      text = [].concat(selected[0]).map(value => labels.get(value) ?? display(value)).join('、');
+    } else text = '';
     token.textContent = field.label + (text ? '（' + text + '）' : '') + '⌄';
     token.dataset.phrase = text ? field.label + '（' + text + '）' : field.inline ? field.anchor : '';
     token.setAttribute('aria-label', field.label + (text ? '，' + text : '，选择条件'));
+  }
+  function editFilters(field, apply) {
+    const current = (values.get(field.key) || []).map(condition => ({...condition}));
+    const filters = document.createElement('div');
+    filters.className = 'template-filters';
+    const choose = (label, entries, value) => {
+      const select = document.createElement('select');
+      select.setAttribute('aria-label',label);
+      for (const item of entries) select.add(new Option(item.label,item.value));
+      select.value = value;
+      return select;
+    };
+    const add = button('添加筛选条件', () => {
+      if (current.length>=20 || !field.choices.length) return;
+      const first=field.choices[0];
+      current.push({field:first.value,op:first.type==='date'?'between':'=',value:null});
+      draw();
+    });
+    const commit = button('应用筛选', () => {
+      for (const input of filters.querySelectorAll('input')) {
+        if (!input.reportValidity()) return;
+      }
+      apply([current]);
+    }, 'button primary small');
+    function draw() {
+      filters.replaceChildren();
+      current.forEach((condition,index) => {
+        const box = document.createElement('fieldset');
+        box.className = 'template-filter';
+        const legend = document.createElement('legend');
+        legend.textContent = '条件 '+(index+1);
+        const spec = field.choices.find(choice => choice.value===condition.field);
+        if (!spec) return;
+        const selected = choose('筛选字段',field.choices,condition.field);
+        selected.onchange = () => {
+          const next=field.choices.find(choice=>choice.value===selected.value);
+          current[index]={field:selected.value,op:next.type==='date'?'between':'=',value:null};
+          draw();
+        };
+        const operators = Object.entries(field.operators).filter(([op]) =>
+          op===condition.op || (spec.type!=='date'&&spec.type!=='datetime') || !['in','prefix'].includes(op));
+        const operation = choose('比较方式',operators.map(([value,label])=>({value,label})),condition.op);
+        operation.onchange = () => {
+          condition.op=operation.value;
+          condition.value=null;
+          draw();
+        };
+        box.append(legend,selected,operation);
+        const raw = condition.value;
+        const date = spec.type==='date';
+        const time = spec.type==='datetime';
+        const number = ['integer','number'].includes(spec.type);
+        const list = condition.op==='in';
+        const range = condition.op==='between';
+        const labels = range?['起始值','结束值']:[list?'多个筛选值':'筛选值'];
+        const prior = range ? (Array.isArray(raw)?raw:[]) : [Array.isArray(raw)?raw.join('、'):raw];
+        const inputs = labels.map((label,position) => {
+          const input = document.createElement('input');
+          input.type = list?'text':date?'date':time?'datetime-local':number?'number':'text';
+          if (number&&!list) input.step=spec.type==='integer'?'1':'any';
+          input.required=true;
+          input.maxLength=300;
+          input.setAttribute('aria-label',label);
+          input.placeholder=list?'多个值用逗号或顿号分隔':label;
+          input.value=time && typeof prior[position]==='string' ? prior[position].replace(' ','T') : prior[position] ?? '';
+          return input;
+        });
+        const read = input => !input.value.trim()?null:number?Number(input.value.trim()):
+          time?input.value.replace('T',' '):input.value.trim();
+        const update = () => {
+          const rawValue=inputs[0].value.trim();
+          condition.value=range?inputs.map(read):list?rawValue.split(/[、，,]/).map(value=>value.trim())
+            .filter(Boolean).map(value=>number?Number(value):value):read(inputs[0]);
+        };
+        for (const input of inputs) {
+          input.oninput=update;
+          box.append(input);
+        }
+        if (spec.choices?.length&&!range&&!list) {
+          const preset=choose('可选条件值',[{value:'',label:'选择已登记值（也可输入）'},...spec.choices],raw ?? '');
+          preset.onchange=()=>{if(preset.value){inputs[0].value=preset.value;update();}};
+          box.append(preset);
+        }
+        box.append(button('移除条件 '+(index+1),()=>{current.splice(index,1);draw();},'button small'));
+        filters.append(box);
+      });
+      add.disabled=current.length>=20 || !field.choices.length;
+    }
+    draw();
+    const actions=document.createElement('div');
+    actions.className='template-panel-actions';
+    actions.append(add,commit);
+    panel.append(filters,actions);
+    panel.onkeydown=event=>{
+      if(event.key==='Enter'&&!event.isComposing&&event.target.matches('input')){
+        event.preventDefault();
+        commit.click();
+      }
+    };
+  }
+  function place() {
+    if (!active || !panel.matches(':popover-open')) return;
+    const rect=active.getBoundingClientRect();
+    const width=panel.offsetWidth;
+    panel.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12))+'px';
+    panel.style.top=Math.max(12,Math.min(rect.bottom+8,window.innerHeight-panel.offsetHeight-12))+'px';
   }
   function open(token) {
     if (active === token && panel.matches(':popover-open')) {dismiss();return;}
@@ -79,21 +202,40 @@ export function mountTemplateOptions(question, container) {
       token.focus();
     };
     panel.onkeydown = null;
-    if (field.choices || field.enum || field.type === 'boolean') {
+    if (field.type === 'filters') {
+      editFilters(field, apply);
+    } else if (field.choices || field.enum || field.type === 'boolean') {
       const choices = document.createElement('div');
       choices.className = 'template-choice-list';
       const multi = field.multiple === true;
       let picked = [].concat(values.get(field.key) ?? []);
       const entries = field.choices || (field.enum || [true, false]).map(value => ({value, label: display(value)}));
-      for (const {value, label} of [{value: undefined, label: field.required ? '清除' : '全部' + field.label}, ...entries]) {
+      const rows = [{value: undefined, label: '清除选择'}, ...entries];
+      const buttons = new Map();
+      for (const {value, label} of rows) {
         const option = button(label, () => {
           if (!multi) {apply([value]);return;}
           picked = value === undefined ? [] : picked.includes(value) ? picked.filter(item => item !== value) : [...picked,value];
-          for(const item of choices.querySelectorAll('[data-choice]')) item.setAttribute('aria-pressed',String(item.dataset.choice === '' ? !picked.length : picked.includes(item.dataset.choice)));
+          for(const [value,item] of buttons) item.setAttribute('aria-pressed',String(value===undefined ? !picked.length : picked.includes(value)));
         });
         option.dataset.choice = value ?? '';
+        buttons.set(value,option);
         option.setAttribute('aria-pressed', String(multi ? value === undefined ? !picked.length : picked.includes(value) : values.get(field.key) === value));
         choices.append(option);
+      }
+      if (entries.length>12) {
+        const search=document.createElement('input');
+        search.type='search';
+        search.placeholder='搜索'+field.label;
+        search.setAttribute('aria-label',search.placeholder);
+        search.oninput=()=>{
+          const term=search.value.trim().toLowerCase();
+          for (const [value,option] of buttons) {
+            option.hidden=value!==undefined&&!option.textContent.toLowerCase().includes(term)
+              && !String(value).toLowerCase().includes(term);
+          }
+        };
+        panel.append(search);
       }
       panel.append(choices);
       if (multi) {
@@ -146,7 +288,8 @@ export function mountTemplateOptions(question, container) {
         label.textContent = field.range ? (index === 0 ? '左边界' : '右边界') : field.label;
         const spec = tool.template_fields.find(item => item.key === key);
         const input = document.createElement('input');
-        input.type = spec.type === 'date' ? 'date' : spec.type === 'integer' ? 'number' : 'text';
+        input.type = spec.type === 'date' ? 'date' : ['integer','number'].includes(spec.type) ? 'number' : 'text';
+        if (spec.type==='number') input.step='any';
         input.maxLength = 300;
         if (spec.minimum !== undefined) input.min = spec.minimum;
         if (spec.maximum !== undefined) input.max = spec.maximum;
@@ -183,16 +326,14 @@ export function mountTemplateOptions(question, container) {
     token.setAttribute('aria-expanded', 'true');
     panel.setAttribute('aria-label', field.label);
     panel.showPopover();
-    const rect = token.getBoundingClientRect();
-    const width = panel.offsetWidth;
-    panel.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)) + 'px';
-    panel.style.top = Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - panel.offsetHeight - 12)) + 'px';
+    place();
     (panel.querySelector('input,select,[aria-pressed="true"]') || panel.querySelector('button')).focus();
   }
   function show(selected) {
     close();
-    if (!selected?.template_fields?.length || !selected.template) return;
+    if (!selected?.template || (!selected.template_fields?.length && !selected.initial_values)) return;
     tool = selected;
+    for (const [key,value] of Object.entries(selected.initial_values||{})) values.set(key,value);
     sentence = document.createElement('div');
     sentence.className = 'template-sentence';
     sentence.contentEditable = 'true';
@@ -237,32 +378,46 @@ export function mountTemplateOptions(question, container) {
       const token = button('', () => open(token), 'template-word');
       token.contentEditable = 'false';
       token.field = field;
+      token.dataset.templateKey = field.key;
       token.setAttribute('aria-haspopup', 'dialog');
       token.setAttribute('aria-expanded', 'false');
       updateToken(token);
       tokens.set(field.key, token);
       sentence.append(token);
     }
-    const inline = fields.map(field => ({field, start: field.anchor ? tool.template.indexOf(field.anchor) : -1}))
-      .filter(item => item.start >= 0).sort((a,b) => a.start - b.start);
-    let end = 0;
-    for (const {field, start} of inline) {
-      sentence.append(tool.template.slice(end, start));
-      addToken({...field, inline: true});
-      end = start + field.anchor.length;
-    }
-    sentence.append(tool.template.slice(end));
-    for (const field of fields.filter(field => !tokens.has(field.key)).sort((a,b) =>
-      (a.key === 'dates' ? -1 : 0) - (b.key === 'dates' ? -1 : 0))) {
-      sentence.append(' ');
-      addToken(field);
+    if (selected.initial_values) {
+      const byKey=new Map(fields.map(field=>[field.key,field]));
+      for (const part of tool.template.split(/(\{\{[^{}]+\}\})/)) {
+        const field=part.startsWith('{{')&&byKey.get(part.slice(2,-2));
+        if(field)addToken(field);
+        else sentence.append(part);
+      }
+    } else {
+      const inline = fields.map(field => ({field, start: field.anchor ? tool.template.indexOf(field.anchor) : -1}))
+        .filter(item => item.start >= 0).sort((a,b) => a.start - b.start);
+      let end = 0;
+      for (const {field, start} of inline) {
+        sentence.append(tool.template.slice(end, start));
+        addToken({...field, inline: true});
+        end = start + field.anchor.length;
+      }
+      sentence.append(tool.template.slice(end));
+      for (const field of fields.filter(field => !tokens.has(field.key)).sort((a,b) =>
+        (a.key === 'dates' ? -1 : 0) - (b.key === 'dates' ? -1 : 0))) {
+        sentence.append(' ');
+        addToken(field);
+      }
     }
     sentence.append(' ');
     container.append(sentence, panel);
+    resize=new ResizeObserver(place);
+    resize.observe(panel);
     container.hidden = false;
     question.hidden = true;
+    baseline=signature();
     sync();
   }
   question.addEventListener('input', close);
-  return {close, show, parameters: () => tool ? Object.fromEntries(values) : {}, isCurrent: () => Boolean(tool)};
+  return {close, show, parameters: () => tool ? Object.fromEntries(values) : {}, isCurrent: () => Boolean(tool),
+    manual:()=>Boolean(tool && signature()!==baseline)};
 }

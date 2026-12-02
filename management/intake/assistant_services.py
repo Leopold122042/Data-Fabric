@@ -368,7 +368,7 @@ def validate_proposal(intent, tools, request_text='', clarifications=(), templat
 
 def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clarifications, recorded_by,
               *, requested_service_id=None, complete_dataset=False, custom_service=None, template_parameters=None,
-              skill=None):
+              skill=None, candidate_query=None):
     from execution.service_chain import service_chain_delivery
     from management.intake.semantic_query import decision_key
 
@@ -455,6 +455,7 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
             **({'template_parameters': template_parameters} if template_parameters else {}),
             **({'requested_service_id': requested_service_id} if requested_service_id else {}),
             **({'custom_service': custom_service} if custom_service else {}),
+            **({'candidate_query': candidate_query} if candidate_query else {}),
             'ai_provider': client.provider_id if client else None, 'ai_model': client.model if client else None,
             **({'dataset_service': {**dataset, 'id':first_tool['id'], 'version':first_tool['version'],
                                    'name':first_tool['name'], 'sources':['his.visit','lis.test_order','lis.result'],
