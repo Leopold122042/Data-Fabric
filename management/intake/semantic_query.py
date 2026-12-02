@@ -802,13 +802,16 @@ def route_choices(preferred, reason):
 
 def prepare(runtime, text, actor, catalog, existing=None, provider=None, permission_context=None,
             selected_intent=None, clarifications=(), recorded_by=None, tools=(), requested_service_id=None,
-            complete_dataset=False, custom_service=None):
+            complete_dataset=False, custom_service=None, template_parameters=None):
     from management.intake.assistant_services import PLAN_ROUTE_KEY, PLAN_ROUTE_LABELS, PlanRouteConflict
 
     store=runtime.management.store
     custom_service=custom_service or (existing or {}).get('custom_service')
     complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service'))
     requested_service_id=requested_service_id or (existing or {}).get('requested_service_id')
+    template_parameters = (existing or {}).get('template_parameters', {}) if template_parameters is None else template_parameters
+    if not isinstance(template_parameters, dict) or (template_parameters and not requested_service_id):
+        raise DomainError('模板参数需要指定数据服务')
     if complete_dataset:
         tools=[tool for tool in tools if requested_service_id and tool.get('dataset_builtin')]
     if requested_service_id:
@@ -818,8 +821,11 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         connected_ids={table['id'] for table in catalog if table.get('connected')}
         if not set(tools[0]['source_objects'])<=connected_ids:
             raise DomainError('所选服务的数据源当前未连接，请稍后再试或重新选择',503)
-        from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES
+        from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, resolve_template_parameters
 
+        if template_parameters.keys() - tools[0]['parameters']['properties'].keys():
+            raise DomainError('模板包含未登记的参数')
+        template_parameters = resolve_template_parameters(runtime, requested_service_id, template_parameters)
         placeholders=SERVICE_QUERY_TEMPLATES.get(requested_service_id,{}).get('required_placeholders',[])
         missing=[token[1:-1] for token in placeholders if token in text]
         if missing:
@@ -923,7 +929,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     raise PlanRouteConflict()
                 if operation == 'services' or (operation is None and intent.get('service_steps')):
                     from management.intake.assistant_services import save_flow, validate_proposal
-                    steps = validate_proposal(intent, tools, text, clarifications)
+                    steps = validate_proposal(intent, tools, text, clarifications, template_parameters)
                     questions = intent.get('questions') or []
                     if any(question_key(q) in answered or decision_key(intent,i) in decided
                            for i,q in enumerate(questions)):
@@ -932,7 +938,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                         intent['execution_preference']='review'
                     return save_flow(runtime,text,actor,client,intent,steps,tools,existing,clarifications,recorded_by,
                                      requested_service_id=requested_service_id, complete_dataset=complete_dataset,
-                                     custom_service=custom_service)
+                                     custom_service=custom_service, template_parameters=template_parameters)
                 if intent.pop('service_steps', None):
                     raise PlanRouteConflict()
                 if force_route:

@@ -6,7 +6,7 @@ import time
 from contextlib import closing
 from datetime import date
 
-from management.catalog.operations_statistics import OPERATIONS_RECIPES
+from management.catalog.operations_statistics import OPERATIONS_RECIPES, dimension_filters
 from platform_core.healthcare_scenarios import APPLICATION_ID, CAMPUSES, SOURCE_FILE, SOURCE_ID
 from platform_core.storage import DomainError
 
@@ -21,9 +21,31 @@ def validate_operations_params(service_id, params):
     if not recipe:
         raise DomainError('运营统计服务未登记', 404)
     filter_param = recipe['filter_param']
-    if not isinstance(params, dict) or params.keys() - {'start_date', 'end_date', filter_param}:
+    dimensions = dimension_filters(recipe)
+    age_keys = {'age_min', 'age_max'} if recipe['category_field'] == '年龄段' else set()
+    if not isinstance(params, dict) or params.keys() - {'start_date', 'end_date', filter_param, *dimensions, *age_keys}:
         raise DomainError('运营统计包含未登记的参数')
     normalized = {}
+    for key in ('age_min', 'age_max'):
+        if key in params:
+            if type(params[key]) is not int or not 0 <= params[key] <= 130:
+                raise DomainError('年龄边界须为 0 至 130 的整数')
+            normalized[key] = params[key]
+    if normalized.get('age_min', 0) > normalized.get('age_max', 999):
+        raise DomainError('年龄右边界须大于或等于左边界')
+    if age_keys.intersection(params):
+        for band in recipe['category_values']:
+            lower, upper = map(int, band.removesuffix('岁').split('—'))
+            if (lower < params.get('age_min', 0) <= upper
+                    or lower <= params.get('age_max', 130) < upper):
+                raise DomainError('当前数据只保存十岁年龄组，无法精确拆分该范围。请完整包含年龄组，如 40 至 59 岁。')
+    if age_keys.intersection(params) and 'age_band' in params:
+        raise DomainError('请使用年龄范围或单个年龄段指定筛选条件')
+    for key, (field, choices) in dimensions.items():
+        if key in params:
+            if params[key] not in choices:
+                raise DomainError(f'{field}须选择' + '、'.join(choices))
+            normalized[key] = params[key]
     for name, label in (('start_date', '开始日期'), ('end_date', '结束日期')):
         if name not in params:
             continue
@@ -41,12 +63,13 @@ def validate_operations_params(service_id, params):
         value = value.strip() if isinstance(value, str) else ''
         if filter_param in ('project_code', 'modality'):
             value = value.upper()
-        values = recipe['filter_values']
-        valid = value in values if values else bool(re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{0,63}', value))
+        values = recipe['filter_values'] if filter_param != 'program' else ()
+        valid = (1 <= len(value) <= 80 and value.isprintable()) if filter_param == 'program' else (
+            value in values if values else bool(re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{0,63}', value)))
         if not valid:
             field = recipe['filter_field']
             choices = '、'.join(values)
-            raise DomainError(f'{field}须选择{choices}' if values else f'{field}须填写有效的登记编号')
+            raise DomainError(f'{field}须选择{choices}' if values else f'{field}须填写有效的名称或编号')
         normalized[filter_param] = value
     return normalized
 
@@ -97,8 +120,18 @@ def _grouped_rows(db, recipe, params, minimum):
     ):
         if name in params:
             tests.append((expression, params[name]))
+    for key, (field, _) in dimension_filters(recipe).items():
+        if key in params:
+            tests.append((f'{_quote(field)} = ?', params[key]))
+    if 'age_min' in params or 'age_max' in params:
+        bands = [band for band in recipe['category_values']
+                 if int(band.split('—')[0]) >= params.get('age_min', 0)
+                 and int(band.split('—')[1].removesuffix('岁')) <= params.get('age_max', 999)]
+        if not bands:
+            return []
+        tests.append((f'{_quote(category)} IN (' + ','.join('?' for _ in bands) + ')', bands))
     predicates = ' WHERE ' + ' AND '.join(expr for expr, _ in tests) if tests else ''
-    bound = [value for _, value in tests]
+    bound = [item for _, value in tests for item in (value if isinstance(value, list) else [value])]
     # Return only the approved dimensions and counts meeting the grant minimum.
     return db.execute(
         f'SELECT {dimensions}, COUNT(*) FROM {_quote(table)}{predicates} '

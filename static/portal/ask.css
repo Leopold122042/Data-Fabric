@@ -79,3 +79,23 @@
   .qj-ask #ask-submit {margin-inline-start: auto}
 }
 @media (pointer: coarse) {.qj-ask .voice-dictation {min-height: 44px}}
+
+
+#question[hidden], #template-options[hidden] { display: none; }
+.template-sentence { min-height: 172px; padding: 1rem; border: 1px solid #aaa8bc; border-radius: .25rem; background: #f7f7fa; font: inherit; line-height: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
+.template-sentence:focus { outline: 2px solid #5844b9; outline-offset: 2px; }
+.template-word { font: inherit; color: #4435aa; background: #eeecf8; border: 0; border-radius: .3rem; margin: 0 .1rem; padding: .05rem .25rem; cursor: pointer; vertical-align: baseline; }
+.template-word[aria-expanded="true"] { background: #e0daf8; }
+.template-popover { position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 1rem; border: 1px solid #d5d0e5; border-radius: .75rem; box-shadow: 0 12px 40px #21153f26; background: #fff; color: #242033; font: inherit; }
+.template-panel-heading, .template-panel-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.template-panel-heading { margin-bottom: .8rem; }
+.template-panel-close { border: 0; padding: .2rem; background: transparent; color: #665b79; cursor: pointer; font: inherit; font-size: .85rem; }
+.template-boundaries { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .75rem; }
+.template-popover label { display: flex; flex-direction: column; gap: .4rem; font-size: .9rem; }
+.template-popover :is(input,select) { width: 100%; min-width: 0; box-sizing: border-box; padding: .6rem; border: 1px solid #b8b1ca; border-radius: .35rem; background: white; color: inherit; font: inherit; }
+.template-panel-actions { justify-content: flex-end; margin-top: 1rem; }
+.template-choice-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+.template-choice-list [aria-pressed="true"] { border-color: #5844b9; background: #e8e5fa; }
+
+.template-custom-input:not([hidden]) { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
+.template-range-hint { display: block; margin-top: .75rem; color: #665b79; line-height: 1.5; }

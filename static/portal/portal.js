@@ -1,4 +1,5 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
+import {mountTemplateOptions} from '/static/portal/template-options.js?v=3';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
 import '/static/portal/query-entry.js?v=0.1.93';
 
@@ -204,6 +205,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   <form id="ask-form" class="composer">
    <label class="ask-question-label" for="question">你想从数据中了解什么？</label>
    <textarea id="question" maxlength="4000" placeholder="${defaultQuestionPlaceholder}" required ${enabled?'aria-describedby="query-service-hint query-service-status"':'disabled'}>${esc(initial)}</textarea>
+   <div id="template-options" hidden></div>
    <div class="composer-options">
     <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status">仅向模型发送需求文字和当前可见目录元数据。</small></div>
     ${enabled?`<div class="query-service-picker">
@@ -231,6 +233,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
  const parameterFields=$('#dataset-parameters'),providerSelect=$('#ai-provider'),submit=$('#ask-submit');
+ const editor=mountTemplateOptions(question,$('#template-options'));
  let selectedService=initialService,toolsById=new Map();
  let insertedTemplate='',freeText=null,providerConfigured=false;
  let parameterService='';
@@ -261,6 +264,8 @@ function ask(initial='',initialService='',datasetDraft={}){
  if(serviceSelect){
   const updateServiceInput=()=>{
    const tool=currentTool(),fixed=isDatasetTool();
+   if(editor.isCurrent())insertedTemplate=question.value;
+   editor.close();
    if(parameterService){
     parametersByService.set(parameterService,Object.fromEntries(
      [...parameterFields.querySelectorAll('input')].map(input=>[input.name,input.value])));
@@ -285,6 +290,7 @@ function ask(initial='',initialService='',datasetDraft={}){
    if(fixed||!question.value.trim()||question.value===insertedTemplate){
     insertedTemplate=tool?.template||(fixed?tool.name:'');
     question.value=insertedTemplate;
+    if(!fixed)editor.show(tool);
    }
    serviceHint.textContent=tool?.input_hint||(fixed?'核对已保存方案的查询范围与参数。':'');
    serviceHint.hidden=!serviceHint.textContent;
@@ -316,15 +322,17 @@ function ask(initial='',initialService='',datasetDraft={}){
    question.value=insertedTemplate;
    question.removeAttribute('aria-invalid');
    showServiceStatus('');
-   focusField(missingFields(tool)[0]);
+   editor.show(tool);
+   if(!editor.isCurrent())focusField(missingFields(tool)[0]);
   };
   question.addEventListener('input',clearServiceValidation);
+  for(const id of ['#voice-input','#voice-dictation'])$(id)?.addEventListener('click',()=>editor.close(),true);
   $('#ask-dataset').onchange=()=>{submit.innerHTML=($('#ask-dataset').checked?'核对完整结果范围':'开始查询')+' '+icon('send');};
   api('/api/portal/services').then(data=>showServiceOptions(
     (data.query_tools||[]).filter(tool=>!tool.dataset_service||tool.id===initialService)))
    .catch(()=>showServiceOptions([],'暂时无法读取服务，可用自动选择提交。'));
  }
- document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{question.value=el.textContent;clearServiceValidation();question.focus();});
+ document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
@@ -340,6 +348,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   if(missing.length){
    showServiceStatus(`请补充 ${missing.join('、')} 后再提交。`);
    question.setAttribute('aria-invalid','true');
+   editor.close();
    focusField(missing[0]);
    return;
   }
@@ -349,7 +358,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
    $('#ask-error').innerHTML=loading(fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
    try{
-    const response=await api('/api/portal/queries',{text,...(fixed?{dataset_parameters:datasetParameters}:{provider}),
+    const response=await api('/api/portal/queries',{text,...(fixed?{dataset_parameters:datasetParameters}:{provider,...(editor.isCurrent()?{template_parameters:editor.parameters()}:{})}),
      auto_execute:!dataset,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
     captureAutoExecutionError(response);
@@ -471,10 +480,10 @@ const serviceColumnLabels={
  campus:'院区',category:'类别',status:'状态',count:'记录数'
 };
 const serviceParameterLabels={
- keyword:'关键词',publication_year:'发表年份',author:'作者',institution:'机构',
+ keyword:'关键词',publication_year:'发表年份',publication_year_start:'开始年份',publication_year_end:'结束年份',author:'作者',institution:'机构',
  topic:'主题',open_access:'开放获取',limit:'返回条数上限',identifier:'文献标识',
  diagnosis_prefix:'诊断编码前缀',lab_code:'检验项目编码',start_date:'开始日期',
- end_date:'结束日期',department:'就诊科室',program:'随访项目',project_code:'研究课题代码',
+ end_date:'结束日期',department:'就诊科室',campus:'院区',age_band:'年龄段',age_min:'年龄左边界',age_max:'年龄右边界',program:'随访项目',project_code:'研究课题代码',
  modality:'影像检查类型',lab_category:'检验类别'
 };
 const stepStatusLabels={

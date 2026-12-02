@@ -134,6 +134,8 @@ SERVICES = {
     SEARCH: ('OpenAlex 文献检索', '按标题或摘要、年份、作者、机构、主题和开放获取状态检索医学与健康科学文献。', [
         {'k': 'keyword', 'type': 'string', 'req': False, 'demo': '心血管'},
         {'k': 'publication_year', 'type': 'int', 'req': False, 'demo': 2026},
+        {'k': 'publication_year_start', 'type': 'int', 'req': False, 'demo': 2020},
+        {'k': 'publication_year_end', 'type': 'int', 'req': False, 'demo': 2026},
         {'k': 'author', 'type': 'string', 'req': False, 'demo': ''},
         {'k': 'institution', 'type': 'string', 'req': False, 'demo': ''},
         {'k': 'topic', 'type': 'string', 'req': False, 'demo': ''},
@@ -145,6 +147,8 @@ SERVICES = {
     ], ('openalex_works', 'openalex_authorships', 'openalex_authors', 'openalex_institutions', 'openalex_topics', 'openalex_references')),
     STATS: ('OpenAlex 年度成果统计', '按发表年份汇总当前同步范围的文献数量与引用次数。', [
         {'k': 'publication_year', 'type': 'int', 'req': False, 'demo': 2026},
+        {'k': 'publication_year_start', 'type': 'int', 'req': False, 'demo': 2020},
+        {'k': 'publication_year_end', 'type': 'int', 'req': False, 'demo': 2026},
     ], ('openalex_yearly',)),
 }
 
@@ -368,6 +372,11 @@ class OpenAlex:
             source_objects = [obj['id'] for obj in objects
                               if obj['kind'] == 'table' and obj['table'] in tables]
             if existing:
+                old_params = existing.get('params') or []
+                missing = [param for param in params if param['k'] not in {item['k'] for item in old_params}]
+                if existing.get('handler_id') == sid and missing:
+                    store.save('service', sid, {**existing, 'params': [*old_params, *missing]},
+                               existing['version'], 'openalex-connector', '补充发表年份范围参数')
                 continue
             store.save('service', sid, {'name': name, 'desc': description, 'description': description,
                 'params': params, 'source_objects': source_objects, 'handler_id': sid,
@@ -439,6 +448,10 @@ class OpenAlex:
                 if params.get('publication_year') is not None:
                     clauses.append('w.publication_year = ?')
                     values.append(params['publication_year'])
+                for key, operator in (('publication_year_start', '>='), ('publication_year_end', '<=')):
+                    if key in params:
+                        clauses.append(f'w.publication_year {operator} ?')
+                        values.append(params[key])
                 if params.get('author'):
                     clauses.append("EXISTS (SELECT 1 FROM openalex_authorships a JOIN openalex_authors p ON p.author_id=a.author_id WHERE a.work_id=w.work_id AND instr(lower(COALESCE(p.author_name,'')),lower(?))>0)")
                     values.append(params['author'])
@@ -460,7 +473,10 @@ class OpenAlex:
             if sid == STATS:
                 year = params.get('publication_year')
                 rows = db.execute('SELECT * FROM openalex_yearly WHERE (? IS NULL OR publication_year = ?) '
-                                  'ORDER BY publication_year DESC', (year, year))
+                                  'AND publication_year >= ? AND publication_year <= ? '
+                                  'ORDER BY publication_year DESC',
+                                  (year, year, params.get('publication_year_start', 1000),
+                                   params.get('publication_year_end', 9999)))
                 return {**result, 'items': [dict(row) for row in rows]}
             identifier = params['identifier'].strip().lower()
             identifier = identifier.removeprefix('https://openalex.org/').removeprefix('https://doi.org/')
@@ -503,6 +519,13 @@ def validate_params(sid, value):
     if 'publication_year' in params and (type(params['publication_year']) is not int or
                                          not 1000 <= params['publication_year'] <= 9999):
         raise DomainError('发表年份须为四位整数')
+    for key in ('publication_year_start', 'publication_year_end'):
+        if key in params and (type(params[key]) is not int or not 1000 <= params[key] <= 9999):
+            raise DomainError('发表年份边界须为四位整数')
+    if params.get('publication_year_start', 1000) > params.get('publication_year_end', 9999):
+        raise DomainError('结束年份须大于或等于开始年份')
+    if 'publication_year' in params and {'publication_year_start', 'publication_year_end'}.intersection(params):
+        raise DomainError('请选择单个发表年份或发表年份范围')
     if 'open_access' in params and type(params['open_access']) is not bool:
         raise DomainError('开放获取筛选须为 true 或 false')
     if sid == SEARCH:

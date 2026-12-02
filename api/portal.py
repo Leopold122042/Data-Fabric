@@ -16,7 +16,7 @@ from management.catalog import imaging_delivery
 from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.diagnosis_statistics import diagnosis_fields
-from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools
+from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools, template_fields
 from management.catalog.cohort_coverage import COVERAGE_SERVICE, HBA1C_DATASET_SERVICE
 from management.catalog.openalex import SEARCH as OPENALEX_SEARCH, STATS as OPENALEX_STATS
 from management.catalog.operations_statistics import OPERATIONS_RECIPES
@@ -237,6 +237,7 @@ def create_router(runtime, identity):
             query_tools.append({'id':tool['id'],'name':tool['name'],
                                 'category':item.get('category','已发布数据服务') if tool['output_mode']=='aggregate' else 'OpenAlex 文献',
                                 **({'example':example} if example else {}),
+                                'template_fields':template_fields(tool,runtime),
                                 **SERVICE_QUERY_TEMPLATES.get(tool['id'],{})})
         for item in registered:
             if item.get('dataset_service'):
@@ -770,7 +771,7 @@ def create_router(runtime, identity):
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
                                      tools=available_tools(runtime,principal),requested_service_id=service_id,
-                                     complete_dataset=dataset)
+                                     complete_dataset=dataset,template_parameters=body.get('template_parameters'))
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return await maybe_execute(flow,principal,available,body.get('auto_execute') is True)

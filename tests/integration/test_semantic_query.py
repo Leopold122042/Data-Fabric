@@ -523,6 +523,19 @@ class SemanticQueryTest(PortalTest):
                 self.assertEqual(flow['state'],'waiting_manual_spec_confirmation',flow.get('query_error'))
                 self.assertEqual(flow['assistant_plan']['steps'][0]['parameters'],params)
                 self.assertEqual(self.run_analysis(flow)['rows'],expected)
+        for bounds, expected in (
+            ({'publication_year_start':2024,'publication_year_end':2025}, [[2025,1,3]]),
+            ({'publication_year_start':2026}, [[2026,1,7]]),
+            ({'publication_year_end':2024}, []),
+        ):
+            with self.subTest(bounds=bounds):
+                with patch('management.intake.semantic_query.interpret',return_value=intent):
+                    flow=self.post('/api/portal/queries',{'text':'统计发表年份范围内的文献数',
+                        'service_id':STATS,'template_parameters':bounds})['flow']
+                self.assertEqual(flow['assistant_plan']['steps'][0]['parameters'], bounds)
+                self.assertEqual(self.run_analysis(flow)['rows'], expected)
+                searched=self.runtime.openalex.invoke(SEARCH,{**bounds,'limit':20})
+                self.assertEqual(len(searched['items']),len(expected))
         intent['service_steps'][0]['arguments'][0]['value']=''
         with patch('management.intake.semantic_query.interpret',return_value=intent):
             stopped=self.post('/api/portal/queries',{'text':'统计 2024 年到 2026 年的文献数','service_id':STATS})['flow']
@@ -731,6 +744,10 @@ class SemanticQueryTest(PortalTest):
         admin={'X-Demo-Role':'platform'}
         options=self.client.get('/api/portal/services',headers=admin).json()['query_tools']
         option=next(tool for tool in options if tool['id']==COVERAGE_SERVICE)
+        fields={field['key']:field for field in option['template_fields']}
+        for key in ('diagnosis_prefix','department','lab_code'):
+            self.assertTrue(fields[key]['allow_custom'])
+            self.assertTrue(fields[key]['choices'])
         self.assertEqual(option['required_placeholders'],['【疾病或诊断编码】','【检验项目】'])
         self.assertTrue(all(token in option['template'] for token in option['required_placeholders']))
         self.assertIn('科室',option['input_hint'])
@@ -838,12 +855,45 @@ class SemanticQueryTest(PortalTest):
                     'meaning':'Synthetic '+item['name'],'classification':'internal'}, 'demo-platform')
         FieldLibrary(self.m.store).sync()
         register_operations_services(self.runtime)
+        from execution.operations_statistics import validate_operations_params, run_operations
+        followup = 'SVC-CLINICAL-FOLLOWUP-STATS'
+        self.assertEqual(validate_operations_params(followup, {'program':'其他慢病随访'}),
+                         {'program':'其他慢病随访'})
+        self.assertEqual(run_operations(self.runtime, followup, {'program':'其他慢病随访'},
+                                       min_group_size=5)['rows'], [])
         directory=self.client.get('/api/portal/services',headers={'X-Demo-Role':'platform'}).json()
         entries={item['id']:item for item in directory['services']}
         template_options={item['id']:item for item in directory['query_tools']}
         self.assertTrue(OPERATIONS_RECIPES.keys() <= template_options.keys())
         self.assertTrue(all(template_options[sid]['template'] and template_options[sid]['input_hint']
                             and not template_options[sid].get('required_placeholders') for sid in OPERATIONS_RECIPES))
+        cohort = 'SVC-CLINICAL-COHORT-STATS'
+        fields = {field['key']: field for field in template_options[cohort]['template_fields']}
+        self.assertEqual(fields['campus']['enum'], ['中心院区', '东院区', '西院区'])
+        self.assertEqual(fields['age_band']['enum'], ['40—49岁', '50—59岁', '60—69岁'])
+        # Model output can omit a clicked option. The preview and executed service
+        # must both use the selected parameters and count only eligible records.
+        intent = self.intent(operation='services', entity='', outputs=[], filters=[], order_by=[],
+            service_steps=[{'id':'summary', 'service_id':cohort, 'arguments':[],
+                            'outputs':['campus','category','status','count']}])
+        for filters, expected in (({}, 342), ({'campus':'东院区'}, 114),
+                                  ({'age_band':'50—59岁'}, 114),
+                                  ({'campus':'东院区','age_band':'50—59岁'}, 38),
+                                  ({'age_min':40,'age_max':59}, 207),
+                                  ({'campus':'东院区','age_min':50,'age_max':69}, 83)):
+            with self.subTest(filters=filters), patch('management.intake.semantic_query.interpret', return_value=intent):
+                preview = self.post('/api/portal/queries', {'text':template_options[cohort]['template'] +
+                    ' '.join(map(str, filters.values())), 'service_id':cohort, 'template_parameters':filters})['flow']
+                self.assertEqual(preview['assistant_plan']['steps'][0]['parameters'], filters)
+                url = '/api/portal/queries/' + preview['id']
+                flow = self.post(url+'/execute', {'confirmed':True,'expected_version':preview['version']})['flow']
+                job = self.e.run(self.e.store.require('job', flow['job_id']))
+                self.assertEqual(job['state'], 'success', job.get('error'))
+                self.client.get(url,headers={'X-Demo-Role':'platform'})
+                rows = self.post(url+'/result', {})['result']['rows']
+                self.assertEqual(sum(row[-1] for row in rows), expected)
+                self.assertTrue(all(row[0] == filters.get('campus', row[0]) and
+                                    row[1] == filters.get('age_band', row[1]) for row in rows))
         requester={'X-Demo-Role':'requester'}
         selected='SVC-CLINICAL-FOLLOWUP-STATS'
         selector=self.client.get('/api/portal/services',headers=requester).json()['query_tools']

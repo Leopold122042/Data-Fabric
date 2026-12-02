@@ -6,7 +6,7 @@ import sqlite3
 from execution.security.output_policy import field_classification
 from management.catalog.field_library import FieldLibrary
 from management.catalog.sources import SQLiteSource
-from platform_core.healthcare_scenarios import APPLICATION_ID, SOURCE_FILE, SOURCE_ID, TABLES
+from platform_core.healthcare_scenarios import APPLICATION_ID, CAMPUSES, SOURCE_FILE, SOURCE_ID, TABLES
 from platform_core.storage import DomainError
 
 
@@ -93,6 +93,13 @@ OPERATIONS_RECIPES = {
     },
 }
 
+def dimension_filters(recipe):
+    fields = {'campus': ('院区', CAMPUSES)}
+    if recipe['category_field'] == '年龄段':
+        fields['age_band'] = ('年龄段', recipe['category_values'])
+    return fields
+
+
 _ACTOR = 'demo-platform'
 
 
@@ -174,7 +181,23 @@ def register_operations_services(runtime):
 
     for service_id, recipe in OPERATIONS_RECIPES.items():
         with store.atomic():
-            if store.get('service', service_id):
+            existing = store.get('service', service_id)
+            if existing and existing.get('handler_id') != service_id:
+                continue
+            descriptor = tool_descriptor(service_id)
+            schema = descriptor['parameters']
+            labels = {'start_date': '开始日期', 'end_date': '结束日期',
+                      recipe['filter_param']: recipe['filter_field'], 'age_min': '年龄左边界', 'age_max': '年龄右边界',
+                      **{key: field for key, (field, _) in dimension_filters(recipe).items()}}
+            params = [{'k': name, 'label': labels[name], 'type': 'string',
+                       'req': name in schema['required']} for name in schema['properties']]
+            if existing:
+                old_keys = set((existing.get('input_schema') or {}).get('properties', {}))
+                builtin_keys = {'start_date', 'end_date', recipe['filter_param']}
+                if (builtin_keys <= old_keys <= set(schema['properties'])
+                        and existing.get('input_schema') != schema):
+                    store.save('service', service_id, {**existing, 'params': params, 'input_schema': schema},
+                               existing['version'], _ACTOR, '补充内置统计服务的分层筛选参数')
                 continue
             try:
                 _, fields = _source_fields(store, service_id)
@@ -182,12 +205,6 @@ def register_operations_services(runtime):
                 source_ids = operations_source_ids(store, service_id)
             except DomainError:
                 continue
-            descriptor = tool_descriptor(service_id)
-            schema = descriptor['parameters']
-            labels = {'start_date': '开始日期', 'end_date': '结束日期',
-                      recipe['filter_param']: recipe['filter_field']}
-            params = [{'k': name, 'label': labels[name], 'type': 'string',
-                       'req': name in schema['required']} for name in schema['properties']]
             store.save('service', service_id, {
                 'name': recipe['name'], 'desc': recipe['description'], 'description': recipe['description'],
                 'handler_id': service_id, 'source_objects': source_ids,

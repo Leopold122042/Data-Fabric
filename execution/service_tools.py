@@ -9,7 +9,7 @@ from management.catalog.openalex import DETAIL, SEARCH, SERVICES, STATS, TABLES,
 from management.catalog.cohort_coverage import (COVERAGE_MIN_GROUP_SIZE, COVERAGE_NAME,
                                                COVERAGE_SERVICE, COVERAGE_SOURCE_FIELDS,
                                                HBA1C_DATASET_GRAIN, HBA1C_DATASET_NAME, HBA1C_DATASET_SERVICE)
-from management.catalog.operations_statistics import OPERATIONS_RECIPES
+from management.catalog.operations_statistics import OPERATIONS_RECIPES, dimension_filters
 from platform_core.storage import DomainError
 
 
@@ -48,6 +48,8 @@ _PARAMETER_DETAILS = {
     'keyword': {'description': '原文标题或摘要中的关键词'},
     'publication_year': {'description': '只筛选指定的一个公历发表年份。按各年统计时省略。',
                          'minimum': 1000, 'maximum': 9999, 'x-unit': 'calendar_year'},
+    'publication_year_start': {'description': '发表年份范围的开始年份，含当年。', 'minimum': 1000, 'maximum': 9999},
+    'publication_year_end': {'description': '发表年份范围的结束年份，含当年。', 'minimum': 1000, 'maximum': 9999},
     'author': {'description': '作者姓名'},
     'institution': {'description': '作者机构名称'},
     'topic': {'description': '主题名称'},
@@ -176,8 +178,13 @@ def operations_descriptor(service_id):
             'properties': {
                 'start_date': {'type': 'string', 'format': 'date', 'description': f'可选，{recipe["date_field"]}起始日 YYYY-MM-DD，含当日。'},
                 'end_date': {'type': 'string', 'format': 'date', 'description': f'可选，{recipe["date_field"]}结束日 YYYY-MM-DD，含当日。'},
+                **{key: {'type': 'string', 'title': label, 'enum': list(values)}
+                   for key, (label, values) in dimension_filters(recipe).items()},
+                **({'age_min': {'type': 'integer', 'title': '年龄左边界', 'minimum': 0, 'maximum': 130},
+                    'age_max': {'type': 'integer', 'title': '年龄右边界', 'minimum': 0, 'maximum': 130}}
+                   if recipe['category_field'] == '年龄段' else {}),
                 recipe['filter_param']: {'type': 'string', 'description': f'可选，按{field}名称或编码精确筛选。',
-                    **({'enum': list(recipe['filter_values'])} if recipe['filter_values'] else {})},
+                    **({'enum': list(recipe['filter_values'])} if recipe['filter_values'] and recipe['filter_param'] != 'program' else {})},
             },
         },
         'columns': dict(OPERATIONS_COLUMNS),
