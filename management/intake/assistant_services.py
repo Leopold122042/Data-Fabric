@@ -89,6 +89,8 @@ def resolve_template_parameters(runtime, service_id, params):
     result = dict(params)
     for key in ('diagnosis_prefix', 'lab_code', 'department'):
         value = result.get(key)
+        if isinstance(value, list):
+            result[key] = [resolve_template_parameters(runtime, service_id, {key:item})[key] for item in value]
         if isinstance(value, str):
             options = _coverage_options(runtime, key, value.strip())
             if len(options) == 1:
@@ -110,12 +112,11 @@ def template_fields(tool, runtime=None):
     for key, spec in tool['parameters']['properties'].items():
         label = spec.get('title') or labels.get(key)
         if label:
-            extra = {}
+            extra = {'multiple': key in ('campus','diagnosis_prefix','department','program','modality','lab_category','lab_code')}
             if key in suggestions:
-                extra = {'choices': suggestions[key], 'allow_custom': True}
+                extra.update(choices=suggestions[key], allow_custom=True)
             if key == 'program':
-                extra = {'choices': [{'value': value, 'label': value} for value in ('高血压随访', '糖尿病随访')],
-                         'allow_custom': True}
+                extra.update(choices=[{'value': value, 'label': value} for value in ('高血压随访', '糖尿病随访')], allow_custom=True)
             fields.append({**extra, 'key': key, 'label': label, 'required': key in tool['parameters']['required'],
                            'anchor': anchors.get(key, label),
                            'type': spec.get('format', spec['type']),
@@ -133,7 +134,7 @@ SERVICE_STEPS_SCHEMA = {
             'service_id': {'type': 'string'},
             'arguments': {'type': 'array', 'maxItems': 10, 'items': {'anyOf': [
                 {'type': 'object', 'additionalProperties': False, 'required': ['name', 'value'],
-                 'properties': {'name': {'type': 'string'}, 'value': {'type': ['string', 'number', 'boolean']}}},
+                 'properties': {'name': {'type': 'string'}, 'value': {'type': ['string', 'number', 'boolean', 'array'], 'items': {'type': 'string'}, 'maxItems': 30}}},
                 {'type': 'object', 'additionalProperties': False, 'required': ['name', 'from_step', 'column', 'row'],
                  'properties': {
                     'name': {'type': 'string'}, 'from_step': {'type': 'string'}, 'column': {'type': 'string'},
@@ -184,7 +185,7 @@ SELECTED_SERVICE_PROMPT = '''
 用户给了日期、对象或筛选值时须保留。可选参数未指定时省略。自然月或自然年换成含首尾日的 YYYY-MM-DD。2 型糖尿病对应 E11，糖化血红蛋白或 HbA1c 对应 HBA1C，空腹血糖对应 GLU。文献主题关键词优先使用对应英文检索词，明确给出的姓名、机构、标识和引用词保持原样。
 按各发表年份统计是按年分组。没有指定某一年时 arguments=[]，不要传入空字符串、null、0 或自行补年份。指定一个发表年份时传整数，例如 {"name":"publication_year","value":2025}。指定年份区间时传 publication_year_start 和 publication_year_end，含两端年份；单侧边界可省略，不同时传 publication_year。
 科研与运营统计使用一个步骤，outputs 列出工具声明的全部列。文献服务按需要选择登记的输出列。
-缺少必填值或需求超出所选服务能力时，给出具体的 questions，可附字符串 choices，service_steps 留空。clarifications 中的 answer 是用户已经确认的口径，请直接使用，勿重复询问。
+就诊检验覆盖率与结果分布服务支持 diagnosis_prefix、lab_code、department 的字符串数组，多检验项目在一个服务步骤内分别计算，不能以一次仅支持一个 lab_code 为由追问。缺少必填值或需求超出所选服务能力时，给出具体的 questions，可附字符串 choices，service_steps 留空。clarifications 中的 answer 是用户已经确认的口径，请直接使用，勿重复询问。
 用户要求仅预览、先核对或稍后执行时，填 execution_preference="review"。其余情况省略。
 '''
 
@@ -196,7 +197,7 @@ SERVICE_PROMPT = '''
 - 例：查 5 篇肿瘤论文再查第一篇作者，检索步骤 arguments=[{"name":"keyword","value":"cancer"},{"name":"limit","value":5}]，outputs=["title","doi","publication_date"]；详情步骤 arguments=[{"name":"identifier","from_step":"s1","column":"work_id","row":0}]，outputs=["title","author_name"]。用户明确给 DOI 或 OpenAlex ID 时，可单独查详情。
 - 只保留用户所需且工具声明的输出列，默认文献列表返回标题、DOI、发表日期。保留关键词、年份、开放获取状态、条数和顺序。OpenAlex 检索匹配文献原文，用户按主题检索时使用准确的常用英文检索词，明确引用的原词、姓名、机构和标识保留原样。
 - 按各发表年份汇总是分组。原需求未指定年份时省略 publication_year；没有其他参数则 arguments=[]。可选参数未指定时省略。
-- 用户问诊断队列的检验覆盖率、同次就诊检验的数值分布时，优先选择已登记的“就诊检验覆盖率与结果分布”服务。它按同次就诊统计，只有一个服务步骤，输出 statistic、value、unit。2 型糖尿病使用 diagnosis_prefix="E11"，糖化血红蛋白或 HbA1c 使用 lab_code="HBA1C"。用户可以指定其他已登记的单个诊断前缀、检验项目、时间区间或科室。用户未指定日期或科室时省略对应参数，使用现有数据范围。用户指定年份（如 2025 年）时传该自然年起止日。无法唯一确定所指的诊断或检验时询问对应口径。该服务仅按就诊统计并交付汇总，不使用患者姓名或 ID 作为参数。
+- 用户问诊断队列的检验覆盖率、同次就诊检验的数值分布时，优先选择已登记的“就诊检验覆盖率与结果分布”服务。它按同次就诊统计，只有一个服务步骤，输出 statistic、value、unit。2 型糖尿病使用 diagnosis_prefix="E11"，糖化血红蛋白或 HbA1c 使用 lab_code="HBA1C"。diagnosis_prefix、lab_code 和 department 均支持单个字符串或字符串数组。同一字段多选取并集，多个检验项目分别计算，仍使用一个服务步骤。不得因选择多个检验项目而追问先统计哪一个。摘要中使用“和”连接所选诊断编码，说明各检验项目分别统计。用户可以指定已登记的诊断前缀、检验项目、时间区间或科室。用户未指定日期或科室时省略对应参数，使用现有数据范围。用户指定年份（如 2025 年）时传该自然年起止日。无法唯一确定所指的诊断或检验时询问对应口径。该服务仅按就诊统计并交付汇总，不使用患者姓名或 ID 作为参数。
 - 用户要求 2 型糖尿病就诊与 HbA1c 的科研数据集、逐次就诊明细且范围和字段均符合已登记的数据集服务时，可使用该服务。只传用户指定的起始日期、结束日期或科室。仅调用一个步骤并选择该服务的全部输出字段。要求服务之外的筛选条件、字段或粒度时，提出具体问题或使用可核验的目录查询。
 - 用户要慢病随访完成情况、科研入组分层、影像报告签发时效、检验报告核验质量，从已登记工具中选择对应统计服务。四种服务都按登记维度汇总记录数，用一个服务步骤，outputs=["campus","category","status","count"]。固定分组不需要额外参数。用户给了年月时传自然月起止日，给了课题编号、随访项目、影像模态或检验类别时，传相应的精确参数。没给可选范围时省略参数，使用现有数据全部范围；遇到当前分组和统计量不支持的分析时请说明并澄清。
 - 用户要工具不支持的排序、跨业务源关联或条件时，解释具体缺口并询问选择；不得丢弃已指定条件。不要将患者信息发送给文献工具。
@@ -305,6 +306,11 @@ def validate_proposal(intent, tools, request_text='', clarifications=(), templat
             or any(not isinstance(q, str) or not q.strip() or len(q) > 500 for q in questions)):
         raise DomainError('请给出不超过三条具体的服务澄清问题')
     if questions:
+        coverage = any(tool['id'] == COVERAGE_SERVICE for tool in tools)
+        obsolete = any(re.search(r'lab_code|检验项目|WBC|HGB', q, re.I)
+                       and re.search(r'仅支持|只支持|单个|先统计哪|一次.*一个', q) for q in questions)
+        if coverage and obsolete:
+            raise DomainError('该服务已支持多检验项目数组。请保留全部所选项目，用一个服务步骤分别计算，不要要求选择其中一个。')
         return []
     if any(intent.get(key) for key in ('entity', 'outputs', 'filters', 'order_by', 'analysis', 'distinct')):
         raise PlanRouteConflict()
@@ -369,6 +375,17 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
     tool_index = {tool['id']: tool for tool in tools}
     summary = str(intent.get('summary') or '已理解数据服务需求').strip()[:300]
     questions = [q.strip() for q in intent.get('questions', [])]
+    if len(steps) == 1 and steps[0]['service_id'] == COVERAGE_SERVICE:
+        params = steps[0]['params']
+        def selected_text(key):
+            value = params.get(key)
+            return ' 和 '.join(value) if isinstance(value, list) else str(value or '')
+        summary = ('统计诊断编码为 ' + selected_text('diagnosis_prefix') +
+                   ' 的患者在就诊过程中的 ' + selected_text('lab_code') +
+                   ' 检验覆盖率与结果分布，按同一次就诊分别计算。')
+        for key, label in (('department', '科室'), ('start_date', '开始日期'), ('end_date', '结束日期')):
+            if key in params:
+                summary += label + '为 ' + selected_text(key) + '。'
     bindings = []
     choices = intent.get('choices')
     for i, question in enumerate(questions):

@@ -2,6 +2,7 @@
 
 import bisect
 import math
+import json
 import re
 import sqlite3
 import time
@@ -69,8 +70,9 @@ _VISIT_CTES = """
 WITH cohort AS (
     SELECT visit_id, patient_id, date(admission_time) AS admission_day, dept
     FROM main.visit
-    WHERE substr(upper(trim(diagnosis_code)), 1, length(:diagnosis_prefix)) = :diagnosis_prefix
-      AND (:department IS NULL OR dept = :department)
+    WHERE EXISTS (SELECT 1 FROM json_each(:diagnosis_prefix) d
+                  WHERE substr(upper(trim(diagnosis_code)), 1, length(d.value)) = d.value)
+      AND (:department IS NULL OR dept IN (SELECT value FROM json_each(:department)))
       AND (:start_date IS NULL OR date(admission_time) >= :start_date)
       AND (:end_date IS NULL OR date(admission_time) <= :end_date)
 ), candidates AS (
@@ -106,6 +108,15 @@ LIMIT :row_budget
 def validate_coverage_params(params):
     if not isinstance(params, dict) or set(params) - _PARAMETERS:
         raise DomainError('就诊检验统计包含未登记的参数')
+    lists = {key:value for key,value in params.items() if key in ('diagnosis_prefix','department','lab_code') and isinstance(value,list)}
+    if lists:
+        if any(not value or len(value)>30 for value in lists.values()):
+            raise DomainError('请选择 1 至 30 个筛选值')
+        checked = validate_coverage_params({key:(value[0] if key in lists else value) for key,value in params.items()})
+        for key,items in lists.items():
+            checked[key] = list(dict.fromkeys(validate_coverage_params({**checked,key:item,
+                **{other:checked[other][0] for other in lists if other!=key and isinstance(checked[other],list)}})[key] for item in items))
+        return checked
     diagnosis = params.get('diagnosis_prefix')
     lab = params.get('lab_code')
     if not isinstance(diagnosis, str) or not re.fullmatch(
@@ -156,6 +167,9 @@ def _read_visits(runtime, params, query=_QUERY):
             db.execute('PRAGMA query_only=ON')
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             args = dict.fromkeys(_PARAMETERS) | params
+            for key in ('diagnosis_prefix','department'):
+                if args.get(key) is not None:
+                    args[key] = json.dumps(args[key] if isinstance(args[key],list) else [args[key]])
             return db.execute(query, args).fetchall()
     except sqlite3.Error:
         raise DomainError('就诊检验数据无法读取，请核对源表结构或缩小统计范围', 503) from None
@@ -231,6 +245,14 @@ def _distribution_rows(observed, lab_code, minimum):
 def run_coverage(runtime, params, *, min_group_size):
     """Return protected statistics with one selected numeric result at most per visit."""
     checked = validate_coverage_params(params)
+    if isinstance(checked['lab_code'], list):
+        reports = [(code, run_coverage(runtime, {**checked, 'lab_code':code},
+                                     min_group_size=min_group_size)) for code in checked['lab_code']]
+        return {'columns': list(COVERAGE_COLUMNS),
+                'rows': [[f'{code} · {label}', value, unit]
+                         for code, report in reports for label, value, unit in report['rows']],
+                'scope': 'HIS 就诊 × LIS 同次检验 · 每次就诊取最新有效报告 · 最小分组按去重患者数',
+                'synced_at': None}
     minimum = max(5, min_group_size)
     visits = _read_visits(runtime, checked)
     total = len(visits)
@@ -330,6 +352,17 @@ def validate_coverage_result(result, min_group_size):
     rows = result.get('rows')
     if not isinstance(rows, list) or not rows or any(not isinstance(row, list) or len(row) != 3 for row in rows):
         return False
+    if any(re.match(r'^[A-Z0-9][A-Z0-9_.-]{0,31} · ', row[0]) for row in rows if isinstance(row[0], str)):
+        groups = {}
+        for label, value, unit in rows:
+            if not isinstance(label, str) or ' · ' not in label:
+                return False
+            code, metric = label.split(' · ', 1)
+            if not re.fullmatch(r'[A-Z0-9][A-Z0-9_.-]{0,31}', code):
+                return False
+            groups.setdefault(code, []).append([metric, value, unit])
+        return len(groups) <= 30 and all(validate_coverage_result(
+            {'columns': list(COVERAGE_COLUMNS), 'rows': group}, min_group_size) for group in groups.values())
     rows = [tuple(row) for row in rows]
     if rows == [_EMPTY]:
         return type(rows[0][1]) is int

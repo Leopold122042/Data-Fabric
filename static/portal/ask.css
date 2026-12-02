@@ -99,3 +99,6 @@
 
 .template-custom-input:not([hidden]) { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
 .template-range-hint { display: block; margin-top: .75rem; color: #665b79; line-height: 1.5; }
+
+.template-multi-actions { clear: both; padding-top: .75rem; border-top: 1px solid #eeeaf5; }
+.template-multi-actions .button { flex: 0 0 auto; min-height: 36px; width: auto; padding: .45rem .9rem; font-size: .9rem; line-height: 1.3; }

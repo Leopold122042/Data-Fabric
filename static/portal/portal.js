@@ -1,5 +1,5 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
-import {mountTemplateOptions} from '/static/portal/template-options.js?v=3';
+import {mountTemplateOptions} from '/static/portal/template-options.js?v=5';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
 import '/static/portal/query-entry.js?v=0.1.93';
 

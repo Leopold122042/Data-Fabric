@@ -40,7 +40,7 @@ export function mountTemplateOptions(question, container) {
     question.value = copy.innerText.trim();
     question.removeAttribute('aria-invalid');
   }
-  function display(value) {return value === true ? '是' : value === false ? '否' : String(value);}
+  function display(value) {if(Array.isArray(value))return value.map(display).join('、');return value === true ? '是' : value === false ? '否' : String(value);}
   function updateToken(token) {
     const field = token.field;
     const selected = field.keys.map(key => values.get(key));
@@ -82,13 +82,26 @@ export function mountTemplateOptions(question, container) {
     if (field.choices || field.enum || field.type === 'boolean') {
       const choices = document.createElement('div');
       choices.className = 'template-choice-list';
+      const multi = field.multiple === true;
+      let picked = [].concat(values.get(field.key) ?? []);
       const entries = field.choices || (field.enum || [true, false]).map(value => ({value, label: display(value)}));
       for (const {value, label} of [{value: undefined, label: field.required ? '清除' : '全部' + field.label}, ...entries]) {
-        const option = button(label, () => apply([value]));
-        option.setAttribute('aria-pressed', String(values.get(field.key) === value));
+        const option = button(label, () => {
+          if (!multi) {apply([value]);return;}
+          picked = value === undefined ? [] : picked.includes(value) ? picked.filter(item => item !== value) : [...picked,value];
+          for(const item of choices.querySelectorAll('[data-choice]')) item.setAttribute('aria-pressed',String(item.dataset.choice === '' ? !picked.length : picked.includes(item.dataset.choice)));
+        });
+        option.dataset.choice = value ?? '';
+        option.setAttribute('aria-pressed', String(multi ? value === undefined ? !picked.length : picked.includes(value) : values.get(field.key) === value));
         choices.append(option);
       }
       panel.append(choices);
+      if (multi) {
+        const actions = document.createElement('div');
+        actions.className = 'template-panel-actions template-multi-actions';
+        actions.append(button('应用所选', () => apply([picked.length ? picked : undefined]), 'button primary small'));
+        panel.append(actions);
+      }
       if (field.allow_custom) {
         const custom = document.createElement('div');
         custom.className = 'template-custom-input';
@@ -103,7 +116,10 @@ export function mountTemplateOptions(question, container) {
         if (saved !== undefined && !entries.some(item => item.value === saved)) input.value = saved;
         const commit = () => {
           input.setCustomValidity(input.value.trim() ? '' : '请填写' + field.label);
-          if (input.reportValidity()) apply([input.value.trim()]);
+          if (input.reportValidity()) {
+            if(multi) {picked=[...new Set([...picked,input.value.trim()])];apply([picked]);}
+            else apply([input.value.trim()]);
+          }
         };
         custom.append(input, button('应用', commit, 'button primary small'));
         const other = button('其他', () => {
@@ -113,7 +129,9 @@ export function mountTemplateOptions(question, container) {
         });
         other.setAttribute('aria-expanded', 'false');
         choices.append(other);
-        panel.append(custom);
+        const footer = panel.querySelector('.template-multi-actions');
+        if (footer) panel.insertBefore(custom, footer);
+        else panel.append(custom);
         input.oninput = () => input.setCustomValidity('');
         input.onkeydown = event => {
           if (event.key === 'Enter' && !event.isComposing) {event.preventDefault();commit();}

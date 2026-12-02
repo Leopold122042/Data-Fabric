@@ -25,6 +25,15 @@ def validate_operations_params(service_id, params):
     age_keys = {'age_min', 'age_max'} if recipe['category_field'] == '年龄段' else set()
     if not isinstance(params, dict) or params.keys() - {'start_date', 'end_date', filter_param, *dimensions, *age_keys}:
         raise DomainError('运营统计包含未登记的参数')
+    multi_keys = {'campus', recipe['filter_param']}
+    lists = {key: value for key,value in params.items() if key in multi_keys and isinstance(value,list)}
+    if lists:
+        if any(not value or len(value)>30 for value in lists.values()):
+            raise DomainError('请选择 1 至 30 个筛选值')
+        checked = validate_operations_params(service_id, {key:(value[0] if key in lists else value) for key,value in params.items()})
+        for key, items in lists.items():
+            checked[key] = list(dict.fromkeys(validate_operations_params(service_id,{key:item})[key] for item in items))
+        return checked
     normalized = {}
     for key in ('age_min', 'age_max'):
         if key in params:
@@ -130,6 +139,8 @@ def _grouped_rows(db, recipe, params, minimum):
         if not bands:
             return []
         tests.append((f'{_quote(category)} IN (' + ','.join('?' for _ in bands) + ')', bands))
+ 
+    tests = [(expression.replace('= ?', 'IN (' + ','.join('?' for _ in value) + ')') if isinstance(value,list) and expression.endswith('= ?') else expression, value) for expression,value in tests]
     predicates = ' WHERE ' + ' AND '.join(expr for expr, _ in tests) if tests else ''
     bound = [item for _, value in tests for item in (value if isinstance(value, list) else [value])]
     # Return only the approved dimensions and counts meeting the grant minimum.
