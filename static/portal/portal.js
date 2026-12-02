@@ -829,6 +829,7 @@ async function showResultCode(dialog, url, expiresAt){
  dialog.innerHTML=`<header><h2 id="result-code-title">结果下载二维码</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
   <div class="result-code-image"></div>
   <p>扫码可直接下载 Excel 文件，无需登录。</p>
+  <p>手机与运行平台的电脑需连接同一 Wi-Fi，并在链接有效期内保持电脑和平台运行。</p>
   ${loopback?'<p>当前链接使用本机地址，手机需要通过可访问的局域网地址扫码下载。</p>':''}
   <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。有效期内，持有二维码或链接的人都可下载。</p>
   <label class="result-code-link">免登录下载链接<input class="field-input" id="result-file-link" type="url" readonly></label>

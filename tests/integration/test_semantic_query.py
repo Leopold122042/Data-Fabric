@@ -645,7 +645,7 @@ class SemanticQueryTest(PortalTest):
         accounts.update_account(username,level=2)
         token,_=accounts.authenticate(username,password)
         owner=TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token})
-        guest=TestClient(self.app,client=('127.0.0.1',20002))
+        guest=TestClient(self.app,client=('192.168.1.24',20002))
         self.addCleanup(owner.close)
         self.addCleanup(guest.close)
 
@@ -666,8 +666,11 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(guest.get(url+'/download',params=expected).status_code,401)
         attached=owner.get(url+'/download',params=expected)
         self.assertEqual(attached.status_code,200,attached.text if attached.status_code!=200 else '')
-        link=owner.post(url+'/download-link',json=expected)
+        with patch('api.result_downloads._lan_ipv4', return_value='192.168.1.23'):
+            link=owner.post(url+'/download-link',json=expected,
+                            headers={'host':'127.0.0.1:8321'})
         self.assertEqual(link.status_code,200,link.text)
+        self.assertTrue(link.json()['url'].startswith('http://192.168.1.23:8321/downloads/query-results/'))
         path=urlsplit(link.json()['url']).path
         opened=guest.get(path,follow_redirects=False)
         self.assertEqual(opened.status_code,200,opened.text if opened.status_code!=200 else '')
@@ -682,6 +685,25 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(guest.get(urlsplit(expired).path).status_code,404)
         self.e.security.revoke(flow['grant_id'],username)
         self.assertEqual(guest.get(path).status_code,404)
+
+    def test_download_origin_uses_lan_for_loopback_and_keeps_configured_origin(self):
+        from starlette.requests import Request
+        from api.result_downloads import _download_origin, _lan_ipv4
+
+        def request(host):
+            return Request({'type':'http','scheme':'http','path':'/','query_string':b'',
+                            'headers':[(b'host',host.encode())],'server':('127.0.0.1',8321)})
+        with patch('api.result_downloads._lan_ipv4',return_value='10.20.12.21'):
+            for host in ('localhost:8321','127.0.0.1:8321','[::1]:8321'):
+                self.assertEqual(_download_origin(request(host),''),
+                                 'http://10.20.12.21:8321')
+            self.assertEqual(_download_origin(request('10.20.12.21:8321'),''),'')
+            self.assertEqual(_download_origin(request('localhost:8321'),'https://example.org'),
+                             'https://example.org')
+        with patch('api.result_downloads.socket.socket',side_effect=OSError), patch(
+                'api.result_downloads.socket.gethostbyname_ex',return_value=('pc',[],['127.0.0.1'])):
+            with self.assertRaisesRegex(DomainError,'局域网地址'):
+                _lan_ipv4()
 
     def test_assistant_honors_preview_requested_in_clarification(self):
         waiting = self.ask(self.intent(questions=['要查询哪一组？']), text='帮我查这一组的数值')
