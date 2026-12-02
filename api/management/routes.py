@@ -1007,9 +1007,12 @@ def create_router(runtime,identity):
     @query_actions.post('/queries/{flow_id}/submit')
     async def submit_intake_query(flow_id:str,request:Request):
         user=who(request,roles=('requester','platform'),action='plan.run')
+        from management.intake.skills import require_current
+
         body=await request.json()
         with runtime.execution.lock,m.store.lock:
             flow=m.store.require('intake_flow',flow_id);own('demand',flow['demand_id'],user)
+            require_current(m.store,flow,user)
             if body.get('expected_version')!=flow['version']:raise DomainError('链路版本已变化，请刷新后重试',409)
             retrying=flow.get('state')=='query_failed'
             if flow.get('state')!='awaiting_query_submission' and not retrying:
@@ -1097,11 +1100,15 @@ def create_router(runtime,identity):
             permissions={**permissions,'can_download':permissions['can_download'] and level_for(user)>=2,
                          'can_share':False}
         from management.catalog.imaging_delivery import image_columns
+        from management.intake.skills import result_summary
+        result=project_result(delivery['result'],user,grant.get('min_group_size',5),
+                              calculation=plan.get('execution_policy',{}).get('calculation'))
+        summary=result_summary(flow,result)
         return {'flow':flow,'delivery_id':delivery['id'],
                 'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
                 **permissions,
-                'result':project_result(delivery['result'],user,grant.get('min_group_size',5),
-                                        calculation=plan.get('execution_policy',{}).get('calculation')),
+                'result':result,
+                **({'skill_summary':summary} if summary is not None else {}),
                 'issued_at':delivery['receipt']['issued_at'],'expires_at':delivery['receipt']['expires_at'],
                 'checks':delivery['receipt']['checks']}
 

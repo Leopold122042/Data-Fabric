@@ -27,7 +27,7 @@ def _write_cell(cell, value):
         raise DomainError('结果包含无法写入 Excel 的值', 422)
 
 
-def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None) -> bytes:
+def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None, summary=None) -> bytes:
     """Encode the table already projected for the caller's account."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -71,6 +71,18 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
 
     if rows:
         sheet.auto_filter.ref = sheet.dimensions
+    if summary:
+        grouped = workbook.create_sheet('分组汇总')
+        grouped.freeze_panes = 'A3'
+        _write_cell(grouped.cell(1,1), summary['note'])
+        for index,name in enumerate(summary['columns'],1):
+            cell = grouped.cell(2,index)
+            _write_cell(cell, header(name))
+            cell.font, cell.fill = heading_font, heading_fill
+            grouped.column_dimensions[get_column_letter(index)].width = 24
+        for index,row in enumerate(summary['rows'],3):
+            for column,value in enumerate(row,1):
+                _write_cell(grouped.cell(index,column), value)
     if dataset:
         notes = workbook.create_sheet('取数说明')
         notes.freeze_panes = 'B2'

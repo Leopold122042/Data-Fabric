@@ -121,3 +121,16 @@
 @media (pointer: coarse) {
   .qj-services :is(.service-tabs button, .service-filters button, .button, .service-start, .field-input, summary) {min-height: 44px}
 }
+
+.service-card [data-skill-draft], .service-card [data-skill-publish] {
+  display: grid;
+  gap: 12px;
+  margin-block: 12px;
+}
+.service-card [data-skill-draft] label, .service-card [data-skill-publish] label {
+  display: grid;
+  gap: 5px;
+}
+.service-card [data-skill-draft] button, .service-card [data-skill-publish] button {
+  justify-self: start;
+}

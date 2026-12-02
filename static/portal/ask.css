@@ -30,6 +30,8 @@
 }
 .qj-ask :is(.ai-model-picker,.query-service-picker) select {min-width: 0; width: 100%; grid-column: 2 / -1; text-overflow: ellipsis}
 .qj-ask .query-service-picker:has(.query-service-template:not([hidden])) select {grid-column: 2}
+.qj-ask #query-skill-status {grid-column: 2 / -1}
+.qj-ask #query-skill-status:empty {display: none}
 .qj-ask .ai-model-picker small {grid-column: 2 / -1}
 .qj-ask .composer small, .qj-ask :is(.voice-status,.hint) {
   color: var(--qj-muted); font: 400 var(--qj-size-meta)/1.55 var(--qj-font-ui);
@@ -71,7 +73,7 @@
 }
 @media (max-width: 600px) {
   .qj-ask :is(.ai-model-picker,.query-service-picker) {grid-template-columns: minmax(0,1fr) auto; gap: 4px}
-  .qj-ask :is(.ai-model-picker,.query-service-picker) label, .qj-ask .ai-model-picker small {grid-column: 1 / -1}
+  .qj-ask :is(.ai-model-picker,.query-service-picker) label, .qj-ask .ai-model-picker small, .qj-ask #query-skill-status {grid-column: 1 / -1}
   .qj-ask :is(.ai-model-picker,.query-service-picker) select {grid-column: 1 / -1}
   .qj-ask .query-service-picker:has(.query-service-template:not([hidden])) select {grid-column: 1}
   .qj-ask .composer-foot {align-items: flex-start; flex-direction: column}

@@ -12,7 +12,7 @@ paths.qr='M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h3v3h-3z M21 15v3 M15 21h
 paths.mic='M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4 M9 22h6';
 document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.closest('.sidebar'))el.innerHTML=icon(el.dataset.icon);});
 const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
-const states={awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
+const states={metadata_completed:'目录核对已完成',awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
 let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
 let autoExecutionError=null;
@@ -31,7 +31,7 @@ function captureAutoExecutionError(response){
   ?{flowId:response.flow.id,message}:null;
 }
 function badge(state, showPendingIcon = false) {
- const style = state==='query_completed'?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';
+ const style = ['query_completed','metadata_completed'].includes(state)?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';
  const mark = style === 'ok' ? '<span aria-hidden="true">✓</span> ' : showPendingIcon && style === 'pending' ? icon('clock') : '';
  return `<span class="status ${style}">${mark}${esc(states[state] || '处理中')}</span>`;
 }
@@ -194,7 +194,7 @@ function reviseAsk(f){
  }
  const text=(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0];
  go('ask',null,{text,serviceId:f.dataset_service?.id||f.requested_service_id||'',
-  dataset:Boolean(f.dataset_service),parameters:f.dataset_parameters||{}});
+  dataset:Boolean(f.dataset_service),parameters:f.dataset_parameters||{},skill:f.skill?.id||'auto',skillTrial:f.skill?.trial});
 }
 function ask(initial='',initialService='',datasetDraft={}){
  const enabled=allowed('demand.create'),generation=routeGeneration;
@@ -212,6 +212,12 @@ function ask(initial='',initialService='',datasetDraft={}){
      <label for="query-service">数据服务</label>
      <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
      <button class="button small query-service-template" id="query-service-template" type="button" data-press-feedback title="用所选服务的模板替换查询内容" hidden><span class="qj-hover-label">使用模板</span></button>
+    </div><div class="query-service-picker">
+     <label for="query-skill">Skill</label>
+     <select id="query-skill" aria-describedby="query-skill-status" disabled>
+      <option value="auto">自动选择</option><option value="none">普通查询</option>
+     </select>
+     <small id="query-skill-status" role="status">加载可用 Skill…</small>
     </div><div id="dataset-parameters" class="dataset-parameters" hidden></div>
     <label id="dataset-option" class="mini-check"><input type="checkbox" id="ask-dataset" ${datasetDraft.dataset?'checked':''}>返回完整结果</label>
     <small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
@@ -237,6 +243,37 @@ function ask(initial='',initialService='',datasetDraft={}){
  let selectedService=initialService,toolsById=new Map();
  let insertedTemplate='',freeText=null,providerConfigured=false;
  let parameterService='';
+ const skillSelect=$('#query-skill'),skillStatus=$('#query-skill-status');
+ const skillChoice=datasetDraft.skill||'auto',skillTrial=datasetDraft.skillTrial===true;
+ let skillsReady=false,skillOptions=new Map();
+ function updateSkill(){
+  if(!skillSelect)return;
+  skillSelect.disabled=Boolean(selectedService)||!skillsReady||skillTrial;
+  const selected=skillOptions.get(skillSelect.value);
+  skillStatus.textContent=selectedService?'已指定数据服务':selected
+   ?(skillTrial?'试运行 · ':'')+'v'+selected.version+' · '+selected.description
+   :skillsReady?'':'目前只能使用普通查询。';
+ }
+ if(enabled){
+  skillSelect.onchange=updateSkill;
+  serviceSelect.addEventListener('change',()=>queueMicrotask(updateSkill));
+  api('/api/portal/skills').then(data=>{
+   if(generation!==routeGeneration)return;
+   skillOptions=new Map(data.skills.map(item=>[item.id,skillTrial&&item.id===skillChoice?item.draft:item]).filter(([,item])=>item));
+   for(const [id,item] of skillOptions)skillSelect.add(new Option(item.name,id));
+   if(skillTrial&&!skillOptions.has(skillChoice)){
+    skillStatus.textContent='所选草稿已变化，请在数据服务重新开始试运行。';
+    return;
+   }
+   skillSelect.value=skillOptions.has(skillChoice)||skillChoice==='none'?skillChoice:'auto';
+   skillsReady=true;
+   updateSkill();
+  }).catch(()=>{
+   if(generation!==routeGeneration)return;
+   skillSelect.value='none';
+   updateSkill();
+  });
+ }
  const parametersByService=new Map(initialService?[[initialService,datasetDraft.parameters||{}]]:[]);
  const currentTool=()=>toolsById.get(selectedService);
  const isDatasetTool=()=>currentTool()?.dataset_service===true;
@@ -339,6 +376,10 @@ function ask(initial='',initialService='',datasetDraft={}){
   if(voiceInput&&!voiceInput.readyToSubmit())return;
   const text=question.value.trim(),provider=providerSelect.value,fixed=isDatasetTool();
   if(!enabled||!text||(!fixed&&!providerConfigured))return;
+  if(skillTrial&&!skillsReady){
+   showServiceStatus('当前无法读取所选草稿，请从数据服务重新关联。');
+   return;
+  }
   if(selectedService&&!toolsById.has(selectedService)){
    showServiceStatus(serviceSelect.disabled?'正在核对所选服务，请稍候。':'原选服务当前不可调用，请重新选择。');
    return;
@@ -358,8 +399,11 @@ function ask(initial='',initialService='',datasetDraft={}){
     .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
    $('#ask-error').innerHTML=loading(fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
    try{
-    const response=await api('/api/portal/queries',{text,...(fixed?{dataset_parameters:datasetParameters}:{provider,...(editor.isCurrent()?{template_parameters:editor.parameters()}:{})}),
-     auto_execute:!dataset,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
+    const parameters=fixed?{dataset_parameters:datasetParameters}:{provider,
+     ...(editor.isCurrent()?{template_parameters:editor.parameters()}:{})};
+    const response=await api('/api/portal/queries',{text,...parameters,
+     skill:selectedService||!skillsReady?'none':skillSelect.value,...(skillTrial?{skill_trial:true}:{}),
+     auto_execute:!dataset&&!skillTrial,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
     captureAutoExecutionError(response);
     go('ask',response.flow.id);
@@ -567,7 +611,7 @@ function technical(f){
  if(isAssistantService(f))return assistantTechnical(f);
  const sql=f.query_validation?.normalized_sql||f.query_draft||f.draft?.query_draft;
  const analytic=f.professional_preview?.analysis_columns;
- const detail=analytic?'<p>确认执行时按实际目录和关联绑定。每组先去除关联重复，再计算统计量。</p>'
+ const detail=f.query_mode==='metadata_skill'?'<p>已核对当前可见目录和登记信息。</p>':analytic?'<p>确认执行时按实际目录和关联绑定。每组先去除关联重复，再计算统计量。</p>'
   :sql?`<pre>${esc(sql)}</pre>`:'<p>查询草案尚未生成。</p>';
  return `<details class="details"><summary>查看查询详情</summary>${detail}<ul>${(f.steps||[]).map(s=>`<li>${esc(s.label||s.capability)}：${esc(s.detail||states[s.status]||s.status)}</li>`).join('')}</ul><p>查询编号：${esc(f.id)}</p></details>`;
 }
@@ -590,6 +634,54 @@ function applyFlowResponse(response){
  canRecount=response.can_recount===true;
 }
 function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(result.flow.state!==flow.state||result.flow.version!==flow.version){applyFlowResponse(result);renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
+function skillMetadata(f){
+ const result=f.skill_result||{};
+ if(f.skill.id==='impact'){
+  const status=result.status||{},changes=result.changes||[],failed=status.failed_sources||[];
+  return `<p>最近一次检查 ${esc(date(status.last_checked_at))}${failed.length?' · '+failed.length+' 个可见来源未完成检查':''}</p>
+   ${!result.matched?'<p>当前可见目录中没有明确匹配的对象。</p>'
+   :!changes.length?'<p>近期监测记录中没有找到该范围的字段变更。</p>':''}
+   <ul>${changes.map(change=>`<li><strong>${esc(change.table_label+' · '+change.name)}</strong>
+    <p>${esc(({added:'新增字段',removed:'移除字段',type_changed:'字段类型变化'})[change.kind]||change.kind)} · ${esc(date(change.detected_at))}</p>
+    <p>${change.downstream.length?'可见下游 '+esc(change.downstream.join('、')):'未登记可见的下游影响对象。'}</p></li>`).join('')}</ul>
+   ${result.more?'<p>显示最新 100 项变更。</p>':''}`;
+ }
+ const tables=result.tables||[];
+ const paths=result.paths||[];
+ return `${tables.length?'':'<p>当前可见目录中没有明确匹配的逻辑表或字段。</p>'}
+  ${tables.map(table=>`<details class="details" open><summary>${esc(table.label)} · ${esc(table.connected?'来源可用':'来源未连接')}</summary>
+   <p>${esc(table.source_label||table.source)} · ${esc(table.name)}</p>
+   <ul>${table.fields.map(field=>`<li><strong>${esc(field.label+' · '+field.name)}</strong> ${esc(field.definition)}</li>`).join('')}</ul></details>`).join('')}
+  ${paths.map(item=>`<div class="notice"><strong>到 ${esc(item.target)} 的关联</strong>
+   ${item.routes.length?`<ol>${item.routes.map(route=>`<li>${route.map(step=>
+    esc(step.from_table+'.'+step.from_field+' → '+step.to_table+'.'+step.to_field+'（'+step.basis+'）')).join(' · ')}</li>`).join('')}</ol>`
+    :'<p>在当前可见目录内未找到可执行的已登记路径。</p>'}</div>`).join('')}`;
+}
+
+function skillPlan(f){
+ if(!f.skill)return '';
+ const shape=f.professional_preview;
+ const groups=f.skill_summary?.groups||[];
+ const status=f.query_mode==='metadata_skill'?'已核对':
+  ['query_completed','query_failed','query_queued','query_running'].includes(f.state)?states[f.state]:'待执行';
+ const elapsed=f.skill_execution?.elapsed_ms;
+ const steps=f.query_mode==='metadata_skill'?f.skill.steps:shape?[
+  '匹配目录和筛选条件',...(shape.join_path?.length?['验证已登记关联']:[]),
+  shape.calculation?'执行统计':'读取明细',
+  ...(shape.cleaning?.length?['处理已确认的清洗规则']:[]),
+  ...(shape.distinct?['按全部输出字段去重']:[]),
+  ...(groups.length?['按 '+groups.map(fieldLabel).join('、')+' 从完整交付明细汇总']:[]),
+  '按权限交付',
+ ]:[];
+ return `<div class="notice operation-summary"><strong>${esc(f.skill.name)} · v${esc(f.skill.version)}${f.skill.trial?' · 试运行':''}</strong>
+  ${steps.length?`<details class="details"><summary>${steps.length} 个步骤${status?' · '+status:''}</summary>
+   <ol>${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>
+   ${typeof elapsed==='number'?`<p>执行耗时 ${elapsed>=1000?(elapsed/1000).toFixed(2)+' 秒':elapsed+' 毫秒'}</p>`:''}
+   </details>`:''}
+  ${f.skill.trial&&['metadata_completed','query_completed'].includes(f.state)
+    ?`<p><a href="/user/services?view=skills&amp;skill=${encodeURIComponent(f.skill.id)}&amp;tested=${encodeURIComponent(f.id)}">返回发布该草稿</a></p>`:''}</div>`;
+}
+
 function renderFlow(){
  const f=flow,outputs=outputFields(f),assistantService=isAssistantService(f);
  const dataset=f.dataset_service;
@@ -602,7 +694,7 @@ function renderFlow(){
   ?f.assistant_plan?.summary||f.draft?.object_scope||'正在核对请求和可用服务。'
   :(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope
    :f.professional_preview?(dataset?'按以下筛选条件和关联返回完整记录。':`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`)
-    :f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`
+    :f.query_mode==='metadata_skill'?'以下来自当前可见的目录和监测记录。':f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`
      :f.draft?.object_scope||'正在核对查询内容与可用数据。';
  const guidanceStates=['awaiting_chain_confirmation','waiting_manual_spec_confirmation','awaiting_plan_confirmation','attention','waiting_field_classification'];
  const guidanceHtml=isNaturalQuery(f)&&guidanceStates.includes(f.state)&&(f.user_guidance||f.verified_guidance)
@@ -620,8 +712,12 @@ function renderFlow(){
  const headingAction=custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
- $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
+ if(f.query_mode==='metadata_skill'){
+  host.innerHTML=skillMetadata(f);
+  return;
+ }
  if(dataset&&f.state==='query_failed'&&/上限|超过|缩小/.test(f.query_error||'')){
   host.innerHTML=`${errorBox(f.query_error)}<p>可用更短的日期范围或按科室分批执行。</p><div class="actions">
    <button class="button primary" id="dataset-revise">调整取数范围</button></div>`;
@@ -1012,6 +1108,13 @@ function renderResult(){
   <div class="table-scroll"><table class="result-table"><thead><tr>${group.indices.map(i=>
    `<th aria-sort="none"><button data-sort="${i}" title="按${esc(resultLabel(columns[i]))}排序">${esc(resultLabel(columns[i]))}<span aria-hidden="true">↕</span></button></th>`
   ).join('')}${imageColumn?'<th scope="col">影像操作</th>':''}</tr></thead><tbody></tbody></table></div></section>`).join('');
+ const summary=delivery.skill_summary;
+ const summaryHtml=summary?`<section class="panel result-panel"><div class="result-head"><div>
+   <h2>完整明细分组汇总</h2><p>${esc(summary.note)} · ${summary.rows.length} 组</p></div></div>
+   ${summary.rows.length?`<details class="details" open><summary>查看分组</summary><div class="table-scroll"><table class="result-table">
+    <thead><tr>${summary.columns.map(c=>`<th>${esc(resultLabel(c))}</th>`).join('')}</tr></thead>
+    <tbody>${summary.rows.map(row=>`<tr>${row.map(value=>`<td>${esc(value??'—')}</td>`).join('')}</tr>`).join('')}</tbody>
+   </table></div></details>`:'<p class="empty">没有符合筛选条件的记录。</p>'}</section>`:'';
  $('#results').innerHTML=`<section class="panel result-panel">
   <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small></div>
    <div class="result-tools"><input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
@@ -1034,7 +1137,7 @@ function renderResult(){
   ${datasetColumns.length?`<details class="details dataset-dictionary"><summary>查看字段说明</summary><ul>${datasetColumns.map(item=>
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
-  <dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${summaryHtml}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
   ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
  function paint(){
@@ -1334,7 +1437,8 @@ async function renderRoute(askDraft){
  try {
   if (id) await loadFlow(id, gen);
   else if (route === 'home') await home(gen);
-  else if (route === 'ask') ask(askDraft?.text ?? params.get('question') ?? '', askDraft?.serviceId ?? params.get('service') ?? '', askDraft);
+  else if (route === 'ask') ask(askDraft?.text ?? params.get('question') ?? '', askDraft?.serviceId ?? params.get('service') ?? '',
+   {...askDraft,skill:askDraft?.skill??params.get('skill'),skillTrial:askDraft?.skillTrial??(params.get('skill_trial')==='1')});
   else if (route === 'query') await professional(gen);
  } catch (error) {
   if (gen !== routeGeneration) return;

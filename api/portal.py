@@ -15,6 +15,7 @@ from management.catalog.field_library import FieldLibrary
 from management.catalog import imaging_delivery
 from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
+from management.intake import skills
 from management.intake.diagnosis_statistics import diagnosis_fields
 from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools, template_fields
 from management.catalog.cohort_coverage import COVERAGE_SERVICE, HBA1C_DATASET_SERVICE
@@ -404,6 +405,98 @@ def create_router(runtime, identity):
                   if level_for(principal) == 4 or source['source_id'] in visible_sources]
         return {'field_changes': changes, 'field_change_status': {**status, 'failed_sources': failed}}
 
+    @router.get('/skills')
+    def list_skills(request:Request):
+        principal=user(request,'demand.understand')
+        can_manage=level_for(principal)==4
+        return {'skills':skills.definitions(store,can_manage),'can_manage':can_manage}
+
+    def skill_admin(request):
+        principal=user(request,'service.update')
+        if level_for(principal)!=4:
+            raise DomainError('只有 4 级账户可以维护 Skill',403)
+        return principal
+
+    @router.post('/skills/{skill_id}/draft')
+    async def draft_skill(skill_id:str,request:Request):
+        principal=skill_admin(request)
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请提交有效的 Skill 草稿')
+        return {'draft':skills.save_draft(store,skill_id,body,principal['id'])}
+
+    @router.post('/skills/{skill_id}/publish')
+    async def publish_skill(skill_id:str,request:Request):
+        principal=skill_admin(request)
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise DomainError('请提交有效的发布信息')
+        with runtime.execution.lock,store.atomic():
+            if isinstance(body.get('flow_id'),str):
+                flow=owned(body['flow_id'],principal)
+                flow=intake.reconcile_execution(flow,principal['id'])
+                if flow.get('delivery_id') and flow.get('state')=='query_completed':
+                    plan=runtime.execution.get(flow['execution_plan_id'],flow['execution_plan_version'])
+                    require_plan_scope(principal,runtime,plan)
+                    runtime.execution.current(plan)
+                    runtime.execution.delivery.read(flow['delivery_id'],principal['id'],plan)
+            return {'published':skills.publish(store,skill_id,body,principal['id'])}
+
+    def skill_execution(flow,principal,plan):
+        if not plan or not can_read_execution(runtime,'plan',plan,principal):
+            return None
+        job=runtime.execution.store.get('job',flow.get('job_id',''))
+        if not job:
+            return None
+        evidence=runtime.execution.evidence.store.get('run',job['id']) or {}
+        return {'elapsed_ms':evidence.get('latency_ms'),'state':job['state']}
+
+    def metadata_skill_result(flow,principal,available):
+        selection=flow['skill_metadata']
+        matches=selection['selections']
+        if flow['skill']['id']=='catalog':
+            return skills.catalog_result(store,available,matches)
+        observed=field_change_view(principal,available)
+        fields_by_table={item['table_id']:set(item['fields']) for item in matches}
+        changes=[]
+        allowed_nodes={t['id']:t['label'] for t in available}
+        allowed_nodes.update({f['id']:t['label']+' · '+f['label'] for t in available for f in t['fields']})
+        for service in store.list('service'):
+            sources=service.get('source_objects') or []
+            if (sources and set(sources)<=allowed_nodes.keys()
+                    and can_read_management(runtime,'service',service,principal)):
+                allowed_nodes[service['id']]=service['name']
+        for change in observed['field_changes']:
+            matched=fields_by_table.get(change['table_id'])
+            if not selection['all'] and (matched is None or matched and change['name'] not in matched):
+                continue
+            downstream=runtime.management.catalog.impact(change['field_id'])['downstream']
+            changes.append({**change,'downstream':[allowed_nodes[node] for node in downstream if node in allowed_nodes]})
+            if len(changes)>=101:
+                break
+        return {'changes':changes[:100],'more':len(changes)>100,'status':observed['field_change_status'],
+                'matched':bool(selection['all'] or any(t['id'] in fields_by_table for t in available))}
+
+    def metadata_skill_response(flow,principal,available):
+        # Reproject on every read, so account downgrades apply to history as well.
+        require_resource(principal,'object')
+        result=metadata_skill_result(flow,principal,available)
+        public={k:v for k,v in flow.items() if k!='skill_metadata'}
+        return {'flow':{**public,'skill_result':result},'demand':store.require('demand',flow['demand_id'])}
+
+    def run_metadata_skill(skill,text,provider,principal,available):
+        require_resource(principal,'object')
+        scope=skills.resolve_catalog(available,text,provider,skill)
+        with store.atomic():
+            skills.require_current(store,{'skill':skill})
+            draft=runtime.management.intake.save({'title':text[:80],'entry':'goal','portal_mode':'natural'},principal['id'])
+            flow=store.save('intake_flow',new_id('FLOW'),{
+                'demand_id':draft['id'],'state':'metadata_completed','query_mode':'metadata_skill',
+                'skill':skill,'skill_metadata':scope,'ai_provider':provider,
+                'created_by':principal['id'],'request_text':text,'field_bindings':[], 'steps':[],
+            },0,principal['id'],'完成 Skill 目录核对')
+        return metadata_skill_response(flow,principal,catalog(principal))
+
     @router.get('/overview')
     def overview(request:Request):
         principal=user(request);require_resource(principal,'overview');require_resource(principal,'demand')
@@ -459,6 +552,13 @@ def create_router(runtime, identity):
     def get_query(flow_id:str,request:Request):
         principal=user(request);flow=owned(flow_id,principal)
         flow=intake.reconcile_execution(flow,principal['id'])
+        if flow.get('query_mode')=='metadata_skill':
+            return metadata_skill_response(flow,principal,catalog(principal))
+        if flow.get('skill') and flow['state']=='waiting_manual_spec_confirmation':
+            try:
+                skills.require_current(store,flow)
+            except DomainError as exc:
+                flow={**flow,'state':'attention','query_error':str(exc),'user_guidance':None}
         if (flow.get('query_mode')=='semantic' and flow['state']=='awaiting_chain_confirmation'
                 and flow.get('created_by')==principal['id'] and level_for(principal)==4
                 and 'clarification_answers' not in flow and '\n用户补充：' in flow.get('request_text','')):
@@ -491,6 +591,9 @@ def create_router(runtime, identity):
         elif flow.get('query_draft'):
             shape=professional_shape(flow['query_draft'],store,complete_dataset=bool(flow.get('dataset_service')))
             require_table_scope(principal,shape['tables'])
+        timing=skill_execution(flow,principal,plan) if flow.get('skill') else None
+        if timing:
+            flow={**flow,'skill_execution':timing}
         return {'flow':flow,'can_recount':can_recount(flow,principal),
                 'can_register_dataset_service':can_register_dataset(flow,principal),
                 'can_download':bool(plan and plan.get('circulation_mode')=='download'
@@ -726,8 +829,16 @@ def create_router(runtime, identity):
         dataset=dataset or requests_complete_result(text)
         if service_id and requested_steps(text):
             raise DomainError('本次包含清洗步骤，请在数据服务中选择「自动选择」，平台会按目录安排清洗与查询。')
+        selection=body.get('skill','none')
+        trial=body.get('skill_trial',False)
+        if not isinstance(selection,str) or type(trial) is not bool:
+            raise DomainError('请选择有效的 Skill')
+        if trial:
+            skill_admin(request)
+        if service_id and (selection not in ('auto','none') or trial):
+            raise DomainError('手动选择 Skill 时，请将数据服务设为自动选择')
         selected=store.get('service',service_id) if service_id else None
-        if not service_id and not dataset:
+        if not service_id and not dataset and selection in ('none','auto') and not trial:
             exact=[item for item in store.list('service')
                    if (item.get('dataset_definition') or item.get('dataset_builtin'))
                    and item.get('lifecycle')=='published'
@@ -767,11 +878,16 @@ def create_router(runtime, identity):
                             dataset_parameters=body.get('dataset_parameters',{}))}
         if dataset and service_id:
             raise DomainError('此固定服务有自己的交付范围。返回完整匹配明细时，请选择按目录查询。')
+        skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
+                                     selection if not service_id else 'none',trial=trial)
+        if skill and skill['id'] in skills.METADATA_SKILLS:
+            return await run_in_threadpool(run_metadata_skill,skill,text.strip(),body.get('provider'),principal,available)
         flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
                                      tools=available_tools(runtime,principal),requested_service_id=service_id,
-                                     complete_dataset=dataset,template_parameters=body.get('template_parameters'))
+                                     complete_dataset=dataset,skill=skill,
+                                     template_parameters=body.get('template_parameters'))
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return await maybe_execute(flow,principal,available,body.get('auto_execute') is True)
@@ -822,6 +938,11 @@ def create_router(runtime, identity):
         body=await request.json()
         mode=flow.get('query_mode')
         retryable=flow['state']=='attention'
+        if flow.get('skill') and flow['state']=='waiting_manual_spec_confirmation':
+            try:
+                skills.require_current(store,flow)
+            except DomainError:
+                retryable=True
         if mode=='assistant_service':
             retryable=(retryable or flow['state']=='query_failed' or
                        (flow['state']=='waiting_manual_spec_confirmation' and stale_service_plan(flow, principal)))
@@ -960,11 +1081,13 @@ def create_router(runtime, identity):
             intent_shape=compile_intent(flow['semantic_intent'],store,{t['id'] for t in available},
                                    complete_dataset=bool(flow.get('dataset_service')))
             if (not intent_shape or intent_shape['sql']!=flow['query_draft']
-                    or intent_shape.get('cleaning')!=checked.get('cleaning')):
+                    or intent_shape.get('cleaning')!=checked.get('cleaning')
+                    or skills.summary_config(flow['semantic_intent'],intent_shape)!=flow.get('skill_summary')):
                 raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,checked['tables'])
         flow={**flow,'resources':[{**r,'review_status':'human_confirmed'} for r in flow['resources']]}
         with runtime.execution.lock, store.atomic():
+            skills.require_current(store,flow,principal)
             demand=store.require('demand',flow['demand_id'])
             spec=runtime.management.intake.confirm(demand['id'],{'expected_version':demand['version'],
                 'confirmations':{'content':True,'attachments':True,'gaps':True,'execution_constraints':True},
@@ -1012,7 +1135,8 @@ def create_router(runtime, identity):
         return None
 
     def automatic_allowed(flow, available):
-        if flow.get('dataset_service') or flow.get('custom_service'):
+        if (flow.get('dataset_service') or flow.get('custom_service')
+                or (flow.get('skill') or {}).get('trial')):
             return False
         if flow.get('state') != 'waiting_manual_spec_confirmation':
             return False
@@ -1076,7 +1200,8 @@ def create_router(runtime, identity):
             from management.intake.semantic_query import compile_intent
             checked=compile_intent(flow['semantic_intent'],store,{t['id'] for t in catalog(principal)},
                                    complete_dataset=bool(flow.get('dataset_service')))
-            if not checked or checked['sql']!=shape['sql'] or checked.get('cleaning')!=shape.get('cleaning'):
+            if (not checked or checked['sql']!=shape['sql'] or checked.get('cleaning')!=shape.get('cleaning')
+                    or skills.summary_config(flow['semantic_intent'],checked)!=flow.get('skill_summary')):
                 raise DomainError('查询意图与草案不一致，请重新理解查询',409)
         require_table_scope(principal,shape['tables'])
         confirmed=FieldLibrary(store).confirmed()
@@ -1086,6 +1211,7 @@ def create_router(runtime, identity):
                    for oid in dict.fromkeys([table['id'] for table in shape['tables']]+shape['fields'])]
         flow_for_plan={**flow,'resources':resources}
         with runtime.execution.lock, store.atomic():
+            skills.require_current(store,flow,principal)
             if store.require('intake_flow',flow_id)['version'] != flow['version']:
                 raise DomainError('查询意图已变化，请刷新后确认',409)
             if flow.get('state')=='awaiting_plan_confirmation':

@@ -2,7 +2,7 @@ import {icon} from '/static/shared/icons.js?v=0.1.50';
 
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const tabs={available:'可用服务',mine:'我的服务',candidates:'候选服务'};
+const tabs={available:'可用服务',mine:'我的服务',candidates:'候选服务',skills:'Skill'};
 const kinds={all:'全部',query:'查询与关联',cleaning:'去重与清洗',analysis:'统计分析'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
 const candidateStates={ready:'可试运行',pending:'待补充'};
@@ -13,6 +13,7 @@ let personalState='owned';
 let candidateState='ready';
 let discoveryData;
 let discoveryPoll;
+let skillDirectory;
 
 async function portalRequest(path,body) {
   const response=await fetch('/api/portal/'+path,{credentials:'same-origin',cache:'no-store',
@@ -246,9 +247,75 @@ function updateFilterState(){
   }
 }
 
+function skillCard(item){
+  const draft=item.draft;
+  const href='/user?page=ask&skill='+encodeURIComponent(item.id);
+  const params=new URLSearchParams(location.search);
+  const tested=params.get('skill')===item.id?(params.get('tested')||''):'';
+  return `<article class="service-card"><h2>${esc(item.name)}</h2>
+    <p class="service-summary">${esc(item.description)}</p><p>已发布 · v${esc(item.version)}</p>
+    <div class="actions"><a class="button small" href="${href}">开始查询</a></div>
+    ${skillDirectory.can_manage?`<details class="details" ${tested?'open':''}><summary>维护 Skill</summary>
+      <form data-skill-draft="${esc(item.id)}" data-revision="${esc(item.revision)}">
+        <label>名称<input class="field-input" name="name" value="${esc(draft?.name??item.name)}" maxlength="60" required></label>
+        <label>说明<textarea class="field-input" name="description" rows="2" maxlength="160" required>${esc(draft?.description??item.description)}</textarea></label>
+        <label>运行指引<textarea class="field-input" name="instructions" rows="5" maxlength="1600" required>${esc(draft?.instructions??item.instructions)}</textarea></label>
+        <button class="button small" type="submit">保存草稿</button>
+      </form>
+      ${draft?`<p>草稿 v${esc(draft.version)}</p>
+        <a class="button small" href="${href}&amp;skill_trial=1">试运行草稿</a>
+        <form data-skill-publish="${esc(item.id)}" data-revision="${esc(item.revision)}">
+          <label>已完成的试运行编号<input class="field-input" name="flow_id" value="${esc(tested)}" required></label>
+          <button class="button primary small" type="submit">发布草稿</button>
+        </form>`:''}
+      <p class="skill-editor-message" role="status"></p>
+    </details>`:''}</article>`;
+}
+
+async function loadSkills(){
+  try{
+    skillDirectory=await portalRequest('skills');
+  }catch(error){
+    skillDirectory={error:error.message,skills:[]};
+  }
+  if(view==='skills')renderCards();
+}
+
+main.addEventListener('submit',async event=>{
+  const form=event.target;
+  const id=form.dataset.skillDraft||form.dataset.skillPublish;
+  if(!id)return;
+  event.preventDefault();
+  const button=form.querySelector('button');
+  const details=form.closest('details');
+  const message=details.querySelector('.skill-editor-message');
+  for(const action of details.querySelectorAll('button'))action.disabled=true;
+  message.textContent='保存中…';
+  try{
+    const mode=form.dataset.skillDraft?'draft':'publish';
+    await portalRequest('skills/'+encodeURIComponent(id)+'/'+mode,{
+      ...Object.fromEntries(new FormData(form)),expected_version:Number(form.dataset.revision)});
+    if(mode==='publish'){
+      const url=new URL(location.href);
+      url.searchParams.delete('tested');
+      history.replaceState(null,'',url);
+    }
+    await loadSkills();
+    const updated=main.querySelector(`[data-skill-draft="${CSS.escape(id)}"]`)?.closest('details');
+    if(updated){
+      updated.open=true;
+      updated.querySelector('.skill-editor-message').textContent=mode==='draft'?'已保存，可开始试运行。':'试运行版本已发布。';
+    }
+  }catch(error){
+    message.textContent=error.message;
+  }finally{
+    if(button.isConnected)for(const action of details.querySelectorAll('button'))action.disabled=false;
+  }
+});
+
 function renderFilters(){
   const host=main.querySelector('#service-filters');
-  const choices=view==='candidates'?candidateStates:view==='mine'?personalStates:kinds;
+  const choices=view==='skills'?{}:view==='candidates'?candidateStates:view==='mine'?personalStates:kinds;
   const ready=discoveryData?.candidates.filter(item=>item.status==='ready').length;
   host.hidden=!Object.keys(choices).length;
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
@@ -265,7 +332,15 @@ function renderCards(){
   let items;
   let message;
   let cards;
-  if(view==='candidates'){
+  if(view==='skills'){
+    if(!skillDirectory||skillDirectory.error){
+      host.innerHTML=`<p role="status">${esc(skillDirectory?.error||'正在读取 Skill…')}</p>`;
+      return;
+    }
+    items=skillDirectory.skills;
+    cards=skillCard;
+    message='当前没有已发布的 Skill。';
+  }else if(view==='candidates'){
     if(!discoveryData){
       host.innerHTML='';
       return;
@@ -316,6 +391,7 @@ function switchView(next,updateUrl=true){
   renderFilters();
   renderCards();
   if(view==='candidates')loadDiscovery();
+  if(view==='skills')loadSkills();
 }
 
 function currentView(){
