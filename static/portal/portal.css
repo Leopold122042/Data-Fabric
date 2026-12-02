@@ -90,3 +90,12 @@
 .imaging-viewport p{padding:8px 14px;margin:0;font-size:12px}
 .imaging-toolbar label{display:flex;align-items:center;gap:7px;font-size:12px}
 .imaging-toolbar input{width:65px;padding:6px}
+
+.skill-distribution {margin: 0; padding: 16px 22px; border-top: 1px solid var(--line)}
+.skill-distribution figcaption {font-weight: 600}
+.skill-distribution ul {list-style: none; margin: 12px 0 0; padding: 0}
+.skill-distribution li {display: grid; grid-template-columns: minmax(0, 12ch) minmax(40px, 1fr) auto;
+  gap: 8px; align-items: center; padding: 4px 0; font-variant-numeric: tabular-nums}
+.skill-distribution li > span:first-child {overflow-wrap: anywhere}
+.skill-distribution meter {width: 100%; accent-color: var(--accent)}
+.skill-distribution meter::-webkit-meter-optimum-value {background: var(--accent)}

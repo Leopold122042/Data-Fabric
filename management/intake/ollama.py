@@ -112,6 +112,11 @@ def _normalize_field_intents(value):
     return normalized
 
 
+class ModelContextTooLong(DomainError):
+    def __init__(self):
+        super().__init__('本次需求及目录候选超过本地模型的上下文容量。可以缩小查询主题，或精简已补充的条件描述。', 502)
+
+
 class IntakeLLM:
     """Provider-aware JSON client for intake and semantic query parsing."""
     PROVIDER_NAMES={'qwen':'通义千问','deepseek':'DeepSeek','ollama':'Ollama'}
@@ -233,6 +238,8 @@ class IntakeLLM:
             if self.provider=='ollama':
                 if exc.code==404 and 'not found' in detail.lower():
                     raise DomainError(f'Ollama 中没有模型“{self.model}”。已安装模型请配置 MEDFABRIC_OLLAMA_MODEL（当前可用：调用 /api/tags 查看）',503)
+                if exc.code==400 and 'longer than the context length' in detail.lower():
+                    raise ModelContextTooLong() from exc
                 raise DomainError(f'Ollama 请求失败（HTTP {exc.code}）：{detail}',502)
             raise DomainError(f'{self.provider_name} 请求失败（HTTP {exc.code}）：{detail}',502)
         except (urllib.error.URLError,TimeoutError,socket.timeout) as exc:

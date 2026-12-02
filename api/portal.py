@@ -484,19 +484,6 @@ def create_router(runtime, identity):
         public={k:v for k,v in flow.items() if k!='skill_metadata'}
         return {'flow':{**public,'skill_result':result},'demand':store.require('demand',flow['demand_id'])}
 
-    def run_metadata_skill(skill,text,provider,principal,available):
-        require_resource(principal,'object')
-        scope=skills.resolve_catalog(available,text,provider,skill)
-        with store.atomic():
-            skills.require_current(store,{'skill':skill})
-            draft=runtime.management.intake.save({'title':text[:80],'entry':'goal','portal_mode':'natural'},principal['id'])
-            flow=store.save('intake_flow',new_id('FLOW'),{
-                'demand_id':draft['id'],'state':'metadata_completed','query_mode':'metadata_skill',
-                'skill':skill,'skill_metadata':scope,'ai_provider':provider,
-                'created_by':principal['id'],'request_text':text,'field_bindings':[], 'steps':[],
-            },0,principal['id'],'完成 Skill 目录核对')
-        return metadata_skill_response(flow,principal,catalog(principal))
-
     @router.get('/overview')
     def overview(request:Request):
         principal=user(request);require_resource(principal,'overview');require_resource(principal,'demand')
@@ -826,8 +813,9 @@ def create_router(runtime, identity):
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:
             raise DomainError('请选择是否返回完整查询结果')
-        dataset=dataset or requests_complete_result(text)
-        if service_id and requested_steps(text):
+        dataset=dataset or (not service_id and requests_complete_result(text))
+        operations=requested_steps(text)
+        if service_id and operations-{'missing_report'}:
             raise DomainError('本次包含清洗步骤，请在数据服务中选择「自动选择」，平台会按目录安排清洗与查询。')
         selection=body.get('skill','none')
         trial=body.get('skill_trial',False)
@@ -835,10 +823,8 @@ def create_router(runtime, identity):
             raise DomainError('请选择有效的 Skill')
         if trial:
             skill_admin(request)
-        if service_id and (selection not in ('auto','none') or trial):
-            raise DomainError('手动选择 Skill 时，请将数据服务设为自动选择')
         selected=store.get('service',service_id) if service_id else None
-        if not service_id and not dataset and selection in ('none','auto') and not trial:
+        if not service_id and not dataset:
             exact=[item for item in store.list('service')
                    if (item.get('dataset_definition') or item.get('dataset_builtin'))
                    and item.get('lifecycle')=='published'
@@ -847,6 +833,18 @@ def create_router(runtime, identity):
             if len(exact)==1:
                 selected=exact[0]
                 service_id=selected['id']
+        fixed_dataset=bool(selected and (selected['id']==HBA1C_DATASET_SERVICE or selected.get('dataset_definition')))
+        if dataset and service_id and not fixed_dataset:
+            raise DomainError('此固定服务有自己的交付范围。返回完整匹配明细时，请选择按目录查询。')
+        tools=[] if fixed_dataset else available_tools(runtime,principal)
+        if service_id and not fixed_dataset and not any(tool['id']==service_id for tool in tools):
+            raise DomainError('所选服务当前不可用或超出账户范围，请重新选择',403)
+        skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
+                                     selection,trial=trial,fixed_dataset=fixed_dataset)
+        if service_id and 'missing_report' in operations:
+            from execution.skill_report import PROFILE_SKILLS
+            if not skill or skill['id'] not in PROFILE_SKILLS:
+                raise DomainError('查看服务结果的缺失值统计时，请选择数据体检或 Excel 科研交付。')
         if selected and selected['id']==HBA1C_DATASET_SERVICE:
             from execution.service_chain import validate_service_steps
             from management.intake.assistant_services import save_flow
@@ -864,7 +862,7 @@ def create_router(runtime, identity):
                 intent={'summary':'一行对应一次符合范围的就诊，保留没有同次有效 HbA1c 的就诊。',
                         'questions':[],'execution_preference':'review'}
                 flow=save_flow(runtime,text.strip(),principal['id'],None,intent,steps,[tool],None,(),None,
-                               requested_service_id=service_id)
+                               requested_service_id=service_id,skill=skill,template_parameters=params)
                 return {'flow':flow}
         if selected and selected.get('dataset_definition'):
             with store.atomic():
@@ -875,17 +873,11 @@ def create_router(runtime, identity):
                 info=dataset_metadata(shape,store,name=selected['name'],
                                       grain=selected['dataset_definition']['grain'],service=selected)
                 return {'flow':save_professional_flow(shape,principal,True,dataset_info=info,
-                            dataset_parameters=body.get('dataset_parameters',{}))}
-        if dataset and service_id:
-            raise DomainError('此固定服务有自己的交付范围。返回完整匹配明细时，请选择按目录查询。')
-        skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
-                                     selection if not service_id else 'none',trial=trial)
-        if skill and skill['id'] in skills.METADATA_SKILLS:
-            return await run_in_threadpool(run_metadata_skill,skill,text.strip(),body.get('provider'),principal,available)
+                            dataset_parameters=body.get('dataset_parameters',{}),skill=skill)}
         flow=await run_in_threadpool(prepare,runtime,text.strip(),principal['id'],available,
                                      provider=body.get('provider'),
                                      permission_context=query_permission_context(principal,available),
-                                     tools=available_tools(runtime,principal),requested_service_id=service_id,
+                                     tools=tools,requested_service_id=service_id,
                                      complete_dataset=dataset,skill=skill,
                                      template_parameters=body.get('template_parameters'))
         shape=flow.get('professional_preview') or {}
@@ -1021,7 +1013,7 @@ def create_router(runtime, identity):
             return {'flow':save_professional_flow(shape,principal,True,dataset_info=info)}
         return {'flow':save_professional_flow(shape,principal,allow_missing)}
 
-    def save_professional_flow(shape,principal,allow_missing=False,*,dataset_info=None,dataset_parameters=None):
+    def save_professional_flow(shape,principal,allow_missing=False,*,dataset_info=None,dataset_parameters=None,skill=None):
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date();end=today+timedelta(days=7)
         policy=workbench_policy(shape,allow_missing)
         definitions=FieldLibrary(store).confirmed()
@@ -1044,6 +1036,7 @@ def create_router(runtime, identity):
                    for oid in dict.fromkeys([t['id'] for t in shape['tables']]+shape['fields'])]
         flow=store.save('intake_flow',new_id('FLOW'),{'demand_id':demand['id'],'created_by':principal['id'],
             'request_text':title,'query_mode':'professional','draft':draft,'resources':resources,
+            **({'skill':skill} if skill else {}),
             **({'dataset_service':dataset_info,'dataset_parameters':dataset_parameters or {},
                 'requested_service_id':dataset_info['id']} if dataset_info else {}),
             'state':'waiting_manual_spec_confirmation','query_draft':shape['sql'],'field_bindings':[],
@@ -1136,7 +1129,8 @@ def create_router(runtime, identity):
 
     def automatic_allowed(flow, available):
         if (flow.get('dataset_service') or flow.get('custom_service')
-                or (flow.get('skill') or {}).get('trial')):
+                or (flow.get('skill') or {}).get('trial')
+                or (flow.get('skill') or {}).get('id') in skills.SKILLS):
             return False
         if flow.get('state') != 'waiting_manual_spec_confirmation':
             return False
@@ -1255,6 +1249,7 @@ def create_router(runtime, identity):
         with runtime.execution.lock, store.atomic():
             if store.require('intake_flow', flow['id'])['version'] != flow['version']:
                 raise DomainError('服务计划已变化，请刷新', 409)
+            skills.require_current(store, flow, principal)
             require_current_tools(flow, principal)
             demand = store.require('demand', flow['demand_id'])
             raw = (flow.get('draft') or {}).get('execution_constraints') or {}

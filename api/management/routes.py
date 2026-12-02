@@ -1101,14 +1101,17 @@ def create_router(runtime,identity):
                          'can_share':False}
         from management.catalog.imaging_delivery import image_columns
         from management.intake.skills import result_summary
+        from execution.skill_report import build_skill_report
         result=project_result(delivery['result'],user,grant.get('min_group_size',5),
                               calculation=plan.get('execution_policy',{}).get('calculation'))
         summary=result_summary(flow,result)
+        report=build_skill_report(flow,result,user)
         return {'flow':flow,'delivery_id':delivery['id'],
                 'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
                 **permissions,
                 'result':result,
                 **({'skill_summary':summary} if summary is not None else {}),
+                **({'skill_report':report} if report is not None else {}),
                 'issued_at':delivery['receipt']['issued_at'],'expires_at':delivery['receipt']['expires_at'],
                 'checks':delivery['receipt']['checks']}
 

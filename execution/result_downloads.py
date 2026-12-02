@@ -5,6 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from execution.security.control import timestamp
+from execution.skill_report import build_skill_report
 from execution.security.output_policy import field_classification, policy_for
 from management.catalog.cohort_coverage import COVERAGE_SERVICE
 from management.catalog.openalex import SERVICES as OPENALEX_SERVICES
@@ -90,6 +91,13 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
     summary = result_summary(flow, result)
     if summary is not None:
         delivery = {**delivery,'skill_summary':summary}
+    if not anonymous:
+        report = build_skill_report(flow, result, principal)
+        if report is not None:
+            delivery = {**delivery, 'skill_report': {
+                **report, 'flow_id': flow_id,
+                'plan_version': plan['version'], 'issued_at': delivery['receipt']['issued_at'],
+            }}
     return delivery, result, labels
 
 

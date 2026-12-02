@@ -194,7 +194,8 @@ function reviseAsk(f){
  }
  const text=(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0];
  go('ask',null,{text,serviceId:f.dataset_service?.id||f.requested_service_id||'',
-  dataset:Boolean(f.dataset_service),parameters:f.dataset_parameters||{},skill:f.skill?.id||'auto',skillTrial:f.skill?.trial});
+  dataset:Boolean(f.dataset_service&&!f.dataset_service.id),parameters:f.dataset_parameters||{},
+  skill:f.skill?.id||'auto',skillTrial:f.skill?.trial});
 }
 function ask(initial='',initialService='',datasetDraft={}){
  const enabled=allowed('demand.create'),generation=routeGeneration;
@@ -219,7 +220,6 @@ function ask(initial='',initialService='',datasetDraft={}){
      </select>
      <small id="query-skill-status" role="status">加载可用 Skill…</small>
     </div><div id="dataset-parameters" class="dataset-parameters" hidden></div>
-    <label id="dataset-option" class="mini-check"><input type="checkbox" id="ask-dataset" ${datasetDraft.dataset?'checked':''}>返回完整结果</label>
     <small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
@@ -245,41 +245,42 @@ function ask(initial='',initialService='',datasetDraft={}){
  let parameterService='';
  const skillSelect=$('#query-skill'),skillStatus=$('#query-skill-status');
  const skillChoice=datasetDraft.skill||'auto',skillTrial=datasetDraft.skillTrial===true;
- let skillsReady=false,skillOptions=new Map();
+ let skillsLoading=enabled,skillsReady=false,skillOptions=new Map();
  function updateSkill(){
   if(!skillSelect)return;
-  skillSelect.disabled=Boolean(selectedService)||!skillsReady||skillTrial;
+  skillSelect.disabled=!skillsReady||skillTrial;
   const selected=skillOptions.get(skillSelect.value);
-  skillStatus.textContent=selectedService?'已指定数据服务':selected
+  skillStatus.textContent=selected
    ?(skillTrial?'试运行 · ':'')+'v'+selected.version+' · '+selected.description
+   :skillTrial?'所选草稿已变化，请在数据服务重新开始试运行。'
    :skillsReady?'':'目前只能使用普通查询。';
  }
  if(enabled){
   skillSelect.onchange=updateSkill;
-  serviceSelect.addEventListener('change',()=>queueMicrotask(updateSkill));
   api('/api/portal/skills').then(data=>{
    if(generation!==routeGeneration)return;
    skillOptions=new Map(data.skills.map(item=>[item.id,skillTrial&&item.id===skillChoice?item.draft:item]).filter(([,item])=>item));
    for(const [id,item] of skillOptions)skillSelect.add(new Option(item.name,id));
-   if(skillTrial&&!skillOptions.has(skillChoice)){
-    skillStatus.textContent='所选草稿已变化，请在数据服务重新开始试运行。';
-    return;
-   }
+   if(skillTrial&&!skillOptions.has(skillChoice))return;
    skillSelect.value=skillOptions.has(skillChoice)||skillChoice==='none'?skillChoice:'auto';
    skillsReady=true;
-   updateSkill();
   }).catch(()=>{
    if(generation!==routeGeneration)return;
    skillSelect.value='none';
+  }).finally(()=>{
+   if(generation!==routeGeneration)return;
+   skillsLoading=false;
    updateSkill();
+   updateSubmission();
   });
  }
  const parametersByService=new Map(initialService?[[initialService,datasetDraft.parameters||{}]]:[]);
  const currentTool=()=>toolsById.get(selectedService);
  const isDatasetTool=()=>currentTool()?.dataset_service===true;
+ const useFullResult=()=>isDatasetTool()||(!selectedService&&datasetDraft.dataset===true);
  const updateSubmission=()=>{
   providerSelect.disabled=!enabled||!providerConfigured;
-  submit.disabled=!enabled||(!isDatasetTool()&&!providerConfigured);
+  submit.disabled=!enabled||skillsLoading||(skillTrial&&!skillsReady)||(!isDatasetTool()&&!providerConfigured);
  };
  const missingFields=tool=>(tool?.required_placeholders||[]).filter(token=>question.value.includes(token));
  const showServiceStatus=message=>{
@@ -323,7 +324,6 @@ function ask(initial='',initialService='',datasetDraft={}){
    for(const selector of ['#ask-model-picker','#voice-input','#voice-dictation','#ask-voice-feedback','.examples']){
     const element=$(selector);if(element)element.hidden=fixed;
    }
-   $('#dataset-option').hidden=Boolean(selectedService);
    if(fixed||!question.value.trim()||question.value===insertedTemplate){
     insertedTemplate=tool?.template||(fixed?tool.name:'');
     question.value=insertedTemplate;
@@ -333,7 +333,7 @@ function ask(initial='',initialService='',datasetDraft={}){
    serviceHint.hidden=!serviceHint.textContent;
    serviceTemplate.hidden=fixed||!tool?.template;
    question.removeAttribute('aria-invalid');
-   submit.innerHTML=(fixed||$('#ask-dataset').checked&&!selectedService?'核对完整结果范围':'开始查询')+' '+icon('send');
+   submit.innerHTML=(useFullResult()?'核对完整结果范围':'开始查询')+' '+icon('send');
    updateSubmission();
   };
   const showServiceOptions=(tools,message='')=>{
@@ -364,7 +364,6 @@ function ask(initial='',initialService='',datasetDraft={}){
   };
   question.addEventListener('input',clearServiceValidation);
   for(const id of ['#voice-input','#voice-dictation'])$(id)?.addEventListener('click',()=>editor.close(),true);
-  $('#ask-dataset').onchange=()=>{submit.innerHTML=($('#ask-dataset').checked?'核对完整结果范围':'开始查询')+' '+icon('send');};
   api('/api/portal/services').then(data=>showServiceOptions(
     (data.query_tools||[]).filter(tool=>!tool.dataset_service||tool.id===initialService)))
    .catch(()=>showServiceOptions([],'暂时无法读取服务，可用自动选择提交。'));
@@ -375,7 +374,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
   const text=question.value.trim(),provider=providerSelect.value,fixed=isDatasetTool();
-  if(!enabled||!text||(!fixed&&!providerConfigured))return;
+  if(!enabled||!text||skillsLoading||(!fixed&&!providerConfigured))return;
   if(skillTrial&&!skillsReady){
    showServiceStatus('当前无法读取所选草稿，请从数据服务重新关联。');
    return;
@@ -394,7 +393,7 @@ function ask(initial='',initialService='',datasetDraft={}){
    return;
   }
   task($('#ask-submit'),async()=>{
-   const dataset=fixed||(!selectedService&&$('#ask-dataset')?.checked===true);
+   const dataset=useFullResult();
    const datasetParameters=fixed?Object.fromEntries([...parameterFields.querySelectorAll('input')]
     .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
    $('#ask-error').innerHTML=loading(fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
@@ -402,7 +401,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     const parameters=fixed?{dataset_parameters:datasetParameters}:{provider,
      ...(editor.isCurrent()?{template_parameters:editor.parameters()}:{})};
     const response=await api('/api/portal/queries',{text,...parameters,
-     skill:selectedService||!skillsReady?'none':skillSelect.value,...(skillTrial?{skill_trial:true}:{}),
+     skill:skillsReady?skillSelect.value:'none',...(skillTrial?{skill_trial:true}:{}),
      auto_execute:!dataset&&!skillTrial,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
     captureAutoExecutionError(response);
@@ -658,6 +657,8 @@ function skillMetadata(f){
     :'<p>在当前可见目录内未找到可执行的已登记路径。</p>'}</div>`).join('')}`;
 }
 
+const researchSkillIds = new Set(['data-quality', 'scientific-visualization', 'xlsx']);
+
 function skillPlan(f){
  if(!f.skill)return '';
  const shape=f.professional_preview;
@@ -671,14 +672,17 @@ function skillPlan(f){
   ...(shape.cleaning?.length?['处理已确认的清洗规则']:[]),
   ...(shape.distinct?['按全部输出字段去重']:[]),
   ...(groups.length?['按 '+groups.map(fieldLabel).join('、')+' 从完整交付明细汇总']:[]),
+  ...(researchSkillIds.has(f.skill.id) ? f.skill.steps.slice(2) : []),
   '按权限交付',
- ]:[];
+ ]:isAssistantService(f)&&researchSkillIds.has(f.skill.id)
+  ?['核对数据服务与查询条件','执行已选数据服务',...f.skill.steps.slice(2)]
+  :[];
  return `<div class="notice operation-summary"><strong>${esc(f.skill.name)} · v${esc(f.skill.version)}${f.skill.trial?' · 试运行':''}</strong>
   ${steps.length?`<details class="details"><summary>${steps.length} 个步骤${status?' · '+status:''}</summary>
    <ol>${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>
    ${typeof elapsed==='number'?`<p>执行耗时 ${elapsed>=1000?(elapsed/1000).toFixed(2)+' 秒':elapsed+' 毫秒'}</p>`:''}
    </details>`:''}
-  ${f.skill.trial&&['metadata_completed','query_completed'].includes(f.state)
+  ${f.skill.trial&&researchSkillIds.has(f.skill.id)&&f.state==='query_completed'
     ?`<p><a href="/user/services?view=skills&amp;skill=${encodeURIComponent(f.skill.id)}&amp;tested=${encodeURIComponent(f.id)}">返回发布该草稿</a></p>`:''}</div>`;
 }
 
@@ -1034,6 +1038,35 @@ async function viewImage(column,key){
  await read(info.initial);
 }
 
+function renderSkillReport(report, label) {
+ if (!report) return '';
+ const {row_count: rowCount, profile, charts} = report;
+ const scope = '根据本次交付的 ' + rowCount + ' 条记录计算。';
+ const profileRows = profile?.map(field => {
+  const rate = rowCount ? (100 * field.missing / rowCount).toFixed(1) + '%' : '—';
+  return `<tr><th scope="row">${esc(label(field.column))}</th><td>${esc(field.missing)}</td>
+   <td>${esc(rate)}</td><td>${esc(field.distinct ?? '—')}</td>
+   <td>${esc(field.min ?? '—')}</td><td>${esc(field.max ?? '—')}</td></tr>`;
+ }).join('');
+ const figures = charts?.map(chart => `<figure class="skill-distribution">
+  <figcaption>${esc(label(chart.column))} · ${esc(chart.numeric_count)} 个有效数值</figcaption>
+  <ul>${chart.bins.map(bin => `<li><span>${esc(bin.label)}</span>
+   <meter min="0" max="${esc(chart.numeric_count)}" value="${esc(bin.count)}" aria-label="${esc(bin.label)}"></meter>
+   <span>${esc(bin.count)}</span></li>`).join('')}</ul>
+ </figure>`).join('');
+ return `
+  ${profile ? `<section class="panel result-panel" aria-labelledby="skill-profile-title">
+   <div class="result-head"><div><h2 id="skill-profile-title">数据体检</h2><small>${esc(scope)}</small></div></div>
+   <div class="table-scroll"><table class="result-table"><thead><tr>
+    <th>字段</th><th>缺失数</th><th>缺失率</th><th>不同值数量</th><th>最小值</th><th>最大值</th>
+   </tr></thead><tbody>${profileRows}</tbody></table></div>
+  </section>` : ''}
+  ${charts ? `<section class="panel result-panel" aria-labelledby="skill-chart-title">
+   <div class="result-head"><div><h2 id="skill-chart-title">数值分布</h2><small>${esc(scope)} 横条表示区间内的记录数。</small></div></div>
+   ${figures || '<p class="empty">本次结果没有可绘图的纯数值字段。</p>'}
+  </section>` : ''}`;
+}
+
 function renderResult(){
  const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];
  const imageColumn=['slice_key','series_key'].find(name=>(delivery.image_columns||[]).includes(name)&&columns.includes(name));
@@ -1124,6 +1157,7 @@ function renderResult(){
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
     ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
    </div></div>
+  ${flow.skill?.id==='xlsx'&&delivery.can_download!==true?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${reports.length?`<div class="result-sources"><strong>本次交付结果的质量检查</strong>${reports.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${snapshotLines.length?`<div class="result-sources">${snapshotLines.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -1137,7 +1171,7 @@ function renderResult(){
   ${datasetColumns.length?`<details class="details dataset-dictionary"><summary>查看字段说明</summary><ul>${datasetColumns.map(item=>
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
-  ${summaryHtml}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${summaryHtml}${renderSkillReport(delivery.skill_report, resultLabel)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
   ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
  function paint(){

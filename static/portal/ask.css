@@ -36,7 +36,6 @@
 .qj-ask .composer small, .qj-ask :is(.voice-status,.hint) {
   color: var(--qj-muted); font: 400 var(--qj-size-meta)/1.55 var(--qj-font-ui);
 }
-.qj-ask .composer-options .mini-check {margin: 0}
 .qj-ask :is(.dataset-parameters,.voice-candidate-list) {display: grid; gap: 9px}
 .qj-ask .dataset-parameters {grid-template-columns: repeat(auto-fit,minmax(min(100%,150px),1fr))}
 .qj-ask .dataset-parameters label, .qj-ask .voice-candidate-list label {display: grid; gap: 4px; min-width: 0}

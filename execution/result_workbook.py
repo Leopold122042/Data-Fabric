@@ -1,4 +1,4 @@
-"""Serialize a projected query result to one Excel worksheet."""
+"""Serialize projected query results and their authorized workbook summaries."""
 
 from collections import Counter
 from collections.abc import Mapping
@@ -27,7 +27,7 @@ def _write_cell(cell, value):
         raise DomainError('结果包含无法写入 Excel 的值', 422)
 
 
-def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None, summary=None) -> bytes:
+def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None, summary=None, report=None) -> bytes:
     """Encode the table already projected for the caller's account."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -118,6 +118,64 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
                 if row_index == 1:
                     cell.font = heading_font
                     cell.fill = heading_fill
+    if report is not None:
+        add_skill_sheets(workbook, report, header)
     with BytesIO() as output:
         workbook.save(output)
         return output.getvalue()
+
+
+def add_skill_sheets(workbook, report, header):
+    from openpyxl.chart import BarChart, Reference
+
+    if report['profile'] is not None:
+        sheet = workbook.create_sheet('数据体检')
+        sheet.freeze_panes = 'A2'
+        headings = ('字段', '缺失数', '缺失率', '不同值数量', '有效数值数', '最小值', '最大值')
+        for index, title in enumerate(headings, 1):
+            _write_cell(sheet.cell(1, index), title)
+        row_count = report['row_count']
+        for index, field in enumerate(report['profile'], 2):
+            ratio = field['missing'] / row_count if row_count else None
+            values = (header(field['column']), field['missing'], ratio, field['distinct'],
+                      field['numeric_count'], field['min'], field['max'])
+            for column, value in enumerate(values, 1):
+                _write_cell(sheet.cell(index, column), value)
+            sheet.cell(index, 3).number_format = '0.0%'
+
+    if report['charts']:
+        sheet = workbook.create_sheet('数值分布')
+        sheet.column_dimensions['A'].width = 35
+        start = 1
+        for distribution in report['charts']:
+            name = header(distribution['column'])
+            _write_cell(sheet.cell(start, 1), name)
+            _write_cell(sheet.cell(start + 1, 1), '数值区间')
+            _write_cell(sheet.cell(start + 1, 2), '记录数')
+            for index, bucket in enumerate(distribution['bins'], start + 2):
+                _write_cell(sheet.cell(index, 1), bucket['label'])
+                _write_cell(sheet.cell(index, 2), bucket['count'])
+            end = start + 1 + len(distribution['bins'])
+            chart = BarChart()
+            chart.title = name
+            chart.x_axis.title = '数值区间'
+            chart.y_axis.title = '记录数'
+            chart.legend = None
+            chart.add_data(Reference(sheet, min_col=2, min_row=start + 1, max_row=end), titles_from_data=True)
+            chart.set_categories(Reference(sheet, min_col=1, min_row=start + 2, max_row=end))
+            sheet.add_chart(chart, f'D{start}')
+            start = max(start + 18, end + 2)
+
+    notes = workbook['取数说明'] if '取数说明' in workbook else workbook.create_sheet('取数说明')
+    if notes.max_row == 1 and notes.cell(1, 1).value is None:
+        _write_cell(notes.cell(1, 1), '项目')
+        _write_cell(notes.cell(1, 2), '内容')
+        notes.column_dimensions['A'].width = 22
+        notes.column_dimensions['B'].width = 56
+    for row, (key, value) in enumerate((
+        ('Skill', report['skill_name']), ('Skill 版本', report['skill_version']),
+        ('查询编号', report['flow_id']), ('执行方案版本', report['plan_version']),
+        ('交付时间', report['issued_at']), ('本次交付记录数', report['row_count']),
+    ), notes.max_row + 1):
+        _write_cell(notes.cell(row, 1), key)
+        _write_cell(notes.cell(row, 2), value)

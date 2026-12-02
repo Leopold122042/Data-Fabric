@@ -3,13 +3,13 @@
 Natural language never goes through the legacy person/attribute regex planner.
 The model sees metadata only; identifiers and operations are compiled locally.
 """
-import json
 import re
 import unicodedata
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from platform_core.storage import DomainError, new_id
-from management.intake.ollama import IntakeLLM
+from management.intake.ollama import IntakeLLM, ModelContextTooLong
+from management.intake.prompt_context import fit_catalog, fit_tools, normalized, prompt_json, prompt_size
 from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import (DIABETES_COUNTS, DIAGNOSIS, DIABETES_SCOPES,
     DIABETES_AGE, DIABETES_AGE_OUTPUTS, DORIS_PEOPLE, SUMMARY_TABLES, person_identifier, person_role)
@@ -143,30 +143,69 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
             # Some local backends cannot emit this composed schema. The compiler
             # applies the identical whitelist and type checks to plain JSON.
             schema = None
-    if skill:
+    if skill and requested_service_id:
+        prompt += ('\n平台会对授权的服务结果应用已选 Skill。解析服务计划时保留用户要求的服务参数和结果列，'
+                   '体检、出图或 Excel 交付由平台在服务完成后处理，无需把这些操作写成服务步骤。\n')
+    elif skill:
         prompt += ('\nworkflow 是本次所选 Skill 的业务指引，只能使用目录和既有操作，所有约束仍然适用。'
-                   '保持原请求和已经确认的条件。若同时需要完整明细与分组统计，selection=records，保持全部输出和条件，'
+                   '保持原请求和已经确认的条件。')
+        model_tools['workflow']={key:skill[key] for key in ('name','description','instructions')}
+    if not requested_service_id and includes_workbook_summary(skill):
+        prompt += ('若同时需要完整明细与分组统计，selection=records，保持全部输出和条件，'
                    '另填 delivery_summary={"groups":["表.已输出分组字段"]}；可加 distinct_field 指定已输出的去重计数字段。'
                    '仅要求汇总时沿用 analysis。所需汇总字段未在明细中指定且有歧义时用 questions 询问；'
                    '不得以单独统计替代用户明确要求的完整明细。\n')
         schema = {**schema,'properties':{**schema['properties'],'delivery_summary':{
             'type':'object','required':['groups'],'additionalProperties':False,
             'properties':{'groups':{'type':'array','maxItems':3,'items':{'type':'string'}},'distinct_field':{'type':'string'}}}}}
-        model_tools['workflow']={key:skill[key] for key in ('name','description','instructions')}
     if custom_run:
         prompt += ('\n本次是自定义服务的方案预览。业务说明中已经明确填写的字段、编码、时间和筛选值直接进入方案。'
                    '用户会在方案页面核对后执行。只对缺失或有多个可行匹配、会改变交付结果的条件提问。'
                    '本次调用补充的筛选条件与已保存的业务说明同时应用。\n')
-    result = client.complete_json([
-        {'role': 'system', 'content': prompt},
-        {'role': 'user', 'content': json.dumps({'request': text, 'catalog': metadata,
-         'today':datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat(),'timezone':'Asia/Shanghai',
-         'permission_context':permission_context or {},'clarifications':clarifications,
-         'diagnosis_scopes':model_diagnosis_scopes(text),
-         'validation_feedback': correction, **model_tools}, ensure_ascii=False, separators=(',', ':'))}],
-        schema=schema,
-        options={'temperature':0,'num_ctx':12288 if tools else 8192,'num_predict':1600 if tools else 2400,
-                 'think':False})
+    context = {'request': text, 'catalog': metadata,
+        'today': datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat(), 'timezone': 'Asia/Shanghai',
+        'permission_context': permission_context or {}, 'clarifications': clarifications,
+        'diagnosis_scopes': model_diagnosis_scopes(text), 'validation_feedback': correction, **model_tools}
+    local = getattr(client, 'provider', None) == 'ollama'
+    options = {'temperature': 0, 'num_ctx': 12288 if local or tools else 8192,
+               'num_predict': 1600 if tools else 2400, 'think': False}
+    if local:
+        context['permission_context'] = {key: value for key, value in context['permission_context'].items()
+                                         if key != 'allowed_tables'}
+        prompt += ('\n目录只列出本次需求优先候选。候选不够时请说明未匹配的具体字段或服务，'
+                   '避免据此断言数据不存在或推断权限。建议字段引用以 ref 为准。\n')
+        query = normalized('\n'.join([text, *(item['answer'] for item in clarifications)]))
+        optional_tools = model_tools.get('registered_tools', []) if not requested_service_id else []
+        fixed = {**context, 'catalog': []}
+        if optional_tools:
+            fixed['registered_tools'] = []
+        # This byte budget estimates tokens conservatively for structured metadata.
+        # Reserve generation space and retry smaller if the model tokenizer disagrees.
+        budget = ((options['num_ctx'] - options['num_predict'] - 512) * 3
+                  - len(prompt.encode('utf-8')) - prompt_size(fixed))
+        previous = None
+        for attempt in range(2):
+            prepared = dict(fixed)
+            if optional_tools:
+                tool_budget = budget // 2 if metadata else budget
+                prepared['registered_tools'] = fit_tools(optional_tools, query, tool_budget)
+            tool_size = prompt_size(prepared['registered_tools']) - 2 if optional_tools else 0
+            prepared['catalog'] = fit_catalog(metadata, catalog, query, budget - tool_size)
+            content = prompt_json(prepared)
+            if content == previous:
+                raise ModelContextTooLong()
+            try:
+                result = client.complete_json([{'role': 'system', 'content': prompt},
+                                               {'role': 'user', 'content': content}], schema=schema, options=options)
+                break
+            except ModelContextTooLong:
+                if attempt == 1:
+                    raise
+                previous = content
+                budget = max(0, budget * 2 // 3)
+    else:
+        result = client.complete_json([{'role': 'system', 'content': prompt},
+                                       {'role': 'user', 'content': prompt_json(context)}], schema=schema, options=options)
     if not isinstance(result, dict): raise DomainError('模型查询意图必须为对象', 502)
     if selected_schema:
         if result.get('operation')=='services':
@@ -179,6 +218,10 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
     guidance=result.get('guidance')
     result['guidance']=guidance.strip()[:800] if isinstance(guidance,str) else ''
     return result
+
+
+def includes_workbook_summary(skill):
+    return skill is not None and skill['id'] not in ('data-quality', 'scientific-visualization')
 
 
 class JoinPathChoice(DomainError):
@@ -722,7 +765,7 @@ def try_link_resolution(intent, store, visible_tables):
     return intent,None
 
 
-def with_result_distinct(intent, text, clarifications, complete_dataset):
+def with_result_distinct(intent, text, clarifications, preserve_grain):
     """Apply the output grain consistently to model plans and confirmed choices."""
     if intent.get('selection') in ('count','count_people','analysis') or 'analysis' in intent:
         return intent
@@ -731,8 +774,7 @@ def with_result_distinct(intent, text, clarifications, complete_dataset):
             return {**intent,'distinct':False}
         if re.search(r'去重|去掉重复|去除重复|删除重复|合并(?:相同|重复)(?:行|记录)',wording):
             return {**intent,'distinct':True}
-    # An explicitly requested complete dataset preserves its source grain.
-    return {**intent,'distinct':not complete_dataset or 'clean' in requested_steps(text)}
+    return {**intent,'distinct':not preserve_grain or 'clean' in requested_steps(text)}
 
 
 def legacy_diabetes_choice(flow, catalog):
@@ -819,13 +861,15 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             complete_dataset=False, custom_service=None, skill=None, template_parameters=None):
     from management.intake.assistant_services import PLAN_ROUTE_KEY, PLAN_ROUTE_LABELS, PlanRouteConflict
 
-    from management.intake.skills import definition, summary_config
+    from management.intake.skills import SKILLS, definition, summary_config
 
     store=runtime.management.store
     if skill is None and existing and existing.get('skill'):
         current=existing['skill']
-        skill=definition(store,current['id'],trial=current['trial'])
+        skill=definition(store,current['id'],trial=current['trial'],existing=True)
     custom_service=custom_service or (existing or {}).get('custom_service')
+    report_skill = skill is not None and skill['id'] in SKILLS
+    workbook_summary = includes_workbook_summary(skill)
     complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service')) or bool(skill and skill['id']=='export')
     requested_service_id=requested_service_id or (existing or {}).get('requested_service_id')
     template_parameters = (existing or {}).get('template_parameters', {}) if template_parameters is None else template_parameters
@@ -897,8 +941,10 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     if selected_intent is not None:
         if not any(table['name'].casefold()==str(selected_intent.get('entity')).casefold() for table in catalog):
             raise DomainError('当前账户可用目录已变化，请重新发起这项统计。',409)
-        complete_dataset=complete_dataset or bool(skill and selected_intent.get('delivery_summary') is not None)
-        intent=with_result_distinct(named_projection(selected_intent,text,catalog),text,clarifications,complete_dataset)
+        if not workbook_summary:
+            selected_intent = {key: value for key, value in selected_intent.items() if key != 'delivery_summary'}
+        complete_dataset=complete_dataset or selected_intent.get('delivery_summary') is not None
+        intent=with_result_distinct(named_projection(selected_intent,text,catalog),text,clarifications,complete_dataset or report_skill)
         intent=with_requested_cleaning(intent,text,clarifications)
         try:
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
@@ -960,7 +1006,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                         intent['execution_preference']='review'
                     return save_flow(runtime,text,actor,client,intent,steps,tools,existing,clarifications,recorded_by,
                                      requested_service_id=requested_service_id, complete_dataset=complete_dataset,
-                                     custom_service=custom_service, template_parameters=template_parameters)
+                                     custom_service=custom_service, template_parameters=template_parameters,skill=skill)
                 if intent.pop('service_steps', None):
                     raise PlanRouteConflict()
                 if force_route and (not skill or selected_route):
@@ -968,10 +1014,10 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                 if 'analysis' in intent:
                     from management.intake.analysis import normalize_analysis_intent
                     intent=normalize_analysis_intent(intent)
-                planned_complete=complete_dataset or bool(skill and intent.get('delivery_summary') is not None)
-                if not skill:
+                if not workbook_summary:
                     intent.pop('delivery_summary',None)
-                intent=with_result_distinct(named_projection(intent,text,option_catalog),text,clarifications,planned_complete)
+                planned_complete=complete_dataset or intent.get('delivery_summary') is not None
+                intent=with_result_distinct(named_projection(intent,text,option_catalog),text,clarifications,planned_complete or report_skill)
                 intent=with_requested_cleaning(intent,text,clarifications)
                 if str(intent.get('entity','')).casefold() in fixed_cohort_tables:
                     raise DomainError('当前规划引用了固定诊断范围的预汇总视图。请使用目录中的诊断明细字段及人员关联，并保留实际诊断和其他筛选。')
@@ -1027,6 +1073,8 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                         '这份草案同时包含服务和字段查询。请选一种方式重新生成完整计划。')
                     shape=None
                     break
+            except ModelContextTooLong:
+                raise
             except DomainError as exc:
                 if exc.status in (503,504) or (exc.status==502 and attempt==1):raise
                 feedback=str(exc)
@@ -1085,7 +1133,8 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                   '尚未执行查询；仅凭目录结果无法区分权限范围外与字段未登记。')
     summary=summary_config(intent,shape) if skill and shape else None
     now=datetime.now(ZoneInfo('Asia/Shanghai')).date();end=now+timedelta(days=7)
-    policy=workbench_policy(shape,allow_missing=complete_dataset) if shape else None
+    allow_missing = complete_dataset or report_skill
+    policy=workbench_policy(shape,allow_missing=allow_missing) if shape else None
     dataset_info=None
     if complete_dataset:
         from management.services.datasets import dataset_metadata
@@ -1097,7 +1146,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     draft={'title':text.split('\n')[0][:80],'entry':'goal','object_scope':intent['summary'],
         'time_start':now.isoformat(),'time_end':end.isoformat(),'deadline':end.isoformat(),
         'purpose':'交付完整查询结果' if complete_dataset else '按用户需求查询数据',
-        'quality':'完整率' if complete_dataset or (shape and (shape.get('analysis_columns') or shape.get('cleaning'))) else '完整',
+        'quality':'完整率' if allow_missing or (shape and (shape.get('analysis_columns') or shape.get('cleaning'))) else '完整',
         'delivery':'汇总' if shape and shape.get('calculation') else '对象级',
         'execution_constraints':policy,'cost':'','attachments':[],'service_ids':[],
         'query_draft':shape['sql'] if shape else None}

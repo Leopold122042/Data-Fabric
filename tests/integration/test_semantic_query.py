@@ -823,7 +823,8 @@ class SemanticQueryTest(PortalTest):
         validation = self.post('/api/management/services/'+HBA1C_DATASET_SERVICE+'/validate',{})
         self.assertTrue(validation['passed'],validation['checks'])
         self.assertNotIn('rows',validation)
-        request = {'text': '生成 2025 年内科就诊的 HbA1c 数据集', 'service_id': HBA1C_DATASET_SERVICE,
+        request = {'text': '生成 2025 年内科就诊的 HbA1c 数据集并绘制分布图', 'service_id': HBA1C_DATASET_SERVICE,
+                   'skill': 'auto', 'auto_execute': True,
                    'dataset_parameters': {'start_date':'2025-01-01','end_date':'2025-12-31','department':'内科'}}
         denied = self.client.post('/api/portal/queries',json=request,headers={'X-Demo-Role':'requester'})
         self.assertEqual(denied.status_code,403)
@@ -832,6 +833,8 @@ class SemanticQueryTest(PortalTest):
             model.assert_not_called()
         self.assertEqual(preview['state'],'waiting_manual_spec_confirmation')
         self.assertNotIn('job_id',preview)
+        self.assertEqual(preview['requested_service_id'],HBA1C_DATASET_SERVICE)
+        self.assertEqual((preview['skill']['id'],preview['skill']['version']),('scientific-visualization',1))
         url = '/api/portal/queries/' + preview['id']
         flow = self.post(url+'/execute',{'confirmed':True,'expected_version':preview['version']})['flow']
         plan = self.e.get(flow['execution_plan_id'],flow['execution_plan_version'])
@@ -842,13 +845,18 @@ class SemanticQueryTest(PortalTest):
         job = self.e.run(self.e.store.require('job',flow['job_id']))
         self.assertEqual(job['state'],'success',job.get('error'))
         self.client.get(url,headers={'X-Demo-Role':'platform'})
-        result = self.post(url+'/result',{})['result']
+        delivery = self.post(url+'/result',{})
+        result = delivery['result']
         self.assertEqual(result['notice'],'完整数据集')
         self.assertEqual(result['columns'],['admission_time','dept','has_result','value_num','unit'])
         self.assertEqual(len(result['rows']),12)
         self.assertEqual(sum(row[2] for row in result['rows']),6)
         self.assertEqual(result['rows'][0],['2025-06-01','内科',True,5.0,'%'])
         self.assertEqual(result['rows'][7],['2025-06-01','内科',False,None,None])
+        chart = next(item for item in delivery['skill_report']['charts'] if item['column']=='value_num')
+        self.assertEqual(sum(bucket['count'] for bucket in chart['bins']),6)
+        self.assertFalse(delivery['can_download'])
+        self.assertFalse(delivery['can_share'])
 
     def test_hba1c_dataset_refuses_partial_delivery_over_row_budget(self):
         from contracts.execution.constraints import QUERY_MAX_ROWS

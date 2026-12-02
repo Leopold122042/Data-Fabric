@@ -367,7 +367,8 @@ def validate_proposal(intent, tools, request_text='', clarifications=(), templat
 
 
 def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clarifications, recorded_by,
-              *, requested_service_id=None, complete_dataset=False, custom_service=None, template_parameters=None):
+              *, requested_service_id=None, complete_dataset=False, custom_service=None, template_parameters=None,
+              skill=None):
     from execution.service_chain import service_chain_delivery
     from management.intake.semantic_query import decision_key
 
@@ -450,6 +451,7 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
         demand = runtime.management.intake.save(body, writer)
         data = {
             'demand_id': demand['id'], 'created_by': actor, 'request_text': text, 'query_mode': 'assistant_service',
+            **({'skill': skill} if skill else {}),
             **({'template_parameters': template_parameters} if template_parameters else {}),
             **({'requested_service_id': requested_service_id} if requested_service_id else {}),
             **({'custom_service': custom_service} if custom_service else {}),
@@ -471,7 +473,7 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
                                    'missing_values':'保留所有入组就诊，未匹配到有效检验时数值与单位留空。'},
                 'dataset_parameters':steps[0]['params']}
                if dataset else {'dataset_service':{'name':'科研查询数据集'}} if complete_dataset else {}),
-            'execution_preference': 'review' if intent.get('execution_preference') == 'review' else None,
+            'execution_preference': 'review' if skill or intent.get('execution_preference') == 'review' else None,
             'assistant_plan': {'summary': summary, 'steps': preview_steps, 'output_mode': mode},
             'service_versions': {sid: tool_index[sid]['version'] for sid in service_ids},
             'draft': draft, 'resources': [store.require('object', oid) for oid in sources],

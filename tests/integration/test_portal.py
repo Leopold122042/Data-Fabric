@@ -200,8 +200,15 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(published_card['description'], change['description'])
         self.assertEqual(service['description'], '用于复现观测值')
         query = self.post('/api/portal/queries', {'text': '运行观测数据集', 'service_id': service['id'],
+                                                  'skill': 'data-quality',
                                                   'dataset_parameters': {'p1': 'B'}, 'auto_execute': True})['flow']
-        self.assertEqual(run(query)['result']['rows'], [['2026-01-04', 4.0]])
+        self.assertEqual(query['requested_service_id'],service['id'])
+        self.assertEqual(query['skill']['id'],'data-quality')
+        self.assertNotIn('job_id',query)
+        delivered = run(query)
+        self.assertEqual(delivered['result']['rows'], [['2026-01-04', 4.0]])
+        summary = next(field for field in delivered['skill_report']['profile'] if field['column']=='value')
+        self.assertEqual((summary['numeric_count'], summary['min'], summary['max']),(1,4,4))
 
     def test_natural_language_dataset_keeps_all_rows_and_waits_for_confirmation(self):
         intent = {'summary':'获取 A 组的全部观测值', 'entity':'observations','selection':'records',

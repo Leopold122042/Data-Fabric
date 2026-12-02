@@ -1,0 +1,54 @@
+import json
+import unittest
+from io import BytesIO
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from management.intake.ollama import IntakeLLM
+from management.intake.semantic_query import interpret
+from management.intake.skills import built_in
+
+
+class OllamaPromptContextTest(unittest.TestCase):
+    def test_large_catalog_sends_relevant_fields_and_retries_smaller(self):
+        catalog = [{
+            'name': f'archive_{i}', 'label': '归档', 'source': 'archive',
+            'fields': [{'name': f'field_{j}', 'label': '历史业务备注',
+                        'definition': '过往业务活动的详细附加说明。' * 40} for j in range(16)],
+        } for i in range(85)]
+        catalog.append({'name': 'actual_vitals', 'label': '就诊体征', 'source': 'iot', 'connected': True, 'fields': [
+            {'name': 'temp', 'label': '测得温度', 'aliases': ['体温']},
+            {'name': 'recorded_on', 'label': '测量日期', 'type': 'date'},
+        ]})
+        question = '绘制体温分布，按测量日期筛选'
+        confirmed = [{'question': '哪个时间范围？', 'answer': '仅查询 2026 年 1 月'}]
+        payloads = []
+
+        def response(request, **kwargs):
+            payloads.append(json.loads(request.data))
+            if len(payloads) == 1:
+                raise HTTPError(request.full_url, 400, 'Bad Request', None, BytesIO(
+                    b'{"error":"the prompt is longer than the context length currently available to the model"}'))
+            message = {'content': json.dumps({'entity': 'actual_vitals'})}
+            return BytesIO(json.dumps({'message': message}).encode('utf-8'))
+
+        client = IntakeLLM(provider='ollama', base_url='http://127.0.0.1:11434', model='fixture')
+        with patch('management.intake.ollama.urllib.request.urlopen', side_effect=response):
+            result = interpret(question, catalog, client=client, clarifications=confirmed,
+                               force_route='query', skill=built_in('scientific-visualization'))
+
+        self.assertEqual(result['entity'], 'actual_vitals')
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0]['format'], payloads[1]['format'])
+        self.assertNotIn('delivery_summary', payloads[0]['format']['properties'])
+        for payload in payloads:
+            user = json.loads(payload['messages'][-1]['content'])
+            self.assertEqual(user['request'], question)
+            self.assertEqual(user['clarifications'], confirmed)
+            self.assertIn('workflow', user)
+            fields = {field['ref'] for table in user['catalog'] for field in table['fields']}
+            self.assertIn('actual_vitals.temp', fields)
+            self.assertIn('actual_vitals.recorded_on', fields)
+            limit = (payload['options']['num_ctx'] - payload['options']['num_predict']) * 3
+            self.assertLess(sum(len(m['content'].encode('utf-8')) for m in payload['messages']), limit)
+        self.assertLess(len(payloads[1]['messages'][-1]['content']), len(payloads[0]['messages'][-1]['content']))
