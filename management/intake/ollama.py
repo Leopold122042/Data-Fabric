@@ -205,6 +205,8 @@ class IntakeLLM:
         if self.provider=='openai_compatible':
             payload={'model':self.model,'stream':False,'messages':messages,
                      'response_format':{'type':'json_object'}}
+            if self.provider_id=='qwen' and think is False:
+                payload['chat_template_kwargs']={'enable_thinking':False}
             if self.provider_id=='deepseek':
                 payload['thinking']={'type':'disabled'}
                 if not any('json' in str(message.get('content','')).casefold() for message in messages

@@ -130,3 +130,33 @@
   .qj-section .section-display, .qj-section .section-heading::before,
   .qj-section .section-heading::after {display: none}
 }
+
+
+.qj-section .result-cleaning-dialog {
+ width: min(880px, calc(100vw - 24px)); max-height: min(86vh, 900px);
+ border: 1px solid var(--line); border-radius: 14px; padding: clamp(14px, 3vw, 26px);
+ color: var(--qj-ink, #202338); background: var(--qj-paper, #fff);
+}
+.qj-section .result-cleaning-dialog::backdrop {background: #19182199}
+.result-cleaning-dialog header, .cleaning-actions {display: flex; align-items: center; flex-wrap: wrap; gap: 12px}
+.result-cleaning-dialog header {justify-content: space-between; align-items: start}
+.result-cleaning-dialog header h2 {margin: 0; font-size: 22px}
+.result-cleaning-dialog header p {margin: 5px 0 12px}
+.cleaning-form, .cleaning-history:not(:empty), .cleaning-impact {display: grid; gap: 12px; margin-top: 14px}
+.cleaning-form > button {justify-self: start}
+.cleaning-rule {display: flex; align-items: end; flex-wrap: wrap; gap: 10px; min-width: 0;
+ border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; padding: 8px 12px 12px}
+.cleaning-rule legend {padding: 0 5px}
+.result-cleaning-dialog label:not(:has(input[type="checkbox"])) {display: grid; gap: 4px; font-size: 13px}
+.cleaning-rule label {flex: 1 1 125px; min-width: 0}
+.cleaning-rule :is(select,input) {width: 100%; min-width: 0}
+.cleaning-impact {border-top: 1px solid var(--line); padding-top: 12px}
+.cleaning-impact h3, .cleaning-impact ul {margin: 0}
+.cleaning-impact details:not([open]) {padding-bottom: 2px}
+.cleaning-impact .result-table td {max-width: 290px; white-space: normal; overflow-wrap: anywhere}
+.cleaning-metrics, .join-coverage-stats {display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0}
+.cleaning-metrics span, .join-coverage-stats > div {border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px;}
+.join-coverage {margin: 10px 16px 16px}
+.join-coverage-stats :is(dt,dd) {margin: 0}
+.join-coverage-stats dd {font-weight: 700}
+.cleaning-message.error {color: var(--fabric-danger, #a12639)}

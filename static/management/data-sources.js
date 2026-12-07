@@ -5,6 +5,7 @@ const get = id => document.getElementById(id);
 const endpoint = '/api/management/data-sources';
 const statuses = {
   ready: '可连接',
+  empty: '范围内无数据表',
   metadata: '仅目录',
   pending: '待配置',
   failed: '连接异常',
@@ -17,15 +18,12 @@ const kinds = {
   doris: 'Doris', openalex: 'OpenAlex', cloud: '云盘',
   synthetic: '演示数据', builtin: '内置来源',
   imaging: '远端影像目录',
+  postgresql: 'PostgreSQL', mysql: 'MySQL / MariaDB', sqlserver: 'SQL Server', oracle: 'Oracle',
+  s3: 'S3 / MinIO', sftp: 'SFTP', rest: '通用 REST API',
 };
 const routes = [
   {id: 'file', title: '本地文件', icon: 'file', description: '上传文件或读取服务器已有文件'},
-  {id: 'private', title: '私有数据库', icon: 'database', description: '连接已配置的 Doris 来源'},
-  {id: 'gateway', title: '内网网关', icon: 'network', description: '为仅在机构内网可达的库部署接入'},
-  {id: 'public', title: '公开数据', icon: 'layers', description: '从公开 GitHub 链接读取文件'},
-  {id: 'api', title: '第三方 API', icon: 'route', description: '查询 OpenAlex 的配置和同步状态'},
-  {id: 'cloud', title: '云盘', icon: 'package', description: '连接 WebDAV 并选择目录'},
-  {id: 'imaging', title: '远端影像目录', icon: 'database', description: '全量扫描，自动维护逻辑表和字段定义'},
+  {id: 'external', title: '外部数据源', icon: 'database', description: '接入数据库、对象存储、API、云盘和 GitHub'},
 ];
 const stepLabels = ['选择来源', '测试连接', '选表并预览', '发布到目录'];
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -38,10 +36,6 @@ let scanPoll;
 const scanDrafts = new Map();
 const issuePages = new Map();
 const formatViews = new Map();
-
-function availableRoutes() {
-  return routes.filter(route => route.id !== 'imaging' || inventory.can_manage_imaging);
-}
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -151,6 +145,19 @@ function renderInventory() {
     time.className = 'source-time';
     const note = element('td', item.detail || '—', 'source-detail');
     if (item.imaging) note.append(imagingProgress(item));
+    if (item.managed) {
+      const refresh = button('重新扫描', () => imagingAction(refresh, async () => {
+        try {
+          await post('/connectors/' + encodeURIComponent(item.id) + '/refresh', {});
+        } catch (error) {
+          await reloadInventory({keepMessage: true});
+          throw error;
+        }
+        setMessage('sourceMessage', '已刷新「' + item.name + '」');
+        await reloadInventory({keepMessage: true});
+      }));
+      note.append(refresh);
+    }
     row.append(title, element('td', sourceKind(item)), status, element('td', String(item.table_count ?? '—')), time, note);
     return row;
   }));
@@ -333,8 +340,9 @@ async function reloadInventory({keepMessage = false} = {}) {
 }
 
 function openWizard(route = '') {
-  draft = {step: 1, route: '', method: inventory.can_upload ? 'upload' : 'server',
-    connector: 'sqlite', path: '', file: null, name: '', sourceId: '', tables: [], selected: new Set()};
+  draft = {step: 1, route: '', method: '', localMethod: inventory.can_upload ? 'upload' : 'server',
+    externalMethod: inventory.can_manage_imaging ? 'connector' : 'cloud',
+    connector: 'sqlite', path: '', githubPath: '', file: null, name: '', sourceId: '', tables: [], selected: new Set()};
   get('sourceDialog').showModal();
   if (route) selectRoute(route);
   else showStep(1);
@@ -342,20 +350,14 @@ function openWizard(route = '') {
 
 function selectRoute(route) {
   draft.route = route;
-  if (route === 'public') {
-    draft.method = 'github';
-  } else if (!['upload', 'server'].includes(draft.method)) {
-    draft.method = inventory.can_upload ? 'upload' : 'server';
-    draft.path = '';
-  }
+  draft.method = route === 'external' ? draft.externalMethod : draft.localMethod;
   showStep(2);
 }
 
 function showStep(step, {focus = true} = {}) {
   draft.step = step;
   setMessage('sourceDialogError', '');
-  const steps = draft.route === 'imaging' ? ['选择来源', '配置并开始全量扫描'] : stepLabels;
-  get('sourceSteps').replaceChildren(...steps.map((label, index) => {
+  get('sourceSteps').replaceChildren(...stepLabels.map((label, index) => {
     const state = index + 1 < step ? 'is-complete' : index + 1 === step ? 'is-current' : '';
     const item = element('li', '', state);
     const marker = element('span', String(index + 1), 'source-step-marker');
@@ -383,7 +385,7 @@ function stageHeading(title, hint) {
 function chooseSource() {
   const view = element('div');
   const grid = element('div', '', 'source-routes');
-  grid.append(...availableRoutes().map(route => routeCard(route, () => selectRoute(route.id))));
+  grid.append(...routes.map(route => routeCard(route, () => selectRoute(route.id))));
   view.append(stageHeading('选择数据来源'), grid);
   return view;
 }
@@ -413,13 +415,36 @@ function makeInput(type, value, changed) {
 }
 
 function connectionView() {
-  const {route, method} = draft;
-  if (route === 'imaging') return imagingConnection();
-  if (!['file', 'public'].includes(route)) return setupView(route);
+  if (draft.route === 'file') return fileConnection();
+  const view = element('div');
+  const kind = element('select');
+  const options = [['cloud', '云盘（WebDAV）'], ['github', 'GitHub 文件']];
+  if (inventory.can_manage_imaging) options.unshift(['connector', '数据库、对象存储、SFTP 或 API']);
+  for (const [value, label] of options) {
+    const option = element('option', label);
+    option.value = value;
+    kind.append(option);
+  }
+  kind.id = 'sourceExternalKind';
+  kind.value = draft.method;
+  kind.addEventListener('change', () => {
+    draft.method = draft.externalMethod = kind.value;
+    showStep(2, {focus: false});
+    get('sourceExternalKind').focus();
+  });
+  view.append(labeledInput('外部来源类型', kind));
+  if (draft.method === 'connector') view.append(connectorConnection());
+  else if (draft.method === 'cloud') view.append(cloudConnection());
+  else view.append(fileConnection());
+  return view;
+}
+
+function fileConnection() {
+  const {method} = draft;
   const form = element('form');
   const github = method === 'github';
-  form.append(stageHeading(github ? '读取公开数据' : '连接本地文件'));
-  if (route === 'file' && inventory.can_upload) {
+  form.append(stageHeading(github ? '连接 GitHub 文件' : '连接本地文件'));
+  if (!github && inventory.can_upload) {
     const choices = element('fieldset', '', 'source-methods');
     choices.append(element('legend', '文件位置'));
     for (const [value, title] of [['upload', '上传文件'], ['server', '服务器已有文件']]) {
@@ -428,7 +453,7 @@ function connectionView() {
       option.name = 'file-method';
       option.checked = method === value;
       option.addEventListener('change', () => {
-        draft.method = value;
+        draft.method = draft.localMethod = value;
         showStep(2, {focus: false});
         get('sourceStage').querySelector('input[type="radio"]:checked')?.focus();
       });
@@ -461,15 +486,13 @@ function connectionView() {
       connector.addEventListener('change', () => { draft.connector = connector.value; });
       form.append(labeledInput('文件类型', connector));
     }
-    const path = makeInput(github ? 'url' : 'text', draft.path, value => { draft.path = value; });
+    const pathKey = github ? 'githubPath' : 'path';
+    const path = makeInput(github ? 'url' : 'text', draft[pathKey], value => { draft[pathKey] = value; });
     path.placeholder = github ? 'https://github.com/组织/仓库/blob/分支/文件.csv' : '例如 imports/records.db';
     path.maxLength = github ? 2048 : 512;
     form.append(labeledInput(github ? '公开 GitHub 文件地址' : '相对路径', path, github
       ? '支持 GitHub 仓库文件链接或 raw 链接，单个文件上限 20 MiB。'
       : '相对于平台数据目录填写路径。'));
-    if (github) {
-      form.append(element('p', openAlexStatus(), 'source-form-note'));
-    }
   }
   const {footer, submit} = sourceFormButtons('测试连接并发现表');
   form.append(footer);
@@ -480,117 +503,172 @@ function connectionView() {
   return form;
 }
 
-function imagingConnection() {
+function connectorConnection() {
   const form = element('form');
-  form.append(stageHeading('登记远端影像目录', '每次接入都盘点整个目录。索引和字段定义由平台保存。'));
+  form.append(stageHeading('配置外部来源', '填写连接地址、读取范围和只读凭据。发布时平台保存本次连接。'));
   const pick = element('select');
-  pick.required = true;
-  const directory = makeInput('text', '', () => {});
-  const name = makeInput('text', '肺科医院影像', () => {});
-  const id = makeInput('text', 'lung_hospital', () => {});
-  id.pattern = '[A-Za-z][A-Za-z0-9_-]{0,47}';
-  const schedule = makeInput('time', '02:00', () => {});
-  const key = element('textarea');
-  key.rows = 2;
-  key.readOnly = true;
-  key.value = '正在读取平台 SSH 公钥…';
-  const copy = button('选择公钥', () => { key.focus(); key.select(); });
-  const connection = element('small', '', 'source-form-note');
-  const {footer, submit} = sourceFormButtons('登记并开始全量扫描');
-  let ready = false;
-  let options = [];
-  const payload = () => ({profile_id:pick.value,directory:directory.value,name:name.value,
-    source_id:id.value,daily_time:schedule.value});
-  const test = button('测试连接', () => imagingAction(test, async () => {
-    setMessage('sourceDialogError','');
-    await post('/imaging/test', payload());
-    connection.textContent = '只读连接和目录检查通过，可以开始扫描。';
-  }, 'sourceDialogError'));
-  test.disabled = submit.disabled = true;
-  function select() {
-    const selected = options.find(profile => profile.id === pick.value);
-    if (!selected) return;
-    directory.value = selected.root + (selected.directory ? '/' + selected.directory : '');
-    connection.textContent = 'SSH 账号 ' + selected.user + ' · 端口 ' + selected.port;
-  }
-  pick.addEventListener('change', select);
-  form.append(labeledInput('影像服务器',pick),labeledInput('扫描目录',directory),
-    labeledInput('来源名称',name),labeledInput('来源编号',id),
-    labeledInput('每日扫描时间（北京时间）',schedule),
-    labeledInput('平台 SSH 公钥',key,'首次接入时，将公钥加入影像服务器上该只读账号的授权列表。'),
-    copy, test, connection, footer);
+  const directOption = element('option', '新建端点');
+  directOption.value = '__direct';
+  pick.append(directOption);
+  const inputs = element('div');
+  form.append(labeledInput('接入端点', pick), inputs);
+  const {footer, submit} = sourceFormButtons('测试连接并扫描');
+  form.append(footer);
+  const databasePorts = {postgresql:5432, mysql:3306, sqlserver:1433, oracle:1521};
+  const choices = [...Object.keys(databasePorts), 's3', 'sftp', 'rest'];
+  let endpoints = [];
+  let localAccess = false;
+  const controls = () => {
+    const direct = pick.value === '__direct';
+    const entry = endpoints.find(item => item.id === pick.value);
+    if (direct && !draft.remote?.direct) {
+      draft.remote = {direct:{kind:'', classification:'sensitive'}, scope:'', auth:'none', refresh_hours:24};
+    } else if (!direct && entry && draft.remote?.endpoint !== entry.id) {
+      draft.remote = {endpoint:entry.id, scope:'', auth:'none', refresh_hours:24};
+    }
+    const config = draft.remote;
+    const endpoint = config.direct;
+    const kind = direct ? endpoint.kind : entry.kind;
+    draft.remoteName = direct ? kinds[kind] : entry.name;
+    const select = (label, items, value, changed) => {
+      const node = element('select');
+      node.required = true;
+      for (const [id, title] of items) {
+        const option = element('option', title);
+        option.value = id;
+        node.append(option);
+      }
+      node.value = value;
+      node.addEventListener('change', () => changed(node.value));
+      inputs.append(labeledInput(label, node));
+      return node;
+    };
+    const add = (label, key, {type = 'text', required = true, hint = '', target = config} = {}) => {
+      const node = makeInput(type, String(target[key] ?? ''), value => { target[key] = type === 'number' ? Number(value) : value; });
+      node.required = required;
+      if (type === 'password') node.autocomplete = 'new-password';
+      inputs.append(labeledInput(label, node, hint));
+      return node;
+    };
+    inputs.replaceChildren();
+    if (direct) {
+      select('来源类型', [['','请选择类型'], ...choices.map(id => [id,kinds[id]])], kind, value => {
+        config.direct = {kind:value, classification:endpoint.classification, port:databasePorts[value] || 22};
+        config.scope = '';
+        config.database = '';
+        config.username = '';
+        config.secret = '';
+        controls();
+        inputs.querySelector('select')?.focus();
+      });
+    }
+    submit.disabled = !kind;
+    if (!kind) return;
+    const database = Object.hasOwn(databasePorts, kind);
+    if (direct) {
+      if (kind === 'rest' || kind === 's3') {
+        const url = add(kind === 's3' ? 'S3 服务地址' : 'API 基础地址', 'url', {type:'url', target:endpoint});
+        url.placeholder = kind === 's3' ? 'https://storage.example.org' : 'https://api.example.org/v1';
+      } else {
+        add('主机名或 IP', 'host', {target:endpoint});
+        const port = add('连接端口', 'port', {type:'number', target:endpoint});
+        port.min = 1;
+        port.max = 65535;
+        port.step = 1;
+      }
+      if (kind === 'sftp') {
+        add('远端根目录', 'root', {target:endpoint, hint:'例如 /shared/data'});
+        add('SFTP 主机 SHA256 指纹', 'fingerprint', {target:endpoint});
+      }
+      if (database && localAccess) {
+        const tls = element('input');
+        tls.type = 'checkbox';
+        tls.checked = endpoint.tls === false;
+        tls.addEventListener('change', () => { endpoint.tls = !tls.checked; });
+        const label = element('label');
+        label.append(tls, element('span', '连接本机无 TLS 的测试数据库'));
+        inputs.append(label);
+      }
+      select('数据分类', [['sensitive','敏感数据'], ['health','医疗健康数据'], ['internal','内部非敏感数据']],
+        endpoint.classification, value => { endpoint.classification = value; });
+    }
+    const scopeLabel = database ? 'Schema' : kind === 'rest' ? '相对接口路径' : '目录或对象前缀';
+    if (database || kind === 's3') add(kind === 's3' ? '存储桶' : kind === 'oracle' ? '服务名' : '数据库', 'database');
+    add(scopeLabel, 'scope', {required:database || kind === 'rest'});
+    if (kind === 'rest') {
+      select('鉴权方式', [['none','无鉴权'], ['bearer','Bearer 令牌'], ['api_key','API Key 请求头'], ['basic','HTTP Basic']],
+        config.auth, value => {
+          config.auth = value;
+          config.secret = '';
+          config.username = '';
+          controls();
+          inputs.querySelectorAll('select')[direct ? 2 : 0]?.focus();
+        });
+      if (['api_key','basic'].includes(config.auth)) add(config.auth === 'api_key' ? 'API Key 请求头名称' : '用户名', 'username');
+      if (config.auth !== 'none') add('密码或令牌', 'secret', {type:'password'});
+      add('记录所在 JSON 路径', 'records_path', {required:false, hint:'例如 data.items。接口直接返回数组时留空。'});
+      add('下一页游标所在 JSON 路径', 'cursor_path', {required:false});
+      add('请求的游标参数名', 'cursor_param', {required:false});
+    } else {
+      add(kind === 's3' ? 'Access Key ID' : '只读用户名', 'username');
+      add(kind === 's3' ? 'Secret Access Key' : '密码', 'secret', {type:'password', required:!database});
+    }
+    const interval = add('自动刷新间隔（小时）', 'refresh_hours', {type:'number', hint:'0 表示手动刷新。'});
+    interval.min = 0;
+    interval.max = 168;
+    interval.step = 1;
+  };
+  pick.addEventListener('change', controls);
+  const savedEndpoint = draft.remote?.endpoint;
+  if (!savedEndpoint) controls();
+  else submit.disabled = true;
+  request('/connectors').then(result => {
+    if (!form.isConnected) return;
+    endpoints = result.items;
+    localAccess = result.local_access === true;
+    for (const entry of endpoints) {
+      const option = element('option', entry.name + ' · ' + (kinds[entry.kind] || entry.kind));
+      option.value = entry.id;
+      pick.append(option);
+    }
+    if (savedEndpoint && endpoints.some(entry => entry.id === savedEndpoint)) pick.value = savedEndpoint;
+    controls();
+  }).catch(() => { if (form.isConnected) controls(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!ready) return;
-    perform(submit,'正在登记…',async () => {
-      await post('/imaging/register',payload());
-      get('sourceDialog').close();
-      setMessage('sourceMessage','影像目录已登记，平台将后台全量扫描。可在数据源列表查看进度。');
-      await reloadInventory({keepMessage:true});
-    });
-  });
-  post('/imaging/setup',{}).then(result => {
-    if (!form.isConnected) return;
-    options=result.profiles;
-    pick.replaceChildren(...options.map(profile => {
-      const option=element('option',profile.name+' · '+profile.host);
-      option.value=profile.id;
-      return option;
-    }));
-    key.value=result.public_key;
-    ready=Boolean(options.length);
-    test.disabled=submit.disabled=!ready;
-    select();
-  }).catch(error => {
-    if (form.isConnected) setMessage('sourceDialogError',error.message,true);
+    perform(submit, '正在扫描…', inspect);
   });
   return form;
 }
 
-function openAlexStatus() {
-  const state = inventory.openalex || {};
-  if (state.last_success_at) return 'OpenAlex 最近同步于 ' + describeDate(state.last_success_at) + '。';
-  if (state.configured) return 'OpenAlex 已配置，等待同步。';
-  return 'OpenAlex 可由管理员在服务端配置 OPENALEX_API_KEY。';
-}
-
-function setupView(route) {
+function cloudConnection() {
   const view = element('div');
-  const details = {
-    private: ['私有数据库', inventory.doris?.configured
-      ? '已有 Doris 配置。连接和扫描状态显示在已登记来源列表。'
-      : '由管理员在服务端配置 Doris 只读连接和可访问表，配置后刷新来源状态。',
-    'PostgreSQL、MySQL 和 SQL Server 需要启用对应连接器。'],
-    gateway: ['内网网关', '由数据方部署能访问内网数据库的网关，并开放获准的数据读取路径。',
-      '当前管理页可接入机构定期交付的文件。'],
-    api: ['第三方 API', openAlexStatus(), '其他 API 需要管理员启用相应适配器。'],
-    cloud: ['云盘', '在外部数据接入页连接南大云盘 WebDAV，浏览目录并扫描选定表。',
-      '扫描完成后，可从资源目录查看纳管状态。'],
-  };
-  const [title, text, note] = details[route];
-  view.append(stageHeading(title), element('p', text, 'source-setup-copy'), element('p', note, 'source-form-note'));
+  view.append(stageHeading('连接云盘', '登录 WebDAV 后，选择目录并扫描需要接入的文件或工作表。'));
   const footer = element('div', '', 'source-stage-actions');
-  footer.append(button('上一步', () => showStep(1)));
-  if (route === 'cloud') footer.append(actionLink('前往云盘接入', '/static/platform/connections.html?connect=1#extDiscoveryPanel', 'mf-button mf-button-primary'));
-  else if (route === 'gateway') footer.append(button('转到文件接入', () => selectRoute('file'), 'mf-button mf-button-primary'));
-  else footer.append(button('返回来源列表', () => get('sourceDialog').close(), 'mf-button mf-button-primary'));
+  footer.append(button('上一步', () => showStep(1)),
+    actionLink('打开云盘接入', '/static/platform/connections.html?connect=1#extDiscoveryPanel', 'mf-button mf-button-primary'));
   view.append(footer);
   return view;
 }
 
 function connectionPayload() {
-  return {connector: draft.method === 'github' ? 'github' : draft.connector, path: draft.path.trim()};
+  if (draft.method === 'github') return {connector:'github', path:draft.githubPath.trim()};
+  return {connector:draft.connector, path:draft.path.trim()};
 }
 
 async function inspect() {
   let result;
-  if (draft.method === 'upload') {
+  if (draft.method === 'connector') {
+    result = await post('/connectors/inspect', draft.remote);
+    draft.skipped = result.ignored_objects || 0;
+  } else if (draft.method === 'upload') {
     if (!draft.file || !draft.file.size) throw Error('请选择有内容的数据文件。');
     if (draft.file.size > 20 * 1024 * 1024) throw Error('请选择不超过 20 MiB 的文件。');
     result = await sendFile('/inspect-upload', {filename: draft.file.name});
   } else {
-    if (!draft.path.trim()) throw Error('请填写数据位置。');
-    result = await post('/inspect', connectionPayload());
+    const payload = connectionPayload();
+    if (!payload.path) throw Error('请填写数据位置。');
+    result = await post('/inspect', payload);
   }
   if (!Array.isArray(result.tables) || !result.tables.length) {
     throw Error('没有发现可接入的数据表，请检查数据文件。');
@@ -598,7 +676,8 @@ async function inspect() {
   if (draft.method !== 'upload' && (typeof result.revision !== 'string' || !result.revision)) {
     throw Error('无法核对来源版本，请重新预览。');
   }
-  const inspectedSource = draft.method === 'upload' ? draft.file : JSON.stringify(connectionPayload());
+  const inspectedSource = draft.method === 'connector' ? (draft.remote.endpoint || JSON.stringify(draft.remote.direct))
+    : draft.method === 'upload' ? draft.file : JSON.stringify(connectionPayload());
   const sourceChanged = draft.inspectedSource !== inspectedSource;
   const revisionChanged = draft.revision !== result.revision;
   draft.tables = result.tables;
@@ -609,8 +688,8 @@ async function inspect() {
   }
   if (sourceChanged) {
     draft.inspectedSource = inspectedSource;
-    let name = draft.method === 'upload' ? draft.file.name : draft.path;
-    if (draft.method === 'github') name = new URL(draft.path).pathname;
+    let name = draft.method === 'connector' ? draft.remoteName : draft.method === 'upload' ? draft.file.name : draft.path;
+    if (draft.method === 'github') name = new URL(draft.githubPath).pathname;
     const base = name.split(/[\/\\]/).pop()?.replace(/\.[^.]+$/, '') || '数据来源';
     draft.name = base.slice(0, 100);
     const compactId = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '');
@@ -625,6 +704,7 @@ function previewView() {
     ? '所选表会登记在资源目录。该格式通过服务器路径接入时仅登记结构。'
     : '勾选要发布的表，展开查看字段名称和类型。';
   view.append(stageHeading('选择要发布的数据表', modeNote));
+  if (draft.method === 'connector' && draft.skipped) view.append(element('p', `发现 ${draft.skipped} 个当前无法解析的文件。`, 'source-form-note'));
   const list = element('div', '', 'source-preview-list');
   const toolbar = element('div', '', 'source-preview-tools');
   const count = element('span', '', 'source-form-note');
@@ -688,7 +768,8 @@ function previewView() {
 
 function publishView() {
   const form = element('form');
-  const hint = draft.mode === 'catalog' ? '发布后可在资源目录查看表结构。'
+  const hint = draft.method === 'connector' ? '发布后字段自动进入字段库。可以在资源目录查看和编辑定义。'
+    : draft.mode === 'catalog' ? '发布后可在资源目录查看表结构。'
     : '发布后可在资源目录查看表结构。新字段需要在字段库确认后用于查询。';
   form.append(stageHeading('发布所选数据表', hint));
   const name = makeInput('text', draft.name, value => { draft.name = value; });
@@ -706,6 +787,15 @@ function publishView() {
   }
   selected.append(list);
   form.append(selected);
+  if (draft.method === 'connector' && draft.selected.size === draft.tables.length) {
+    const all = element('input');
+    all.type = 'checkbox';
+    all.checked = draft.publishAll === true;
+    all.addEventListener('change', () => { draft.publishAll = all.checked; });
+    const label = element('label');
+    label.append(all, element('span', '定期刷新时自动发布登记范围内新增的数据表'));
+    form.append(label);
+  }
   const {footer, submit} = sourceFormButtons('发布到目录');
   form.append(footer);
   form.addEventListener('submit', event => {
@@ -723,7 +813,11 @@ async function publish() {
   const tables = [...draft.selected];
   if (!tables.length) throw Error('请至少选择一张表。');
   let result;
-  if (draft.method === 'upload') {
+  if (draft.method === 'connector') {
+    result = await post('/connectors/publish', {...draft.remote, refresh_hours: Number(draft.remote.refresh_hours),
+      source_id: sourceId, name, tables, revision: draft.revision,
+      publish_all: draft.publishAll === true && draft.selected.size === draft.tables.length});
+  } else if (draft.method === 'upload') {
     const params = new URLSearchParams({filename: draft.file.name, source_id: sourceId, name});
     for (const table of tables) params.append('table', table);
     result = await sendFile('/publish-upload', params);
@@ -769,7 +863,7 @@ async function initialize() {
   get('sourceClose').addEventListener('click', () => get('sourceDialog').close());
   get('sourceDialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   await reloadInventory();
-  get('sourceRoutes').replaceChildren(...availableRoutes().map(route => routeCard(route, () => openWizard(route.id))));
+  get('sourceRoutes').replaceChildren(...routes.map(route => routeCard(route, () => openWizard(route.id))));
 }
 
 initialize();

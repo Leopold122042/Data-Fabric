@@ -1,14 +1,14 @@
-"""Authenticated workbook export and one-file anonymous download links."""
+"""Workbook export and QR links for authorized query deliveries."""
 import os
 import socket
 from ipaddress import IPv4Address, ip_address, ip_network
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from execution.result_downloads import (DOWNLOAD_PREFIX, new_download_link,
+from execution.result_downloads import (DOWNLOAD_PREFIX, cleaned_download, new_download_link,
                                         read_download, redeem_download_link)
 from execution.result_workbook import result_workbook
 from platform_core.storage import DomainError
@@ -59,9 +59,15 @@ def _download_origin(request, configured):
     return f'{request.url.scheme}://{address}{suffix}'
 
 
-def _response(delivery_id, result, labels, *, dataset=None, summary=None, report=None):
-    filename = ''.join(c for c in delivery_id if c.isascii() and (c.isalnum() or c in '-_'))
-    return Response(result_workbook(result, labels=labels, dataset=dataset, summary=summary, report=report), media_type=_XLSX, headers={
+def _response(delivery, result, labels):
+    filename = ''.join(c for c in delivery['id'] if c.isascii() and (c.isalnum() or c in '-_'))
+    cleaning = delivery.get('cleaning_report')
+    workbook = result_workbook(result, labels=labels, dataset=delivery.get('dataset_metadata'),
+                               summary=delivery.get('skill_summary'), report=delivery.get('skill_report'),
+                               cleaning=cleaning)
+    if cleaning:
+        filename = cleaning['id']
+    return Response(workbook, media_type=_XLSX, headers={
         **_FILE_HEADERS, 'Content-Disposition': f'attachment; filename="query-result-{filename}.xlsx"',
     })
 
@@ -75,12 +81,13 @@ def create_router(runtime, identity):
         raise RuntimeError('MEDFABRIC_DOWNLOAD_ORIGIN must be an HTTP(S) origin without credentials or a path')
 
     @router.get('/api/portal/queries/{flow_id}/download')
-    def download(flow_id: str, delivery_id: str, request: Request):
+    def download(flow_id: str, delivery_id: str, request: Request, cleaning_id: str | None = None):
         principal = identity.principal(request)
         with runtime.execution.lock, runtime.management.store.lock:
             delivery, result, labels = read_download(runtime, flow_id, delivery_id, principal)
-        return _response(delivery['id'], result, labels, dataset=delivery.get('dataset_metadata'),
-                         summary=delivery.get('skill_summary'), report=delivery.get('skill_report'))
+            if cleaning_id:
+                delivery, result, labels = cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
+        return _response(delivery, result, labels)
 
     @router.post('/api/portal/queries/{flow_id}/download-link')
     async def create_link(flow_id: str, request: Request):
@@ -89,15 +96,34 @@ def create_router(runtime, identity):
         delivery_id = body.get('delivery_id') if isinstance(body, dict) else None
         if not isinstance(delivery_id, str) or not delivery_id:
             raise DomainError('请先预览需要下载的查询结果')
-        link_origin = await run_in_threadpool(_download_origin, request, configured)
-        path, expires_at = await run_in_threadpool(new_download_link, runtime, flow_id, delivery_id, principal)
-        return JSONResponse({'url': link_origin + path, 'expires_at': expires_at}, headers=_FILE_HEADERS)
+        cleaning_id = body.get('cleaning_id')
+        if cleaning_id is not None and (not isinstance(cleaning_id, str) or not cleaning_id or len(cleaning_id)>80):
+            raise DomainError('清洗结果编号无效')
+        requires_login = body.get('requires_login', False)
+        if type(requires_login) is not bool:
+            raise DomainError('下载链接类型无效')
+        path, expires_at, requires_login = await run_in_threadpool(
+            new_download_link, runtime, flow_id, delivery_id, principal, requires_login=requires_login, cleaning_id=cleaning_id)
+        link_origin = await run_in_threadpool(_download_origin, request, '' if requires_login else configured)
+        return JSONResponse({'url':link_origin + path,'expires_at':expires_at,'requires_login':requires_login},
+                            headers=_FILE_HEADERS)
 
     @router.get(DOWNLOAD_PREFIX + '{token}', include_in_schema=False)
-    def anonymous_download(token: str):
+    def redeem_link(token: str, request: Request):
         try:
-            return _response(*redeem_download_link(runtime, token))
+            viewer = runtime.account_store.principal(request.cookies.get('mf_session'))
+            delivery, result, labels = redeem_download_link(runtime, token, viewer)
+            response = _response(delivery, result, labels)
         except DomainError as exc:
+            if exc.status == 401:
+                login = '/user/login?' + urlencode({'return':request.url.path})
+                return RedirectResponse(login, status_code=303, headers=_FILE_HEADERS)
             return JSONResponse({'error': str(exc)}, status_code=exc.status, headers=_FILE_HEADERS)
+        runtime.management.evidence.record({
+            'object_kind':'delivery','object_id':delivery['id'],'object_version':delivery['version'],
+            'environment':delivery['environment'],'status':'success','task_scope':'qr_workbook_download',
+            'actor':delivery['actor'],'delivery_id':delivery['id'],
+        })
+        return response
 
     return router

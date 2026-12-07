@@ -359,8 +359,10 @@ function renderCards(){
       (candidateState==='all'||item.status===candidateState)&&[item.name,item.description]
         .some(value=>normalize(value).includes(search)));
     const entries=common+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
+    const empty=candidateState==='needs_context'&&!search
+      ?'当前账户暂无需要补充条件的服务。':'没有匹配的服务。';
     host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
-      discoveryData?`<p class="service-empty" role="status">没有匹配的服务。</p>`:'';
+      discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     return;
   }
   const matches=items.filter(item=>[item.name,item.description].some(value=>normalize(value).includes(search)));

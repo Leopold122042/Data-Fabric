@@ -3,9 +3,11 @@ import hashlib,json,sqlite3,time
 from contextlib import closing
 from pathlib import Path
 import medsim
+from management.catalog.connectors.sql import SQLSource
 from platform_core.storage import DomainError,new_id
 from execution.query.expressions import compile_expression,mapping_expression
 from execution.query.cleaning import Cleaning
+from execution.query import coverage
 from execution.security.output_policy import field_type,field_classification
 from contracts.execution.constraints import COMPLETE_DATASET_NOTICE, DATASET_MAX_ROWS, QUERY_MAX_ROWS, validate_calculation
 from management.intake.calculations import person_identifier, summary_count_kind, SUMMARY_SCOPES, validate_summary_scope
@@ -63,16 +65,22 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
         locations.update((field['id'],f'{alias}.{quote(field["name"])}') for field in fields)
         trace.append({'source_id':sid,'table':table,'rows_read':None,'local_alias':alias,
                       'pushed_projection':[field['name'] for field in fields],'connector':'sqlite-snapshot'})
-    predicates=[locations[left]+'='+locations[right] for left,right in view['joins']]
+    join_predicates=[locations[left]+'='+locations[right] for left,right in view['joins']]
+    predicates=join_predicates[:]
     parameters=[]
+    local_filters=[]
     for condition in view['filters']+constraints.get('filters',[]):
         predicate,values=bind_filter(locations[condition['field']],condition['op'],condition['value'],'?')
         predicates.append(predicate)
         parameters.extend(values)
+        local_filters.append((condition['field'],predicate,values))
     if constraint_field:=constraints.get('time_field'):
         column=f'julianday({locations[constraint_field]})'
-        predicates.extend([column+' >= julianday(?)',column+' < julianday(?)'])
-        parameters.extend([constraints['time_start'],constraints['time_end_exclusive']])
+        window=[column+' >= julianday(?)',column+' < julianday(?)']
+        values=[constraints['time_start'],constraints['time_end_exclusive']]
+        predicates.extend(window)
+        parameters.extend(values)
+        local_filters.extend((constraint_field,predicate,[value]) for predicate,value in zip(window,values))
     tables=','.join(relations)
     if (calculation or {}).get('kind')=='analysis':
         sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,
@@ -117,6 +125,7 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
     deadline=time.monotonic()+6
     with closing(sqlite3.connect(sources[0][2].as_uri()+'?mode=ro',uri=True)) as connection:
         connection.execute('PRAGMA query_only=ON')
+        connection.execute('BEGIN')
         connection.set_progress_handler(lambda: int(time.monotonic()>deadline),1000)
         try:
             plan='\n'.join(row[-1] for row in connection.execute('EXPLAIN QUERY PLAN '+sql,parameters))
@@ -125,7 +134,32 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
             rows=cursor.fetchall()
         except sqlite3.Error as problem:
             raise DomainError('同源索引查询未完成，请核对字段或缩小筛选范围',503) from problem
-    return columns, rows, trace, plan
+        coverage_result = None
+        if mode=='object' and join_predicates:
+            first_fields=sources[0][3]
+            first_ids={field['id'] for field in first_fields}
+            base_filters=[(predicate,values) for oid,predicate,values in local_filters if oid in first_ids]
+            other_filters=[(predicate,values) for oid,predicate,values in local_filters if oid not in first_ids]
+            alias='__mf_join_coverage_id'
+            while alias.casefold() in {field['name'].casefold() for field in first_fields}:
+                alias+='_'
+            row_id=quote(alias)
+            cte='WITH __mf_coverage AS (SELECT ROW_NUMBER() OVER () AS '+row_id+','
+            cte+=','.join(locations[field['id']] for field in first_fields)+' FROM '+relations[0]
+            if base_filters:
+                cte+=' WHERE '+' AND '.join(predicate for predicate,_ in base_filters)
+            cte+=') '
+            statement=coverage.sql(['__mf_coverage AS s0',*relations[1:]],
+                join_predicates+[predicate for predicate,_ in other_filters],row_id,
+                '(SELECT COUNT(*) FROM __mf_coverage)',cte)
+            diagnostic_deadline=min(deadline,time.monotonic()+.6)
+            connection.set_progress_handler(lambda: int(time.monotonic()>diagnostic_deadline),1000)
+            try:
+                counts=connection.execute(statement,[v for _,values in [*base_filters,*other_filters] for v in values]).fetchone()
+                coverage_result=coverage.report(trace[0],counts)
+            except sqlite3.Error:
+                coverage_result=coverage.report(trace[0])
+    return columns, rows, trace, plan, coverage_result
 
 
 def load_emr(db,path,table,fields,deadline,candidate_ids=()):
@@ -306,6 +340,16 @@ class Queries:
             elif sid=='emr':path=Path(medsim.DATA_DIR)/'emr'
             else:
                 registration=self.management.store.get('source',sid)
+                if registration and registration.get('managed_connector'):
+                    connected = self.management.catalog.connected
+                    if registration['connector']=='managed_sql':
+                        sources.append((sid,table,connected.sql(registration,table,columns),columns))
+                        continue
+                    connected.credentials(sid)
+                    if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
+                        raise DomainError('来源快照最近一次扫描未完成，请在数据源管理刷新后重试',503)
+                    if table not in registration['selected_tables']:
+                        raise DomainError('该表已移出数据源的发布范围',403)
                 if not registration or registration.get('connector')!='sqlite':raise DomainError('此逻辑查询当前支持本地SQLite连接器')
                 path=(Path(medsim.DATA_DIR)/registration['path']).resolve()
             if sid=='emr':
@@ -328,6 +372,13 @@ class Queries:
             cohort=next((field['id'] for field in fields if field['name']=='cohort'),None)
             validate_summary_scope(calculation['kind'],conditions,cohort)
         remote=source_id.startswith('doris-')
+        if isinstance(source,SQLSource):
+            count=source.count(source.physical,fields,calculation,conditions)
+            if count < 0:
+                raise DomainError('源端统计结果格式不正确')
+            result={'columns':['count'], 'rows':[] if count<min_group else [[count]]}
+            return result,{'cache_hit':False,'calculation':calculation['kind'],'sources':[{
+                'source_id':source_id,'table':table,'connector':source.kind,'pushed_filters':len(conditions)}]}
         if remote:
             from management.catalog.doris import identifier
             column=identifier
@@ -433,7 +484,7 @@ class Queries:
         if view.get('pseudonymize_fields'):
             from execution.security.pseudonym import PatientPseudonymizer
             pseudonymizer=PatientPseudonymizer(self.store)
-        live=any(sid.startswith('doris-') for sid,_,_,_ in sources)
+        live=any(sid.startswith('doris-') or isinstance(source,SQLSource) for sid,_,source,_ in sources)
         key=cached=None
         if not live:
             stamp=[]
@@ -447,7 +498,7 @@ class Queries:
                     wal=Path(str(path)+'-wal');wal_stamp=wal.stat().st_mtime_ns if wal.exists() else 0
                 stamp.append((sid,table,source_stamp,[(f['id'],f['version']) for f in fields],wal_stamp))
             pseudonym_key_id=hashlib.sha256(pseudonymizer.key).hexdigest() if pseudonymizer else None
-            cache_format='sqlite-types-v5' if view.get('distinct') else 'sqlite-types-v4'
+            cache_format='sqlite-types-v6-coverage'
             key=hashlib.sha256(json.dumps([cache_format,view['id'],view['version'],stamp,mode,min_group,max_rows,constraints,
                 sorted(set(authorized_health_fields)),sorted(set(authorized_identifier_fields)),pseudonym_key_id],sort_keys=True).encode()).hexdigest()
             cached=self.store.get('materialization',key)
@@ -455,10 +506,11 @@ class Queries:
             if not sensitive_output_allowed(cached['result'],{'output_policy':output_policy},authorized_health_fields,
                     authorized_identifier_fields=authorized_identifier_fields):
                 raise DomainError('缓存查询输出未通过当前字段授权复核，未返回结果',403)
-            return cached['result'],{'cache_hit':True,'materialization_id':key,'sources':cached['sources']}
+            return cached['result'],{'cache_hit':True,'materialization_id':key,'sources':cached['sources'],
+                                      'join_coverage':cached.get('join_coverage')}
         selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
         pseudonymize_fields=set(view.get('pseudonymize_fields',[]))
-        def finish(columns,rows,trace,physical_plan,optimizer,chosen_plan):
+        def finish(columns,rows,trace,physical_plan,optimizer,chosen_plan,join_coverage=None):
             if len(rows)>row_budget:
                 if complete_dataset:
                     raise DomainError(f'筛选结果超过完整数据集的授权上限 {row_budget} 条，请缩小日期或业务范围后重新执行',409)
@@ -477,9 +529,9 @@ class Queries:
                 raise DomainError('查询输出未通过字段分类或敏感内容检查，未缓存结果',403)
             if key is not None:
                 old=self.store.get('materialization',key)
-                self.store.save('materialization',key,{'result':result,'sources':trace,'expires_epoch':time.time()+60,'view_id':view['id']},old['version'] if old else 0,'execution','按版本与源指纹缓存，命中仍需重新授权')
+                self.store.save('materialization',key,{'result':result,'sources':trace,'join_coverage':join_coverage,'expires_epoch':time.time()+60,'view_id':view['id']},old['version'] if old else 0,'execution','按版本与源指纹缓存，命中仍需重新授权')
             return result,{'cache_hit':False,'materialization_id':key,'sources':trace,
-                           'optimizer':optimizer,'physical_plan':physical_plan,'chosen_plan':chosen_plan,
+                           'optimizer':optimizer,'physical_plan':physical_plan,'chosen_plan':chosen_plan,'join_coverage':join_coverage,
                            'alternatives':[{'name':'全表拉取','selected':False,'reason':'传输与内存成本较高'}]}
 
         native_tables=(not live and not cleaning_rules and not view.get('projections') and not view.get('pseudonymize_fields')
@@ -491,9 +543,9 @@ class Queries:
             safe_fields=all(field_type(field)!='boolean' and not field.get('structure',{}).get('derived_from_birth_date')
                             for field in fields_by_id.values())
             if registration.get('connector')=='sqlite' and {table for _,table,_,_ in sources}<=allowed and safe_fields:
-                result=execute_sqlite_snapshot(view,sources,constraints,mode,min_group,row_budget,
+                columns,rows,trace,physical,metrics=execute_sqlite_snapshot(view,sources,constraints,mode,min_group,row_budget,
                                                complete_dataset,fields_by_id,calculation,cleaning)
-                return finish(*result,'SQLite 同源优化','同一只读索引内完成关联、筛选和统计')
+                return finish(columns,rows,trace,physical,'SQLite 同源优化','同一只读索引内完成关联、筛选和统计',metrics)
         con=duckdb.connect(':memory:');deadline=time.monotonic()+(25 if live else 5);locations={};trace=[];loaded_values={}
         try:
             con.execute("SET enable_external_access=false");con.execute("SET memory_limit='128MB'");con.execute('SET threads=1')
@@ -556,6 +608,8 @@ class Queries:
                                       for item in view.get('order_by',[])]
                         remote_limit=requested_limit
                     rows=path.read(table,fields,remote_filters,remote_candidates,time_window,remote_limit,remote_order)
+                elif isinstance(path,SQLSource):
+                    rows=path.read(path.physical,fields,remote_filters,remote_candidates,time_window,source_budget+1)
                 elif sid=='emr':
                     db=sqlite3.connect(':memory:')
                     candidates={str(value) for value in emr_patient_candidates[0]} if emr_patient_candidates else set()
@@ -568,7 +622,7 @@ class Queries:
                     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
                     from management.catalog.derived_fields import attach_age_view
                     attach_age_view(db,table,fields,quote)
-                if not sid.startswith('doris-'):
+                if not sid.startswith('doris-') and not isinstance(path,SQLSource):
                     try:
                         db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
                         rows=db.execute(sql,params).fetchall()
@@ -593,9 +647,11 @@ class Queries:
                 for i,f in enumerate(fields):locations[f['id']]=alias+'.c'+str(i)
                 for i,f in enumerate(fields):loaded_values[f['id']]=[row[i] for row in rows]
                 trace.append({'source_id':sid,'table':table,'rows_read':len(rows),'pushed_projection':[f['name'] for f in fields],'pushed_filters':len(where),'local_alias':alias,
-                              'connector':'doris' if sid.startswith('doris-') else 'local'})
+                              'connector':path.kind if isinstance(path,SQLSource) else 'doris' if sid.startswith('doris-') else 'local'})
             predicates=[locations[a]+'='+locations[b] for a,b in view['joins']]
-            tables=','.join('s'+str(i) for i in range(len(sources)))
+            join_predicates=predicates[:]
+            relations=['s'+str(i) for i in range(len(sources))]
+            tables=','.join(relations)
             selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
             projections=view.get('projections',{})
             pseudonymize_fields=set(view.get('pseudonymize_fields',[]))
@@ -641,5 +697,21 @@ class Queries:
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()
             try:cursor=con.execute(sql,bound);rows=cursor.fetchall();columns=[x[0] for x in cursor.description]
             finally:timer.cancel()
-            return finish(columns,rows,trace,physical_plan,'DuckDB本地代价优化','字段/过滤下推后本地等值连接')
+            metrics = None
+            if mode=='object' and join_predicates and len(rows)<=row_budget:
+                remaining = min(.6, deadline-time.monotonic())
+                counts = None
+                if remaining>0:
+                    statement=coverage.sql(relations,join_predicates,'rowid',str(trace[0]['rows_read']))
+                    diagnostic=threading.Timer(remaining,con.interrupt)
+                    diagnostic.start()
+                    try:
+                        counts=con.execute(statement).fetchone()
+                    except duckdb.Error:
+                        pass
+                    finally:
+                        diagnostic.cancel()
+                        diagnostic.join()
+                metrics=coverage.report(trace[0],counts)
+            return finish(columns,rows,trace,physical_plan,'DuckDB本地代价优化','字段/过滤下推后本地等值连接',metrics)
         finally:con.close()

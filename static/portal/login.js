@@ -1,4 +1,4 @@
-import {workspaceFor,workspaceReturn} from '/static/shared/workspaces.js?v=0.1.46';
+import {workspaceFor,workspaceReturn} from '/static/shared/workspaces.js?v=0.1.101';
 const $=selector=>document.querySelector(selector);
 const query=new URLSearchParams(location.search);
 const loginForm=$('#login-form'),registerForm=$('#register-form'),changeForm=$('#change-form');

@@ -589,6 +589,47 @@ def create_router(runtime, identity):
                 and can_read_execution(runtime,'plan',plan,principal)),
                 'demand':store.require('demand',flow['demand_id'])}
 
+    @router.get('/queries/{flow_id}/cleaning')
+    def get_cleaning(flow_id: str, delivery_id: str, request: Request):
+        from execution.cleaning_product import cleaning_input, describe
+
+        principal = user(request, 'delivery.read')
+        with runtime.execution.lock, store.lock:
+            context = cleaning_input(runtime, flow_id, delivery_id, principal)
+            return JSONResponse(describe(context), headers={'Cache-Control':'no-store'})
+
+    @router.get('/queries/{flow_id}/cleaning/{product_id}')
+    def get_cleaned(flow_id: str, product_id: str, delivery_id: str, request: Request):
+        from execution.cleaning_product import cleaning_input, public_report, read_product, subset
+
+        principal = user(request, 'delivery.read')
+        with runtime.execution.lock, store.lock:
+            context = cleaning_input(runtime, flow_id, delivery_id, principal)
+            product, result, report = read_product(context, product_id)
+            return JSONResponse({'id':product['id'],'sample':subset(result),'report':public_report(report)}, headers={'Cache-Control':'no-store'})
+
+    @router.post('/queries/{flow_id}/cleaning/{action}')
+    async def prepare_cleaning(flow_id: str, action: str, request: Request):
+        from execution.cleaning_product import apply, cleaning_input, preview
+
+        principal = user(request, 'delivery.read')
+        try:
+            body = await request.json()
+        except ValueError:
+            raise DomainError('请提交有效的清洗参数') from None
+        if action not in ('preview','apply'):
+            raise DomainError('所选清洗操作不存在', 404)
+        delivery_id = body.get('delivery_id') if isinstance(body, dict) else None
+        if not isinstance(delivery_id, str) or not delivery_id:
+            raise DomainError('请先读取需要清洗的查询结果')
+
+        def run():
+            with runtime.execution.lock, store.lock:
+                context = cleaning_input(runtime, flow_id, delivery_id, principal)
+                return (preview if action == 'preview' else apply)(context, body)
+
+        return JSONResponse(await run_in_threadpool(run), headers={'Cache-Control':'no-store'})
+
     @router.get('/queries/{flow_id}/image')
     def read_image(flow_id:str,request:Request,delivery_id:str,column:str,key:str,
                    frame:int|None=Query(default=None,ge=1),overlay:str|None=None):
@@ -689,6 +730,8 @@ def create_router(runtime, identity):
         allowed,tools=discovery_access(principal)
         snapshot=discovery.DiscoveryCatalog(runtime)
         runtime.service_discovery.reconcile_distributions(snapshot)
+        runtime.service_discovery.reconcile_imaging_preview(snapshot)
+        runtime.service_discovery.reconcile_parameter_templates(snapshot,tools)
         can_manage=principal.get('role')=='platform'
         cards=[card for row in store.list(discovery.CANDIDATE)
                if (card:=discovery.candidate_card(row,snapshot,allowed,tools,can_review_all=can_manage))]
@@ -785,7 +828,7 @@ def create_router(runtime, identity):
                 'outputs':outputs,'filters':filters,'status':card['status'],
                 'composer':candidate_templates.build(row,card,snapshot,tools)}
 
-    def execute_candidate_template(candidate_id,version,principal,text,skill,options=None):
+    def prepare_candidate_template(candidate_id,version,principal,text,skill,options=None):
         from management.intake.semantic_query import prepare
         from management.intake.assistant_services import save_flow, validate_proposal
 
@@ -824,24 +867,25 @@ def create_router(runtime, identity):
                 flow=prepare(runtime,text,principal['id'],available,selected_intent=intent,
                              complete_dataset=proposal['operation']=='dataset',fixed_intent=True,
                              candidate_query=binding,skill=skill)
-            if flow['state']=='awaiting_chain_confirmation':
-                return {'flow':flow}
-            return execute_ready_flow(flow,principal)
+            return flow
 
     @router.post('/service-discovery/{candidate_id}/run')
     async def run_discovered_service(candidate_id:str,request:Request):
         principal=user(request,'demand.create');require_action(principal,'demand.understand')
         body=await request.json()
-        if not isinstance(body,dict):
-            raise DomainError('请刷新并核对候选方案',409)
+        if not isinstance(body,dict) or body.get('confirmed') is not True:
+            raise DomainError('请先核对并确认候选方案',409)
 
-        return await run_in_threadpool(execute_candidate_template,candidate_id,body.get('expected_version'),
-                                       principal,None,None)
+        flow=await run_in_threadpool(prepare_candidate_template,candidate_id,body.get('expected_version'),
+                                    principal,None,None)
+        if flow['state']=='awaiting_chain_confirmation':
+            return {'flow':flow}
+        return await run_in_threadpool(execute_ready_flow,flow,principal)
 
     @router.post('/service-discovery/{candidate_id}/preview')
     def obsolete_candidate_preview(candidate_id:str,request:Request):
         user(request,'demand.create')
-        raise DomainError('候选操作已更新，请刷新候选页后使用「运行」或「补充后查询」。',409)
+        raise DomainError('请在可用服务中打开候选，生成查询方案后核对执行。',409)
 
     @router.post('/custom-services/preview')
     async def preview_custom_service(request:Request):
@@ -958,8 +1002,9 @@ def create_router(runtime, identity):
                 raise DomainError('请先返回可用服务更换查询模板。')
             skill=await run_in_threadpool(skills.choose,store,text.strip(),body.get('provider'),
                                          selection,trial=trial,fixed_dataset=True)
-            return await run_in_threadpool(execute_candidate_template,binding['id'],binding['version'],
-                                           principal,text.strip(),skill,candidate_options)
+            flow=await run_in_threadpool(prepare_candidate_template,binding['id'],binding['version'],
+                                         principal,text.strip(),skill,candidate_options)
+            return {'flow':flow}
         selected=store.get('service',service_id) if service_id else None
         if binding is None and not service_id and not dataset:
             exact=[item for item in store.list('service')
@@ -1025,7 +1070,7 @@ def create_router(runtime, identity):
                                      template_parameters=body.get('template_parameters'),candidate_query=binding)
         shape=flow.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
-        return await maybe_execute(flow,principal,available,body.get('auto_execute') is True and not manual_candidate)
+        return {'flow':flow}
 
     @router.post('/queries/{flow_id}/clarify')
     async def clarify_query(flow_id:str,request:Request):
@@ -1058,7 +1103,7 @@ def create_router(runtime, identity):
             raise DomainError('补充内容过长，请重新描述需求')
         binding=flow.get('candidate_query')
         if binding and binding.get('fixed'):
-            raise DomainError('请返回候选服务并使用「运行」重新提交。',409)
+            raise DomainError('请返回可用服务，重新打开候选并核对查询方案。',409)
         available,tools=(candidate_planning(principal,binding) if binding else
                          planning_inputs(principal,flow.get('custom_service')))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
@@ -1068,7 +1113,7 @@ def create_router(runtime, identity):
                                         tools=tools)
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
-        return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
+        return {'flow':updated}
 
     @router.post('/queries/{flow_id}/retry-understanding')
     async def retry_understanding(flow_id:str,request:Request):
@@ -1092,7 +1137,7 @@ def create_router(runtime, identity):
         text,history=query_dialogue(flow)
         binding=flow.get('candidate_query')
         if binding and binding.get('fixed'):
-            raise DomainError('请返回候选服务并使用「运行」重新提交。',409)
+            raise DomainError('请返回可用服务，重新打开候选并核对查询方案。',409)
         available,tools=(candidate_planning(principal,binding) if binding else
                          planning_inputs(principal,flow.get('custom_service')))
         updated=await run_in_threadpool(prepare,runtime,text,principal['id'],available,flow,
@@ -1101,7 +1146,7 @@ def create_router(runtime, identity):
                                         clarifications=history,tools=tools)
         shape=updated.get('professional_preview') or {}
         require_table_scope(principal,shape.get('tables',[]))
-        return await maybe_execute(updated,principal,available,body.get('auto_execute') is True)
+        return {'flow':updated}
 
     @router.post('/professional/preview')
     async def preview(request:Request):
@@ -1251,9 +1296,9 @@ def create_router(runtime, identity):
         principal=user(request,'demand.create')
         flow=owned(flow_id,principal)
         body=await request.json()
-        if body.get('confirmed') is not True:
+        if not isinstance(body,dict) or body.get('confirmed') is not True:
             raise DomainError('请先确认页面展示的查询意图')
-        if body.get('expected_version')!=flow['version']:
+        if type(body.get('expected_version')) is not int or body['expected_version']!=flow['version']:
             raise DomainError('查询意图已变化，请刷新后确认',409)
         return await run_in_threadpool(execute_ready_flow, flow, principal)
 
@@ -1278,68 +1323,14 @@ def create_router(runtime, identity):
             raise
         return None
 
-    def automatic_allowed(flow, available):
-        if (flow.get('dataset_service') or flow.get('custom_service')
-                or (flow.get('skill') or {}).get('trial')
-                or (flow.get('skill') or {}).get('id') in skills.SKILLS):
-            return False
-        if flow.get('state') != 'waiting_manual_spec_confirmation':
-            return False
-        if flow.get('query_validation', {}).get('status') not in ('valid_pending_human_confirmation', 'valid'):
-            return False
-        intent = flow.get('semantic_intent') or {}
-        if 'review' in (flow.get('execution_preference'), intent.get('execution_preference')):
-            return False
-        text = '\n'.join([flow.get('request_text', ''),
-                         *[item['answer'] for item in flow.get('clarification_answers', [])]])
-        if re.search(r'暂不执行|不要执行|不执行|先别.{0,3}(?:查|跑|执行)|先确认|'
-                     r'稍后再(?:查|跑|执行)|先看.{0,6}方案|只.{0,3}预览|(?:确认|审批)后再执行', text):
-            return False
-        if flow.get('query_mode') == 'assistant_service':
-            if (flow.get('draft', {}).get('execution_constraints') or {}).get('output_mode') == 'aggregate':
-                return False
-            source_ids = {obj['id'] for obj in flow.get('resources', [])}
-            connected = {table['id'] for table in available if table.get('connected')}
-            return bool(source_ids) and source_ids <= connected
-        if flow.get('query_mode') != 'semantic':
-            return False
-        shape = flow.get('professional_preview') or {}
-        if shape.get('cleaning'):
-            return False
-        connected = {table['id'] for table in available if table.get('connected')}
-        tables = {table['id'] for table in shape.get('tables', [])}
-        if not tables or not tables <= connected:
-            return False
-        classification = {field['id']: field['classification'] for table in available for field in table['fields']}
-        filters = {item['field'] for item in shape.get('filters', [])}
-        if shape.get('calculation'):
-            if shape.get('analysis_columns'):
-                return False
-            return all(classification.get(oid) in ('public', 'internal', 'health') for oid in filters)
-        columns = {field['id'] for field in shape.get('output_fields', [])}
-        ordering = {item['field'] for item in shape.get('order_by', [])}
-        return bool(columns) and all(classification.get(oid) in ('public', 'internal')
-                                     for oid in columns | filters | ordering)
-
-    async def maybe_execute(flow, principal, available, requested):
-        if not requested or not automatic_allowed(flow, available):
-            return {'flow': flow}
-        try:
-            require_action(principal,'demand.create')
-            return await run_in_threadpool(execute_ready_flow, flow, principal, True)
-        except DomainError as exc:
-            return {'flow': store.require('intake_flow', flow['id']), 'auto_error': str(exc)}
-
-    def execute_ready_flow(flow, principal, automatic=False):
+    def execute_ready_flow(flow, principal):
         flow_id = flow['id']
         if flow.get('state') not in ('waiting_manual_spec_confirmation','awaiting_plan_confirmation'):
             raise DomainError('当前查询尚未形成可执行意图；请先补充必要的意图说明',409)
         if flow.get('query_validation',{}).get('status') not in ('valid_pending_human_confirmation','valid'):
             raise DomainError('查询范围未通过结构校验，请重新描述需求',409)
-        if automatic and not automatic_allowed(flow, catalog(principal)):
-            raise DomainError('查询条件或范围已变化，请核对后执行', 409)
         if flow.get('query_mode') == 'assistant_service':
-            return execute_service_chain(flow, principal, automatic)
+            return execute_service_chain(flow, principal)
         shape=current_dataset_query(flow,principal)
         if flow.get('query_mode')=='semantic':
             from management.intake.semantic_query import compile_intent
@@ -1383,8 +1374,7 @@ def create_router(runtime, identity):
                         'expected_version':demand['version'],
                         'confirmations':{'content':True,'attachments':True,'gaps':True,
                                          'execution_constraints':True,'quality_requirement_reviewed':True},
-                        'note':('用户提交时授权执行符合策略的只读查询。' if automatic
-                                else '用户确认查询意图；字段定义已在字段库统一确认，按当前账户等级执行。'),
+                        'note':'用户确认查询意图；字段定义已在字段库统一确认，按当前账户等级执行。',
                         'query_sql_confirmed':True,'query_draft':flow['query_draft']},principal['id'])
                 from execution.query.intake_plan import create_field_plan
                 view,plan,shape=create_field_plan(runtime,flow_for_plan,spec,principal['id'])
@@ -1392,11 +1382,11 @@ def create_router(runtime, identity):
                     runtime.execution.confirm(plan['id'],plan['version'],principal['id'])
             shape=current_dataset_query(flow,principal)
             live_query=any(table['source_id'].startswith('doris-') for table in shape['tables'])
-            updated, job = queue_plan(flow_for_plan, spec, plan, principal, automatic,
+            updated, job = queue_plan(flow_for_plan, spec, plan, principal,
                                       view=view, preview=plan_preview(shape,plan), live=live_query)
         return execution_response(updated, job, principal)
 
-    def execute_service_chain(flow, principal, automatic):
+    def execute_service_chain(flow, principal):
         with runtime.execution.lock, store.atomic():
             if store.require('intake_flow', flow['id'])['version'] != flow['version']:
                 raise DomainError('服务计划已变化，请刷新', 409)
@@ -1419,8 +1409,7 @@ def create_router(runtime, identity):
                     'expected_version': demand['version'],
                     'confirmations': {'content': True, 'attachments': True, 'gaps': True,
                                       'execution_constraints': True},
-                    'note': ('用户提交时授权执行符合策略的只读服务。' if automatic
-                             else '用户确认数据服务的步骤、参数和结果范围。'),
+                    'note':'用户确认数据服务的步骤、参数和结果范围。',
                 }, principal['id'])
             plan_id = 'PLAN-' + flow['id'] + '-SERVICES'
             old = runtime.execution.store.get('plan', plan_id)
@@ -1436,7 +1425,7 @@ def create_router(runtime, identity):
                 raise DomainError('服务版本已变化，请重新安排查询', 409)
             if runtime.execution.store.require('plan_state', plan['id']).get('status') != 'confirmed':
                 runtime.execution.confirm(plan['id'], plan['version'], principal['id'])
-            updated, job = queue_plan(flow, spec, plan, principal, automatic, live=True)
+            updated, job = queue_plan(flow, spec, plan, principal, live=True)
         return execution_response(updated, job, principal)
 
     def require_candidate_skill(flow,plan,principal):
@@ -1456,7 +1445,7 @@ def create_router(runtime, identity):
                        for rule in columns.values()):
                 raise DomainError('科研图表需要数值指标。请在输入框中选择计数或允许交付的数值字段。')
 
-    def queue_plan(flow, spec, plan, principal, automatic, *, view=None, preview=None, live=False):
+    def queue_plan(flow, spec, plan, principal, *, view=None, preview=None, live=False):
         if context:=flow.get('custom_service'):
             custom.current_service(store,context,principal)
         if binding:=flow.get('candidate_query'):
@@ -1473,18 +1462,13 @@ def create_router(runtime, identity):
                 raise DomainError('当前账户只能查看单值计数，无法查看本次选定的输出。',403)
             require_candidate_skill(flow,plan,principal)
         require_plan_scope(principal,runtime,plan)
-        if automatic:
-            from execution.security.output_policy import output_authorization_requirements
-            requirements = output_authorization_requirements(plan)
-            if requirements is None or requirements['health'] or requirements['identifier']:
-                raise DomainError('这次查询包含需要确认的明细，请核对后执行', 409)
         plan=runtime.execution.store.require('plan',plan['id'],plan['version'])
         policy=plan.get('execution_policy') or {}
         try:
             deadline=datetime.fromisoformat(str(policy.get('deadline_at','')).replace('Z','+00:00'))
         except (TypeError,ValueError):
-            raise DomainError('查询方案期限无效，不能自动执行',409)
-        if deadline.tzinfo is None:raise DomainError('查询方案期限缺少时区，不能自动执行',409)
+            raise DomainError('查询方案期限无效，不能执行',409)
+        if deadline.tzinfo is None:raise DomainError('查询方案期限缺少时区，不能执行',409)
         expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
         if expires_at<=datetime.now(timezone.utc):raise DomainError('查询方案已过期，请重新描述需求',409)
         reusable_states=('queued','running') if live else ('queued','running','success')
@@ -1543,5 +1527,5 @@ def create_router(runtime, identity):
         updated=intake.reconcile_execution(updated,principal['id'])
         return {'flow':updated,'job':{'id':job['id'],'state':job['state']},
                 'permission':{'level':level_for(principal),'visibility':principal.get('visibility')},
-                'note':'已按当前账户数据范围自动执行；结果会按账户等级脱敏或汇总。'}
+                'note':'已按确认的方案提交查询，结果按当前账户权限交付。'}
     return router

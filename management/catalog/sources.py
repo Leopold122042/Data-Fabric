@@ -111,7 +111,7 @@ class SourceRegistry:
             def snapshot(self):raise DomainError(self.error)
         result={}
         for source in self.store.list('source'):
-            if source['connector']=='doris' or source.get('imaging_profile'):
+            if source['connector']=='doris' or source.get('imaging_profile') or source.get('managed_connector'):
                 continue
             try:
                 path=self.resolve_path(source['path'])

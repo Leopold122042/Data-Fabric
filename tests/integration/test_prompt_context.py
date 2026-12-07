@@ -52,3 +52,21 @@ class OllamaPromptContextTest(unittest.TestCase):
             limit = (payload['options']['num_ctx'] - payload['options']['num_predict']) * 3
             self.assertLess(sum(len(m['content'].encode('utf-8')) for m in payload['messages']), limit)
         self.assertLess(len(payloads[1]['messages'][-1]['content']), len(payloads[0]['messages'][-1]['content']))
+
+
+class QwenPromptContextTest(unittest.TestCase):
+    def test_qwen_forwards_explicit_non_reasoning_mode(self):
+        payloads = []
+
+        def response(request, **kwargs):
+            payloads.append(json.loads(request.data))
+            return BytesIO(b'{"choices":[{"message":{"content":"{}"}}]}')
+
+        with patch.dict('os.environ', {'MEDFABRIC_OPENAI_API_KEY':'fixture'}):
+            client = IntakeLLM(provider='qwen', base_url='http://127.0.0.1:8080/v1', model='fixture')
+            with patch('management.intake.ollama.urllib.request.urlopen', side_effect=response):
+                client.complete_json([], options={'think':False,'num_predict':1500})
+                client.complete_json([])
+        self.assertEqual(payloads[0]['chat_template_kwargs'], {'enable_thinking':False})
+        self.assertEqual(payloads[0]['max_tokens'], 1500)
+        self.assertNotIn('chat_template_kwargs', payloads[1])

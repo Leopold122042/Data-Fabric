@@ -20,7 +20,8 @@ export function workspaceReturn(location) {
   const url=new URL(requested,location.origin);
   const path=url.pathname.replace(/\/+$/,'');
   if(url.origin!==location.origin||workspaceFor(path)!==area)return fallback;
-  const sameAreaEntry=path===fallback||path==='/user/services'||path==='/admin/accounts';
+  const deliveryLink=area==='user'&&/^\/downloads\/query-results\/[A-Za-z0-9_-]{43}$/.test(path);
+  const sameAreaEntry=path===fallback||path==='/user/services'||path==='/admin/accounts'||deliveryLink;
   if(!sameAreaEntry&&!(path.startsWith('/static/')&&path.endsWith('.html')&&path!=='/static/portal/login.html'))return fallback;
   return url.pathname+url.search+url.hash;
  }catch{

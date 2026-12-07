@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from ipaddress import ip_address
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -58,6 +59,20 @@ def inventory(runtime, principal):
             scanned_at=progress['last_success_at']
             if can_manage:
                 imaging=progress
+        elif record.get('managed_connector'):
+            kind = record['managed_connector']
+            state = store.get('connector_scan', source_id) or {}
+            status = state.get('status', 'pending')
+            scanned_at = state.get('last_success_at')
+            detail = ('从原始数据库实时只读查询' if record['read_mode']=='live' else '查询最近发布的快照')
+            if status == 'failed':
+                detail = '最近扫描失败，保留上次发布的目录'
+                if can_manage and state.get('error'):
+                    detail += ' · ' + state['error']
+            elif status == 'empty':
+                detail = '当前范围内没有已发布的表'
+            if can_manage:
+                detail += f' · 略过 {state["ignored_objects"]} 个不支持的对象' if state.get('ignored_objects') else ''
         elif source_id in known:
             kind = 'builtin'
         elif source_id == 'openalex':
@@ -96,7 +111,8 @@ def inventory(runtime, principal):
                 status, detail = 'failed', '找不到已登记的来源文件'
         items.append({'id':source_id, 'name':name, 'kind':kind, 'status':status,
                       'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail,
-                      **({'imaging':imaging} if imaging else {})})
+                      **({'imaging':imaging} if imaging else {}),
+                      **({'managed':True} if record.get('managed_connector') and can_manage else {})})
     return {'items': sorted(items, key=lambda item: (item['name'].casefold(), item['id'])),
             'openalex': {'configured': bool(openalex.get('key_configured')),
                          'last_success_at': openalex.get('last_success_at')},
@@ -245,6 +261,52 @@ def create_router(runtime, identity):
         if level_for(principal)!=4 or principal['role']!='platform':
             raise DomainError('请使用 4 级平台管理员账号管理影像目录',403)
         return principal['id']
+
+    def connector_writer(request):
+        principal = identity.principal(request)
+        require_action(principal,'source.create')
+        if level_for(principal) != 4 or principal['role'] != 'platform':
+            raise DomainError('请使用 4 级平台管理员账号管理外部连接器',403)
+        return principal['id']
+
+    def local_connector_admin(request):
+        try:
+            return ip_address(request.client.host).is_loopback if request.client else False
+        except ValueError:
+            return False
+
+    async def connector_body(request):
+        if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json':
+            raise DomainError('请以 JSON 提交接入配置', 415)
+        return await _json(request)
+
+    @router.get('/connectors')
+    def connector_options(request: Request):
+        connector_writer(request)
+        try:
+            options = catalog.connected.options()
+        except DomainError:
+            options = []
+        return {'items':options, 'local_access':local_connector_admin(request)}
+
+    @router.post('/connectors/inspect')
+    async def connector_inspect(request: Request):
+        actor = connector_writer(request)
+        return await run_in_threadpool(catalog.connected.inspect,await connector_body(request),actor,
+                                       allow_local=local_connector_admin(request))
+
+    @router.post('/connectors/publish')
+    async def connector_publish(request: Request):
+        actor = connector_writer(request)
+        body = await connector_body(request)
+        source_id, name, tables = _validated_publication(body.get('source_id'),body.get('name'),body.get('tables'))
+        return await run_in_threadpool(catalog.connected.publish,body,actor,source_id,name,tables,
+                                       allow_local=local_connector_admin(request))
+
+    @router.post('/connectors/{source_id}/refresh')
+    async def connector_refresh(source_id:str, request:Request):
+        actor = connector_writer(request)
+        return await run_in_threadpool(catalog.connected.refresh,source_id,actor)
 
     @router.post('/imaging/setup')
     def imaging_setup(request:Request):

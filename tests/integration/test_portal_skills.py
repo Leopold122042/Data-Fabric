@@ -90,6 +90,7 @@ class PortalSkillsTest(unittest.TestCase):
         workbook.close()
 
     def test_selected_service_can_use_skill_and_download_authorized_report(self):
+        from fastapi.testclient import TestClient
         from management.catalog.openalex import SEARCH
 
         works = [{'id':'https://openalex.org/W101','display_name':'Publication fixture',
@@ -118,11 +119,35 @@ class PortalSkillsTest(unittest.TestCase):
         self.assertEqual(chart['column'],'cited_by_count')
         self.assertEqual(sum(bucket['count'] for bucket in chart['bins']),1)
         self.assertTrue(delivery['can_download'])
+        self.assertTrue(delivery['can_qr_download'])
+        self.assertFalse(delivery['can_share'])
         download = self.client.get(ROOT+'/queries/'+flow['id']+'/download', headers=PLATFORM,
                                    params={'delivery_id':delivery['delivery_id']})
         self.assertEqual(download.status_code,200,download.text if not download.is_success else '')
         with closing(load_workbook(BytesIO(download.content),read_only=True)) as workbook:
             self.assertIn('数据体检',workbook.sheetnames)
+            self.assertIn(('Skill 版本',1),list(workbook['取数说明'].values))
+
+        username, password = 'demo-platform', 'Fixture-Skill-Workbook!'
+        accounts = self.app.state.accounts
+        accounts.register_account(username,password,'Workbook test')
+        accounts.update_account(username,level=4)
+        token,_ = accounts.authenticate(username,password)
+        owner = TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token})
+        guest = TestClient(self.app,client=('192.168.1.24',20002))
+        self.addCleanup(owner.close)
+        self.addCleanup(guest.close)
+        link = owner.post(ROOT+'/queries/'+flow['id']+'/download-link',json={'delivery_id':delivery['delivery_id']})
+        self.assertEqual(link.status_code,200,link.text)
+        self.assertTrue(link.json()['requires_login'])
+        target = link.json()['url']
+        self.assertEqual(guest.get(target,follow_redirects=False).status_code,303)
+        scanned = owner.get(target)
+        self.assertEqual(scanned.status_code,200)
+        with closing(load_workbook(BytesIO(scanned.content))) as workbook:
+            self.assertEqual(list(workbook.active.values)[1],('Publication fixture',7))
+            self.assertIn('数据体检',workbook.sheetnames)
+            self.assertEqual(len(workbook['数值分布']._charts),1)
             self.assertIn(('Skill 版本',1),list(workbook['取数说明'].values))
 
     def test_old_skills_are_hidden_and_history_still_loads(self):

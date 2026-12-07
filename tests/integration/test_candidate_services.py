@@ -8,7 +8,7 @@ from unittest.mock import patch
 from openpyxl import load_workbook
 
 from execution.service_tools import tool_descriptor
-from management.catalog.openalex import STATS
+from management.catalog.openalex import DETAIL, STATS
 from management.services.discovery import TZ, DiscoveryCatalog, _proposal_shape, candidate_id
 from platform_core.storage import DomainError
 from tests.integration import test_portal
@@ -49,6 +49,13 @@ class CandidateServicesTest(unittest.TestCase):
         self.client.get(url, headers=PLATFORM)
         return self.post(url+'/result', {})
 
+    def confirm(self, flow):
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',flow)
+        self.assertFalse(self.e.store.list('job'))
+        return self.post(f"{QUERIES}/{flow['id']}/execute",
+                         {'expected_version':flow['version'],'confirmed':True})['flow']
+
     def test_click_executes_single_group_and_empty_result_with_stable_headers(self):
         for value, rows in (('A', [['A', 3]]), ('missing', [])):
             with self.subTest(value=value):
@@ -58,13 +65,15 @@ class CandidateServicesTest(unittest.TestCase):
                 self.assertEqual(card['status'], 'ready', card['gap'])
                 self.assertEqual(card['plan']['outputs'], ['cohort', '基础记录数'])
                 endpoint = f"{BASE}/{card['id']}/run"
-                stale = self.client.post(endpoint, json={'expected_version': card['version']-1}, headers=PLATFORM)
+                unconfirmed = self.client.post(endpoint,json={'expected_version':card['version']},headers=PLATFORM)
+                self.assertEqual(unconfirmed.status_code,409)
+                stale = self.client.post(endpoint, json={'expected_version': card['version']-1,'confirmed':True}, headers=PLATFORM)
                 self.assertEqual(stale.status_code, 409, stale.text)
-                denied = self.client.post(endpoint, json={'expected_version': card['version']},
+                denied = self.client.post(endpoint, json={'expected_version': card['version'],'confirmed':True},
                                           headers={'X-Demo-Role': 'requester'})
                 self.assertEqual(denied.status_code, 403, denied.text)
                 with patch('management.intake.semantic_query.interpret') as model:
-                    flow = self.post(endpoint, {'expected_version': card['version']})['flow']
+                    flow = self.post(endpoint, {'expected_version': card['version'],'confirmed':True})['flow']
                 model.assert_not_called()
                 self.assertEqual(flow['state'], 'query_queued')
                 delivery = self.result(flow)
@@ -139,15 +148,14 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(config['initial_values']['groups'], ['observations.cohort'])
         choices = {item['key']:item for item in config['template_fields']}
         self.assertIn('observations.cohort', {choice['value'] for choice in choices['groups']['choices']})
-        body = {'text': '观测分布', 'skill': 'scientific-visualization',
+        body = {'text': '观测分布', 'skill': 'scientific-visualization', 'auto_execute':True,
                 'candidate': {'id': card['id'], 'version': card['version'],
                               'options': config['initial_values'], 'manual': False}}
         with patch('management.intake.semantic_query.interpret') as model:
             flow = self.post(QUERIES, body)['flow']
         model.assert_not_called()
-        self.assertEqual(flow['state'], 'query_queued')
         self.assertTrue(flow['candidate_query']['fixed'])
-        result = self.result(flow)
+        result = self.result(self.confirm(flow))
         self.assertEqual(result['result']['rows'], [['A',3]])
         self.assertEqual(result['skill_report']['charts'][0]['bins'], [{'label':'A','count':3}])
 
@@ -166,10 +174,66 @@ class CandidateServicesTest(unittest.TestCase):
         options['filters'][0]['value'] = 3
         options['outputs'] = ['observations.value']
         flow = self.post(QUERIES,body)['flow']
-        self.assertEqual(flow['state'],'query_queued')
-        result = self.result(flow)['result']
+        result = self.result(self.confirm(flow))['result']
         self.assertEqual(result['columns'],['value'])
         self.assertCountEqual(result['rows'],[[3],[4]])
+
+    def test_inline_accepts_empty_cleaning_and_preserves_declared_group(self):
+        intent = self.intent('analysis', [], limit=None, cleaning=None)
+        card = self.propose(intent, distribution={'groups':['observations.cohort'], 'metrics':['count','metric_1']})
+        self.assertEqual(card['status'],'needs_context')
+        self.assertIn('分组维度和计算量',card['gap'])
+        draft = self.client.get(f"{BASE}/{card['id']}/draft",params={'expected_version':card['version']},
+                                headers=PLATFORM).json()
+        options = draft['composer']['initial_values']
+        self.assertEqual(options['groups'],['observations.cohort'])
+        body = {'text':'观测分布','candidate':{'id':card['id'],'version':card['version'],'options':options}}
+        blocked = self.client.post(QUERIES,json=body,headers=PLATFORM)
+        self.assertEqual(blocked.status_code,422)
+        self.assertIn('统计指标',blocked.json()['error'])
+        options['metrics'] = ['sum|observations.value']
+        result = self.result(self.confirm(self.post(QUERIES,body)['flow']))['result']
+        self.assertCountEqual(result['rows'],[['A',3,6.0],['B',1,4.0]])
+
+    def test_existing_candidate_with_empty_options_is_rechecked(self):
+        intent = self.intent('analysis', [], limit=None, cleaning=None,
+                             analysis={'groups':['observations.cohort'],'measures':[]})
+        card = self.propose(intent, distribution={'groups':['observations.cohort'],'metrics':['count']})
+        self.assertEqual(card['status'],'ready')
+        store = self.m.store
+        row = store.require('service_candidate',card['id'])
+        store.save('service_candidate',row['id'],{**row,'status':'needs_context','plan':{},
+                   'gap':'请为每项清洗规则指定一个目录字段'},row['version'],'demo-platform')
+        cards = self.client.get(BASE,headers=PLATFORM).json()['candidates']
+        refreshed = next(item for item in cards if item['id']==row['id'])
+        self.assertEqual(refreshed['status'],'ready')
+        self.assertEqual(refreshed['gap'],'')
+
+    def test_published_module_draft_is_available_when_model_discovery_failed(self):
+        works = [{'id':'https://openalex.org/W101','display_name':'Publication fixture',
+                  'publication_year':2026,'publication_date':'2026-02-01'}]
+        with patch.object(self.runtime.openalex, '_request_page', return_value={'results': works}):
+            self.runtime.openalex.refresh()
+        worker = self.runtime.service_discovery
+        worker._save({'phase':'failed','message':'候选发现未完成'})
+        service_name = tool_descriptor(DETAIL)['name']
+        with patch.object(worker, '_propose', side_effect=AssertionError('列表不能调用模型')):
+            cards = self.client.get(BASE, headers=PLATFORM).json()['candidates']
+            card, = [item for item in cards if item['name'] == service_name]
+            repeat = self.client.get(BASE, headers=PLATFORM).json()['candidates']
+        self.assertEqual(next(item for item in repeat if item['id'] == card['id'])['version'], card['version'])
+        self.assertEqual(card['status'], 'needs_context')
+        self.assertIn('DOI', card['gap'])
+        draft = self.client.get(f"{BASE}/{card['id']}/draft", params={'expected_version':card['version']},
+                                headers=PLATFORM).json()
+        options = draft['composer']['initial_values']
+        body = {'text':service_name,'candidate':{'id':card['id'],'version':card['version'],'options':options}}
+        error = self.client.post(QUERIES,json=body,headers=PLATFORM)
+        self.assertEqual(error.status_code,422)
+        self.assertFalse(self.e.store.list('job'))
+        options.update({'step0:identifier':'W101','step0:outputs':['title']})
+        flow = self.post(QUERIES,body)['flow']
+        self.assertEqual(self.result(self.confirm(flow))['result']['rows'], [['Publication fixture']])
 
     def test_free_text_cannot_discard_a_selected_filter(self):
         selected = {'field':'observations.cohort','op':'=','value':'A'}

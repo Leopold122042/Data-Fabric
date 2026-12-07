@@ -175,6 +175,52 @@ class ImagingSourceTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT kind,file_format FROM files WHERE path='file.nii.gz'").fetchone(),
                              ('nifti','NIfTI'))
 
+    def test_clinical_ct_service_preserves_preview_field_and_account_scope(self):
+        self.setup_files()
+        self.manager.connect=self.local_reader
+        headers={'X-Demo-Role':'platform'}
+        with patch('medsim.DATA_DIR',self.data), patch('management.catalog.imaging.generate_definitions',return_value={}):
+            registered=self.post('/imaging/register',{'profile_id':'pulmonary-hospital','directory':'.',
+                'source_id':'lung_hospital','name':'肺科医院影像','daily_time':'02:00'})
+            self.assertEqual(registered.status_code,200,registered.text)
+            self.manager.run_due()
+            base='/api/portal/service-discovery'
+            cards=self.client.get(base,headers=headers).json()['candidates']
+            card,=[item for item in cards if item['name']=='肺科医院临床 CT 影像预览']
+            self.assertEqual(card['status'],'ready')
+            self.assertIn('series_key',card['plan']['output_columns'])
+            visible=self.client.get(base,headers={'X-Demo-Role':'auditor'}).json()['candidates']
+            self.assertFalse(any(item['id']==card['id'] for item in visible))
+            draft=self.client.get(f"{base}/{card['id']}/draft",headers=headers,
+                                 params={'expected_version':card['version']}).json()
+            options=draft['composer']['initial_values']
+            body={'text':card['name'],'candidate':{'id':card['id'],'version':card['version'],'options':options}}
+            key=options['outputs'].pop(0)
+            denied=self.client.post('/api/portal/queries',headers=headers,json=body)
+            self.assertEqual(denied.status_code,422,denied.text)
+            self.assertIn('影像序列标识',denied.json()['error'])
+            options['outputs'].insert(0,key)
+            prepared=self.client.post('/api/portal/queries',headers=headers,json=body)
+            self.assertEqual(prepared.status_code,200,prepared.text)
+            flow=prepared.json()['flow']
+            self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+            self.assertNotIn('job_id',flow)
+            query=f"/api/portal/queries/{flow['id']}"
+            execute=self.client.post(query+'/execute',headers=headers,json={'confirmed':True,'expected_version':flow['version']})
+            self.assertEqual(execute.status_code,200,execute.text)
+            execution=self.runtime.execution
+            outcome=execution.run(execution.store.require('job',execute.json()['job']['id']))
+            self.assertEqual(outcome['state'],'success',outcome.get('error'))
+            self.client.get(query,headers=headers)
+            delivery=self.client.post(query+'/result',headers=headers,json={}).json()
+            self.assertEqual(delivery['image_columns'],['series_key'])
+            series_key=delivery['result']['rows'][0][0]
+            preview=self.client.get(query+'/image',headers=headers,params={
+                'column':'series_key','key':series_key,'delivery_id':delivery['delivery_id']})
+            self.assertEqual(preview.status_code,200,preview.text)
+            self.assertEqual(preview.json()['dataset'],'hospital')
+            self.assertEqual(preview.json()['slice_count'],2)
+
     def test_published_graph_query_preview_and_protected_bundle(self):
         data_root=patch('medsim.DATA_DIR',self.data)
         data_root.start()

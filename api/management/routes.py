@@ -1078,7 +1078,10 @@ def create_router(runtime,identity):
     @router.post('/intake/flows/{flow_id}/read-delivery')
     @query_actions.post('/queries/{flow_id}/result')
     async def read_intake_delivery(flow_id:str,request:Request,response:Response,delivery_id:str|None=None):
-        from execution.result_downloads import download_permissions
+        from execution.result_downloads import (account_qr_download_allowed, download_permissions,
+                                                has_skill_workbook, read_active_delivery)
+
+        from execution.cleaning_product import can_clean
 
         user=who(request,action='delivery.read')
         with runtime.execution.lock,m.store.lock:
@@ -1087,17 +1090,18 @@ def create_router(runtime,identity):
                 raise DomainError('二维码对应的查询结果已不可用，请从原查询获取当前结果。',410)
             if flow.get('state')!='query_completed' or not flow.get('delivery_id'):
                 raise DomainError('当前流程还没有可读取的查询结果',409)
-            plan=runtime.execution.get(flow.get('execution_plan_id',''),flow.get('execution_plan_version'))
-            runtime.execution.current(plan)
-            require_plan_scope(user,runtime,plan)
-            delivery=runtime.execution.delivery.read(flow['delivery_id'],user['id'],plan)
+            plan,delivery,grant=read_active_delivery(runtime,flow,flow['delivery_id'],user)
             flow=m.store.save('intake_flow',flow_id,{**flow,'delivery_result_read_at':datetime.now(timezone.utc).isoformat()},
                 flow['version'],user['id'],'用户读取受控查询交付结果')
-        grant=runtime.execution.store.require('grant',delivery['grant_id'])
         response.headers['Cache-Control']='no-store'
         permissions=download_permissions(plan,user)
+        if has_skill_workbook(flow):
+            permissions['can_share']=False
+        permissions['can_qr_download']=(permissions['can_download']
+                                       or account_qr_download_allowed(runtime,plan,grant,user))
         if flow.get('dataset_service'):
             permissions={**permissions,'can_download':permissions['can_download'] and level_for(user)>=2,
+                         'can_qr_download':permissions['can_qr_download'] and level_for(user)>=2,
                          'can_share':False}
         from management.catalog.imaging_delivery import image_columns
         from management.intake.skills import result_summary
@@ -1106,9 +1110,18 @@ def create_router(runtime,identity):
                               calculation=plan.get('execution_policy',{}).get('calculation'))
         summary=result_summary(flow,result)
         report=build_skill_report(flow,result,user)
+        coverage = None
+        if plan['output_mode'] == 'object' and level_for(user)>=2 and not result.get('suppressed'):
+            job = runtime.execution.store.get('job', delivery['receipt']['run_id']) or {}
+            coverage = ((job.get('nodes') or {}).get(plan.get('output_node'), {}).get('trace') or {}).get('join_coverage')
+            if coverage:
+                source = m.store.get('source', coverage['source_id']) or {}
+                coverage = {**coverage, 'source_label':source.get('name') or coverage['source_id']}
         return {'flow':flow,'delivery_id':delivery['id'],
                 'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
                 **permissions,
+                'can_clean':can_clean(plan,result,user),
+                'join_coverage':coverage,
                 'result':result,
                 **({'skill_summary':summary} if summary is not None else {}),
                 **({'skill_report':report} if report is not None else {}),

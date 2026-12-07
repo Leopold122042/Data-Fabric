@@ -14,3 +14,10 @@ xlrd>=2,<3
 sqlglot>=26,<30
 
 PyMySQL>=1.1.2,<1.2
+
+SQLAlchemy>=2,<3
+psycopg[binary]>=3.2,<4
+pyodbc>=5.2,<6
+oracledb>=2.5,<5
+boto3>=1.36,<2
+paramiko>=3.5,<5

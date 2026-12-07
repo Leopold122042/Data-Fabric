@@ -178,6 +178,18 @@ class SemanticQueryTest(PortalTest):
         with closing(sqlite3.connect(self.data/'his.db')) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM observations WHERE cohort='Z'").fetchone()[0],5)
 
+    def test_null_cleaning_keeps_default_check_and_still_rejects_invalid_rules(self):
+        from management.intake.semantic_query import with_requested_cleaning
+
+        intent = self.intent(limit=None, cleaning=None)
+        self.assertFalse(compile_intent(intent,self.m.store).get('cleaning'))
+        checked = with_requested_cleaning(intent,'请清洗查询结果',[])
+        self.assertEqual(checked['cleaning'],[{'op':'missing_report','field':'observations.value'}])
+        for malformed in ({}, False, [{'op':'trim'}]):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(DomainError,'请为每项清洗规则指定一个目录字段'):
+                    compile_intent({**intent,'cleaning':malformed},self.m.store)
+
     def test_aggregate_uses_cleaned_field_values(self):
         with closing(sqlite3.connect(self.data/'his.db')) as db, db:
             db.executemany('INSERT INTO observations VALUES (?,?,?)',[
@@ -389,7 +401,7 @@ class SemanticQueryTest(PortalTest):
         anonymous_scope={'X-Demo-Role':'requester'}
         self.assertEqual(self.client.get(base,headers=anonymous_scope).json()['candidates'],[])
         self.assertEqual(self.client.post(base+'/run',json={},headers=anonymous_scope).status_code,403)
-        flow=self.post(base+'/'+ready['id']+'/run',{'expected_version':ready['version']})['flow']
+        flow=self.post(base+'/'+ready['id']+'/run',{'expected_version':ready['version'],'confirmed':True})['flow']
         self.assertEqual(flow['state'],'query_queued')
         self.assertEqual(flow['candidate_query']['id'],ready['id'])
         job=self.e.run(self.e.store.require('job',flow['job_id']))
@@ -460,9 +472,12 @@ class SemanticQueryTest(PortalTest):
                     result = self.post('/api/portal/queries',
                         {'text':f'找 OpenAlex {keyword} 论文和第一篇的作者机构','auto_execute':True})
                 flow = result['flow']
-                self.assertEqual(flow['state'], 'query_queued', result.get('auto_error'))
+                self.assertEqual(flow['state'], 'waiting_manual_spec_confirmation')
+                self.assertNotIn('job_id',flow)
                 self.assertEqual(flow['query_mode'], 'assistant_service')
                 self.assertEqual(flow['assistant_plan']['steps'][1]['depends_on'], ['s1'])
+                url = '/api/portal/queries/' + flow['id']
+                flow = self.post(url+'/execute',{'expected_version':flow['version'],'confirmed':True})['flow']
                 job = self.e.run(self.e.store.require('job', flow['job_id']))
                 self.assertEqual(job['state'], 'success', job.get('error'))
                 url = '/api/portal/queries/' + flow['id']
@@ -491,8 +506,9 @@ class SemanticQueryTest(PortalTest):
             self.assertEqual(old.status_code, 409)
             stale = self.client.get(url, headers={'X-Demo-Role':'platform'}).json()['flow']
             self.assertEqual(stale['state'], 'attention')
-            retried = self.post(url + '/retry-understanding', {'expected_version':stale['version']})['flow']
+            retried = self.post(url + '/retry-understanding', {'expected_version':stale['version'],'auto_execute':True})['flow']
             self.assertEqual(retried['state'], 'waiting_manual_spec_confirmation')
+            self.assertNotIn('job_id',retried)
             self.assertEqual(retried['service_versions'][SEARCH], adjusted['version'])
 
     def test_openalex_yearly_service_normalizes_model_arguments(self):
@@ -613,22 +629,20 @@ class SemanticQueryTest(PortalTest):
         self.assertNotIn('tools',model.call_args.kwargs)
         self.assertEqual(directory_flow['state'],'waiting_manual_spec_confirmation')
 
-    def test_assistant_submits_clear_public_query_without_second_confirmation(self):
-        for text, state in [('查询 A 组数值', 'query_queued'), ('查 A 组数值，只预览', 'waiting_manual_spec_confirmation')]:
-            with self.subTest(text=text):
-                intent = self.intent(operation='query', service_steps=[])
-                with patch('management.intake.semantic_query.interpret', return_value=intent):
-                    reply = self.post('/api/portal/queries', {'text':text,'auto_execute':True})
-                flow = reply['flow']
-                self.assertEqual(flow['state'], state, reply.get('auto_error'))
-                if state != 'query_queued':
-                    self.assertNotIn('job_id', flow)
-                    continue
-                job = self.e.run(self.e.store.require('job', flow['job_id']))
-                self.assertEqual(job['state'], 'success', job.get('error'))
-                url = '/api/portal/queries/' + flow['id']
-                self.client.get(url, headers={'X-Demo-Role':'platform'})
-                self.assertEqual(self.post(url + '/result', {})['result']['rows'], [[2.0],[1.0]])
+    def test_clear_query_waits_for_explicit_confirmation_even_from_an_old_client(self):
+        intent = self.intent(operation='query', service_steps=[])
+        with patch('management.intake.semantic_query.interpret', return_value=intent):
+            reply = self.post('/api/portal/queries', {'text':'查询 A 组数值','auto_execute':True})
+        flow = reply['flow']
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',flow)
+        url = '/api/portal/queries/' + flow['id']
+        unconfirmed = self.client.post(url+'/execute',json={'expected_version':flow['version']},
+                                       headers={'X-Demo-Role':'platform'})
+        self.assertEqual(unconfirmed.status_code,422)
+        self.assertFalse(self.e.store.list('job'))
+        self.assertFalse(self.e.store.list('grant'))
+        self.assertEqual(self.run_analysis(flow)['rows'],[[2.0],[1.0]])
 
     def test_result_workbook_can_be_downloaded_without_login_until_revoked(self):
         from datetime import timedelta
@@ -661,6 +675,12 @@ class SemanticQueryTest(PortalTest):
             response=owner.post('/api/portal/queries',json={'text':'在 OpenAlex 查标题','auto_execute':True})
         self.assertEqual(response.status_code,200,response.text)
         flow=response.json()['flow']
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',flow)
+        url='/api/portal/queries/'+flow['id']
+        confirmed=owner.post(url+'/execute',json={'expected_version':flow['version'],'confirmed':True})
+        self.assertEqual(confirmed.status_code,200,confirmed.text)
+        flow=confirmed.json()['flow']
         job=self.e.run(self.e.store.require('job',flow['job_id']))
         self.assertEqual(job['state'],'success',job.get('error'))
         url='/api/portal/queries/'+flow['id']
@@ -690,6 +710,72 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(guest.get(urlsplit(expired).path).status_code,404)
         self.e.security.revoke(flow['grant_id'],username)
         self.assertEqual(guest.get(path).status_code,404)
+
+    def test_catalog_workbook_qr_requires_login_and_own_delivery(self):
+        from io import BytesIO
+        from fastapi.testclient import TestClient
+        from openpyxl import load_workbook
+
+        accounts=self.app.state.accounts
+
+        def login(username):
+            password='Fixture-Workbook-2026!'
+            accounts.register_account(username,password,'Workbook permissions test')
+            accounts.update_account(username,level=4)
+            token,_=accounts.authenticate(username,password)
+            session=TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token})
+            self.addCleanup(session.close)
+            return session
+
+        owner=login('workbook_owner')
+        other=login('workbook_other')
+        guest=TestClient(self.app,client=('192.168.1.24',20002))
+        self.addCleanup(guest.close)
+        self._install_coverage_demo()
+        for sql, standard_export in (
+            ("SELECT value FROM observations WHERE cohort = 'A'", True),
+            ("SELECT patient_id, dept FROM visit WHERE visit_id = 1", False),
+        ):
+            with self.subTest(standard_export=standard_export):
+                preview=owner.post('/api/portal/professional',json={'sql':sql,'confirmed':True})
+                self.assertEqual(preview.status_code,200,preview.text)
+                flow=preview.json()['flow']
+                url='/api/portal/queries/'+flow['id']
+                started=owner.post(url+'/execute',json={'confirmed':True,'expected_version':flow['version']})
+                self.assertEqual(started.status_code,200,started.text)
+                job=self.e.run(self.e.store.require('job',started.json()['job']['id']))
+                self.assertEqual(job['state'],'success',job.get('error'))
+                self.assertEqual(owner.get(url).json()['flow']['state'],'query_completed')
+                delivery=owner.post(url+'/result',json={}).json()
+                self.assertEqual(delivery['can_download'],standard_export)
+                self.assertTrue(delivery['can_qr_download'])
+                self.assertFalse(delivery['can_share'])
+
+                params={'delivery_id':delivery['delivery_id']}
+                self.assertEqual(owner.post(url+'/download-link',json=params).status_code,403)
+                request={**params,'requires_login':True}
+                self.assertEqual(other.post(url+'/download-link',json=request).status_code,403)
+                link=owner.post(url+'/download-link',json=request)
+                self.assertEqual(link.status_code,200,link.text)
+                self.assertTrue(link.json()['requires_login'])
+                path=link.json()['url']
+                self.assertTrue(path.startswith('/downloads/query-results/'))
+                scanned=guest.get(path,follow_redirects=False)
+                self.assertEqual(scanned.status_code,303)
+                self.assertTrue(scanned.headers['location'].startswith('/user/login?return='))
+                self.assertEqual(other.get(path).status_code,403)
+                file=owner.get(path)
+                self.assertEqual(file.status_code,200)
+                self.assertIn('spreadsheetml.sheet',file.headers['content-type'])
+                with closing(load_workbook(BytesIO(file.content),read_only=True)) as workbook:
+                    rows=list(workbook.active.values)
+                    self.assertEqual([list(row) for row in rows[1:]],delivery['result']['rows'])
+                self.assertTrue(any(run.get('task_scope')=='qr_workbook_download'
+                                    and run.get('delivery_id')==delivery['delivery_id']
+                                    for run in self.runtime.management.evidence.list()))
+                self.assertEqual(owner.get(url+'/download',params=params).status_code,200 if standard_export else 403)
+                self.e.security.revoke(started.json()['flow']['grant_id'],'workbook_owner')
+                self.assertEqual(owner.get(path).status_code,404)
 
     def test_download_origin_uses_lan_for_loopback_and_keeps_configured_origin(self):
         from starlette.requests import Request
@@ -1017,8 +1103,11 @@ class SemanticQueryTest(PortalTest):
         with patch('management.intake.semantic_query.interpret', return_value=intent):
             result = self.post('/api/portal/queries', {'text':'内科就诊中的女性患者数量，按患者去重','auto_execute':True})
         flow = result['flow']
-        self.assertEqual(flow['state'], 'query_queued', result.get('auto_error'))
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',flow)
         self.assertEqual(len(flow['professional_preview']['join_path']), 1)
+        url = '/api/portal/queries/' + flow['id']
+        flow = self.post(url+'/execute',{'expected_version':flow['version'],'confirmed':True})['flow']
         job = self.e.run(self.e.store.require('job', flow['job_id']))
         self.assertEqual(job['state'], 'success', job.get('error'))
         url = '/api/portal/queries/' + flow['id']
@@ -1103,6 +1192,7 @@ class SemanticQueryTest(PortalTest):
         self.assertIn('intent',option)
         with patch('management.intake.semantic_query.interpret',side_effect=AssertionError('口径已确定')):
             ready=self.post('/api/portal/queries/'+flow['id']+'/clarify',{'expected_version':flow['version'],
+                'auto_execute':True,
                 'answers':[{'intent_id':'operation-0','option_id':option['id']}]})['flow']
         self.assertEqual(ready['state'],'waiting_manual_spec_confirmation')
         self.assertEqual(ready['clarification_answers'][0]['answer'],'早于 1 月 3 日')
@@ -1121,9 +1211,10 @@ class SemanticQueryTest(PortalTest):
         self.assertFalse(stalled['field_bindings'])
         self.assertEqual(stalled['clarification_answers'][0]['answer'],'已确认的状态')
         with patch('management.intake.semantic_query.interpret',return_value=self.intent()) as model:
-            ready=self.post(url+'/retry-understanding',{'expected_version':stalled['version']})['flow']
+            ready=self.post(url+'/retry-understanding',{'expected_version':stalled['version'],'auto_execute':True})['flow']
         self.assertEqual(model.call_args.kwargs['clarifications'],stalled['clarification_answers'])
         self.assertEqual(ready['state'],'waiting_manual_spec_confirmation')
+        self.assertNotIn('job_id',ready)
 
     def test_registered_people_counts_can_recover_a_missing_scope(self):
         self.m.catalog.ingest('doris-nju',{'tables':{

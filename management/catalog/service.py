@@ -8,6 +8,7 @@ class Catalog:
         self.store = store
         self.sources = None
         self.doris = None
+        self.connected = None
 
     def objects(self, **filters):
         rows = self.store.list('object', filters.get('at'))

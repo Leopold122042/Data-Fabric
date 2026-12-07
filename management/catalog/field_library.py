@@ -118,8 +118,8 @@ class FieldLibrary:
                 aliases=body.get('aliases',old.get('aliases',[]))
                 if not isinstance(aliases,list) or len(aliases)>50 or any(not isinstance(x,str) or len(x)>100 for x in aliases):raise DomainError('别名应为最多50项的文本列表')
                 data.update(aliases=list(dict.fromkeys(x.strip() for x in aliases if x.strip())),status='draft',confirmed_by=None,confirmed_at=None,confirmation_note=None)
-                if ((self.store.get('source',field['source_id']) or {}).get('imaging_profile')
-                        and old.get('status')=='confirmed'):
+                source = self.store.get('source',field['source_id']) or {}
+                if (source.get('imaging_profile') or source.get('managed_connector')) and old.get('status')=='confirmed':
                     if not data['label'] or not data['definition'] or not data['basis']:
                         raise DomainError('请保留字段名称、定义和依据')
                     data.update(status='confirmed',definition_origin='admin',confirmed_by=actor,confirmed_at=now(),

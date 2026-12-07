@@ -127,19 +127,25 @@ def build(row, card, snapshot, tools):
     lines.append('{{filters}}。')
     if selection == 'analysis':
         analysis = intent.get('analysis') or {}
+        distribution = proposal.get('distribution') or {}
         labels = card.get('plan',{}).get('column_labels',{})
         count_label = labels.get('count') or (row.get('reviewed_distribution') or {}).get('count') or '基础记录数'
         groups = [item for item in fields.values() if item['classification'] in ('public','internal','health')]
-        columns('groups','分组字段',groups,analysis.get('groups') or [],bool(_needs_distribution(proposal) or analysis.get('groups')))
+        default_groups = analysis.get('groups') or distribution.get('groups') or []
+        columns('groups','分组字段',groups,default_groups,bool(_needs_distribution(proposal) or default_groups))
         metrics = [_choice(op+'|'+ref, label+' · '+item['label'])
                    for ref,item in fields.items() if not entity or entity not in tables or item['table']==entity
                    for op,label in ANALYSIS_MEASURES.items()
                    if (op=='count_distinct' and item['classification'] in ('public','internal','health','identifier'))
                    or (op!='count_distinct' and item['type'] in ('integer','number') and item['classification'] in ('public','internal','health'))]
-        columns('metrics','更多统计指标',metrics,[item['op']+'|'+item['field'] for item in analysis.get('measures') or []
-                                                if isinstance(item,dict) and isinstance(item.get('op'),str)
-                                                and isinstance(item.get('field'),str)])
-        lines.extend(['按 {{groups}} 汇总。','输出 '+count_label+'，可选 {{metrics}}。'])
+        default_metrics = [item['op']+'|'+item['field'] for item in analysis.get('measures') or []
+                           if isinstance(item,dict) and isinstance(item.get('op'),str)
+                           and isinstance(item.get('field'),str)]
+        required_metric = card['status']=='needs_context' and any(
+            name!='count' for name in distribution.get('metrics',[]))
+        columns('metrics','统计指标' if required_metric else '更多统计指标',metrics,default_metrics,required_metric)
+        lines.extend(['按 {{groups}} 汇总。','输出 '+count_label+('，另需选择 {{metrics}}。' if required_metric
+                                                               else '，可选 {{metrics}}。')])
     elif selection in ('count','count_people'):
         lines.append('输出'+('去重人数。' if selection=='count_people' else '记录数。'))
     else:
@@ -193,6 +199,8 @@ def configured(row, template, options, *, ready):
 
     proposal = row['proposal']
     original = proposal.get('intent') or {}
+    if row.get('preview_field') and row['preview_field'] not in (options.get('outputs') or []):
+        raise DomainError('查看影像需要返回「影像序列标识」，请勾选该字段再生成方案。')
     unchanged = options == template['initial_values']
     if ready and unchanged:
         return original, proposal['steps'], True

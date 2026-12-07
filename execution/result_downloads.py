@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from execution.security.control import timestamp
-from execution.skill_report import build_skill_report
+from execution.skill_report import CHART_SKILLS, PROFILE_SKILLS, build_skill_report
 from execution.security.output_policy import field_classification, policy_for
 from management.catalog.cohort_coverage import COVERAGE_SERVICE
 from management.catalog.openalex import SERVICES as OPENALEX_SERVICES
@@ -52,11 +52,62 @@ def download_permissions(plan, principal):
     return {'can_download': permitted, 'can_share': permitted and _anonymous_allowed(plan)}
 
 
+def has_skill_workbook(flow):
+    return bool(flow.get('skill_summary') or (flow.get('skill') or {}).get('id') in PROFILE_SKILLS | CHART_SKILLS)
+
+
+def account_qr_download_allowed(runtime, plan, grant, principal):
+    """Allow a private snapshot of a demo result under its original account grant."""
+    if (runtime.execution.store.environment != 'demo' or plan.get('circulation_mode') != 'controlled_compute'
+            or grant.get('scope') != 'local-demo' or grant.get('contract_id')
+            or grant.get('authorization_basis') != 'account_level'
+            or grant.get('subject') != principal['id'] or grant.get('account_level') != level_for(principal)):
+        return False
+    try:
+        require_action(principal, 'delivery.download')
+    except DomainError:
+        return False
+
+    from medsim import SOURCE_DEFS
+
+    demo_sources = {source['id'] for source in SOURCE_DEFS}
+    store = runtime.management.store
+    fields = set()
+    for node in plan.get('nodes', []):
+        if node.get('operation') == 'view':
+            view_id = node['view_id']
+            view = runtime.execution.store.require('view', view_id, plan['view_versions'][view_id])
+            fields.update(view['field_versions'])
+        elif node.get('operation') == 'service':
+            sid = node['service_id']
+            service = store.require('service', sid, plan['service_versions'][sid])
+            if not service.get('source_objects'):
+                return False
+            fields.update(service['source_objects'])
+        else:
+            return False
+    return bool(fields) and all(store.require('object', oid)['source_id'] in demo_sources for oid in fields)
+
+
 def _token_digest(token):
     return hashlib.sha256(token.encode('ascii')).hexdigest()
 
 
-def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
+def read_active_delivery(runtime, flow, delivery_id, principal, plan=None):
+    """Resolve the exact signed delivery under the caller's current plan and scope."""
+    external = runtime.execution
+    if flow.get('state') != 'query_completed' or not delivery_id or flow.get('delivery_id') != delivery_id:
+        raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
+    plan = plan or external.get(flow['execution_plan_id'], flow['execution_plan_version'])
+    external.current(plan)
+    require_plan_scope(principal, runtime, plan)
+    delivery = external.delivery.read(delivery_id, principal['id'], plan)
+    if delivery['plan_id'] != plan['id'] or delivery['plan_version'] != plan['version']:
+        raise DomainError('这份查询结果与当前方案不一致', 410)
+    return plan, delivery, external.store.require('grant', delivery['grant_id'])
+
+
+def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, account_qr=False):
     """Called while holding the execution and management locks."""
     external = runtime.execution
     flow = runtime.management.store.require('intake_flow', flow_id)
@@ -67,14 +118,15 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
     plan = external.get(flow['execution_plan_id'], flow['execution_plan_version'])
     permissions = download_permissions(plan, principal)
-    if not permissions['can_share' if anonymous else 'can_download']:
+    permitted = permissions['can_share' if anonymous else 'can_download']
+    if not permitted and account_qr:
+        grant = external.store.require('grant', flow['grant_id'])
+        permitted = account_qr_download_allowed(runtime, plan, grant, principal)
+    if not permitted:
         raise DomainError('当前交付未授权此下载方式', 403)
-    external.current(plan)
-    require_plan_scope(principal, runtime, plan)
-    delivery = external.delivery.read(delivery_id, principal['id'], plan)
-    if delivery['plan_id'] != plan['id'] or delivery['plan_version'] != plan['version']:
-        raise DomainError('这份查询结果与当前方案不一致', 410)
-    grant = external.store.require('grant', delivery['grant_id'])
+    plan, delivery, grant = read_active_delivery(runtime, flow, delivery_id, principal, plan)
+    if account_qr and delivery['grant_id'] != flow['grant_id']:
+        raise DomainError('这份查询结果与当前授权不一致', 410)
     result = project_result(delivery['result'], principal, grant['min_group_size'],
                             calculation=plan.get('execution_policy', {}).get('calculation'))
     labels = {column['name']: column.get('label') for step in (flow.get('assistant_plan') or {}).get('steps', [])
@@ -87,12 +139,12 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
         labels.update({column['name']: column['label'] for column in dataset['columns']})
         delivery = {**delivery, 'dataset_metadata': {**dataset, 'issued_at': delivery['receipt']['issued_at']}}
     labels.update((flow.get('candidate_query') or {}).get('column_labels',{}))
-    from management.intake.skills import result_summary
-
-    summary = result_summary(flow, result)
-    if summary is not None:
-        delivery = {**delivery,'skill_summary':summary}
     if not anonymous:
+        from management.intake.skills import result_summary
+
+        summary = result_summary(flow, result)
+        if summary is not None:
+            delivery = {**delivery,'skill_summary':summary}
         report = build_skill_report(flow, result, principal)
         if report is not None:
             delivery = {**delivery, 'skill_report': {
@@ -102,26 +154,44 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False):
     return delivery, result, labels
 
 
-def new_download_link(runtime, flow_id, delivery_id, principal):
+def cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id):
+    from execution.cleaning_product import cleaning_input, read_product
+
+    context = cleaning_input(runtime, flow_id, delivery['id'], principal)
+    product, result, report = read_product(context, cleaning_id)
+    return {**delivery,'cleaning_report':{**report,'id':product['id'],
+        'original_delivery':delivery['id'],'source_digest':product['source_digest'],'version':product['cleaning_version'],
+        'created_at':product['updated_at'], 'options':product['options']},
+        'skill_summary':None,'skill_report':None}, result, labels
+
+
+def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_login=False, cleaning_id=None):
     external = runtime.execution
     issuer = runtime.account_store.account(principal['id'])
     if (not issuer or issuer.get('must_change_password')
             or level_for(issuer) != level_for(principal)):
         raise DomainError('请使用有效的平台账号生成扫码下载链接', 403)
     with external.lock, runtime.management.store.lock:
-        delivery, _, _ = read_download(runtime, flow_id, delivery_id, principal, anonymous=True)
+        flow = runtime.management.store.require('intake_flow', flow_id)
+        requires_login = bool(requires_login or cleaning_id or has_skill_workbook(flow))
+        delivery, _, labels = read_download(runtime, flow_id, delivery_id, principal,
+                                       anonymous=not requires_login, account_qr=requires_login)
+        if cleaning_id:
+            cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
+        delivery_expiry = delivery['receipt']['expires_at']
         expires_at = min(datetime.now(timezone.utc) + LINK_LIFETIME,
-                         timestamp(delivery['receipt']['expires_at']))
+                         timestamp(delivery_expiry))
         token = secrets.token_urlsafe(32)
         external.store.save('query_file_link', _token_digest(token), {
             'issuer': principal['id'], 'account_level': level_for(principal),
             'flow_id': flow_id, 'delivery_id': delivery_id, 'expires_at': expires_at.isoformat(),
-            'receipt_digest': delivery['receipt']['result_digest'],
+            'receipt_digest': delivery['receipt']['result_digest'], 'requires_login':requires_login,
+            **({'cleaning_id':cleaning_id} if cleaning_id else {}),
         }, 0, principal['id'], '创建单份表格的限时扫码下载链接')
-    return DOWNLOAD_PREFIX + token, expires_at.isoformat()
+    return DOWNLOAD_PREFIX + token, expires_at.isoformat(), requires_login
 
 
-def redeem_download_link(runtime, token):
+def redeem_download_link(runtime, token, viewer=None):
     invalid = DomainError('下载链接已失效，请从原查询重新生成', 404)
     if not TOKEN_PATTERN.fullmatch(token):
         raise invalid
@@ -130,15 +200,27 @@ def redeem_download_link(runtime, token):
         link = external.store.get('query_file_link', _token_digest(token))
         if not link or timestamp(link['expires_at']) <= datetime.now(timezone.utc):
             raise invalid
+        flow = runtime.management.store.get('intake_flow', link['flow_id'])
+        if not flow:
+            raise invalid
+        requires_login = link.get('requires_login', False) or link.get('cleaning_id') or has_skill_workbook(flow)
+        if requires_login:
+            if not viewer or viewer.get('must_change_password'):
+                raise DomainError('请用发起查询的账号登录后下载', 401)
+            if viewer['id'] != link['issuer']:
+                raise DomainError('请用发起查询的账号下载', 403)
         principal = runtime.account_store.account(link['issuer'])
         if (not principal or principal.get('must_change_password')
                 or level_for(principal) != link['account_level']):
             raise invalid
         try:
             delivery, result, labels = read_download(runtime, link['flow_id'], link['delivery_id'],
-                                                     principal, anonymous=True)
+                                                     principal, anonymous=not requires_login,
+                                                     account_qr=requires_login)
         except DomainError:
             raise invalid from None
         if delivery['receipt']['result_digest'] != link['receipt_digest']:
             raise invalid
-        return delivery['id'], result, labels
+        if cleaning_id := link.get('cleaning_id'):
+            return cleaned_download(runtime, link['flow_id'], delivery, labels, principal, cleaning_id)
+        return delivery, result, labels

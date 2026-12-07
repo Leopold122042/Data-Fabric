@@ -27,7 +27,7 @@ def _write_cell(cell, value):
         raise DomainError('结果包含无法写入 Excel 的值', 422)
 
 
-def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None, summary=None, report=None) -> bytes:
+def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=None, summary=None, report=None, cleaning=None) -> bytes:
     """Encode the table already projected for the caller's account."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -44,7 +44,7 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
 
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = '数据集' if dataset else '查询结果'
+    sheet.title = '清洗后数据' if cleaning else '数据集' if dataset else '查询结果'
     sheet.freeze_panes = 'A2'
     heading_font = Font(bold=True, color='FFFFFF')
     heading_fill = PatternFill(fill_type='solid', fgColor='224869')
@@ -120,6 +120,8 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
                     cell.fill = heading_fill
     if report is not None:
         add_skill_sheets(workbook, report, header)
+    if cleaning is not None:
+        add_cleaning_sheets(workbook, cleaning, header)
     with BytesIO() as output:
         workbook.save(output)
         return output.getvalue()
@@ -143,10 +145,12 @@ def add_skill_sheets(workbook, report, header):
                 _write_cell(sheet.cell(index, column), value)
             sheet.cell(index, 3).number_format = '0.0%'
 
-    if report['charts']:
+    if report['charts'] is not None:
         grouped = any(chart.get('kind')=='grouped' for chart in report['charts'])
         sheet = workbook.create_sheet('分组图表' if grouped else '数值分布')
         sheet.column_dimensions['A'].width = 35
+        if not report['charts']:
+            _write_cell(sheet.cell(1, 1), '本次结果没有可绘图的纯数值字段。')
         start = 1
         for distribution in report['charts']:
             name = header(distribution['column'])
@@ -182,3 +186,39 @@ def add_skill_sheets(workbook, report, header):
     ), notes.max_row + 1):
         _write_cell(notes.cell(row, 1), key)
         _write_cell(notes.cell(row, 2), value)
+
+
+def add_cleaning_sheets(workbook, report, header):
+    from json import dumps
+    from openpyxl.utils import get_column_letter
+
+    def write_sheet(name, rows):
+        sheet = workbook.create_sheet(name)
+        for i, row in enumerate(rows, 1):
+            for j, value in enumerate(row, 1):
+                _write_cell(sheet.cell(i, j), value)
+                sheet.column_dimensions[get_column_letter(j)].width = 26
+        sheet.freeze_panes = 'A2'
+
+    write_sheet('清洗影响', [
+        ['指标','本次结果'], ['原交付编号',report['original_delivery']],
+        ['清洗结果编号',report['id']], ['原始交付摘要',report['source_digest']],
+        ['清洗规则版本',report['version']], ['生成时间',report['created_at']],
+        ['原结果行数',report['input_rows']], ['清洗后行数',report['output_rows']],
+        ['删除缺失行',report['deleted_missing']], ['删除整行重复',report['deduplicated_rows']],
+        ['变更行数',report['changed_rows']], ['质量标记行数',report['flagged_rows']], [],
+        ['字段','清洗前缺失','清洗后缺失'],
+        *[[header(column['name']),column['missing_before'],column['missing_after']] for column in report['columns']],
+    ])
+    write_sheet('清洗规则', [
+        ['字段','方式','参数','命中行数'],
+        *[[header(rule['field']),effect['label'],
+            dumps({key:val for key,val in rule.items() if key not in ('field','op')}, ensure_ascii=False),effect['affected']]
+          for rule,effect in zip(report['options']['rules'], report['rules'])],
+        *([['全部输出列','整行去重','逐列比较',report['deduplicated_rows']]] if report['options']['deduplicate'] else []),
+    ])
+    write_sheet('异常与变更', [
+        ['原查询结果行号','字段','处理方式'],
+        *[[item['row'],header(item['field']) if item['field'] else '全部输出列',item['action']]
+          for item in report['audit']],
+    ])

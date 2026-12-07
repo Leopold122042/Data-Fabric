@@ -145,6 +145,9 @@ class FieldChangeMonitor:
                 success = scan.get('status') == 'success' and isinstance(scan.get('tables'), dict)
                 if source_id.startswith('doris-'):
                     success = success and configured.get(source_id, {}).get('status') == 'connected'
+                elif registrations.get(source_id, {}).get('managed_connector'):
+                    state = self.store.get('connector_scan', source_id) or {}
+                    success = success and state.get('status') in ('ready', 'empty')
                 elif success:
                     success = self._local_available(source_id, registrations.get(source_id), builtin)
                     if source_id in builtin:

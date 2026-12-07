@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from contracts.execution.constraints import fingerprint
 from management.catalog.field_library import FieldLibrary
 from management.catalog.query_links import executable_links
-from management.intake.assistant_services import SERVICE_STEPS_SCHEMA, available_tools, validate_proposal
+from management.intake.assistant_services import SERVICE_STEPS_SCHEMA, available_tools, template_fields, validate_proposal
 from contracts.execution.cleaning import OPERATIONS
 from management.intake.calculations import CALCULATION_LABELS
 from management.intake.field_references import field_ref, map_field_references, table_name
@@ -395,6 +395,84 @@ class ServiceDiscovery:
                         self.store.save(CANDIDATE,old['id'],{**old,'superseded_by':cid},old['version'],
                                         SYSTEM['id'],'用已核对的分组统计替换原候选')
 
+    def reconcile_imaging_preview(self, snapshot):
+        """Publish the reviewed clinical CT query once its image index is available."""
+        source_id = 'lung_hospital'
+        source = self.store.get('source',source_id) or {}
+        if source.get('imaging_profile')!='pulmonary-hospital' or source.get('imaging_index_revision')!=2:
+            return
+        table = source_id+'_ct_series'
+        ids = [oid for oid,obj in snapshot.tables.items()
+               if obj['source_id']==source_id and table_name(obj)==table]
+        if len(ids)!=1:
+            return
+        oid, = ids
+        series = table+'.series_key'
+        outputs = [series, table+'.study_key', table+'.batch_names', table+'.slice_count', table+'.format_name']
+        filters = [{'field':table+'.dataset_key','op':'=','value':'hospital'},
+                   {'field':table+'.modality','op':'=','value':'CT'},
+                   {'field':table+'.slice_count','op':'>','value':0}]
+        name = '肺科医院临床 CT 影像预览'
+        summary = '查询肺科医院临床 CT 序列。结果中点击「查看影像」可逐张浏览切片。'
+        proposal = {'name':name,'description':summary,'reason':'按已发布的临床影像索引定位序列和切片。',
+                    'tables':[table],'fields':list(dict.fromkeys(outputs+[item['field'] for item in filters])),
+                    'operation':'query','steps':[],'gap':'','distribution':None,
+                    'intent':{'entity':table,'summary':summary,'selection':'records','outputs':outputs,
+                              'filters':filters,'order_by':[{'field':series,'direction':'asc'}],
+                              'limit':10,'questions':[]}}
+        cid = candidate_id(proposal)
+        signatures = {oid:snapshot.signatures[oid]}
+        with self.store.atomic():
+            current = self.store.get(CANDIDATE,cid)
+            if (current and current.get('preview_field')==series and current['signatures']==signatures
+                    and current['proposal']==proposal):
+                return
+            try:
+                plan = _proposal_shape(proposal,snapshot,{oid},())
+            except (DomainError, KeyError):
+                return
+            payload = {'proposal':proposal,'table_ids':[oid],'discovery_scope':[oid],
+                       'source_labels':[snapshot.table_label(oid)],'signatures':signatures,
+                       'status':'ready','gap':'','plan':{key:value for key,value in plan.items() if key!='tables'},
+                       'hints':[],'preview_field':series}
+            self.store.save(CANDIDATE,cid,payload,(current or {}).get('version',0),
+                            SYSTEM['id'],'登记已核对的临床影像预览服务')
+
+    def reconcile_parameter_templates(self, snapshot, tools):
+        """Make published modules with required inputs editable even before model discovery."""
+        with self.store.atomic():
+            for tool in tools:
+                ids = sorted(set(tool['source_objects']))
+                required = {item['key']: item['label'] for item in template_fields(tool) if item['required']}
+                if (not required or set(required) != set(tool['parameters']['required'])
+                        or not ids or not set(ids) <= snapshot.tables.keys()):
+                    continue
+                tables = [table_name(snapshot.tables[oid]) for oid in ids]
+                columns = list(tool['columns'])
+                gap = '请补充'+'、'.join(required.values())+'。'
+                proposal = {
+                    'name': tool['name'], 'description': tool['description'],
+                    'reason': '此服务已登记，确定必填参数后可提交查询。',
+                    'tables': tables, 'fields': [], 'operation': 'modules', 'intent': None,
+                    'steps': [{'id':'service','service_id':tool['id'],'arguments':[],'outputs':columns}],
+                    'gap': gap, 'distribution': None,
+                }
+                cid = candidate_id(proposal)
+                current = self.store.get(CANDIDATE, cid)
+                if current and not current.get('parameter_template'):
+                    continue
+                payload = {
+                    'proposal': proposal, 'table_ids': ids, 'discovery_scope': ids,
+                    'source_labels': [snapshot.table_label(oid) for oid in ids],
+                    'signatures': {oid: snapshot.signatures[oid] for oid in ids},
+                    'status': 'needs_context', 'gap': gap, 'hints': [], 'parameter_template': True,
+                    'plan': {'modules': [tool['name']], 'service_versions': {tool['id']: tool['version']},
+                             'outputs': [tool['column_labels'].get(column,column) for column in columns]},
+                }
+                if not current or any(current.get(key) != value for key,value in payload.items()):
+                    self.store.save(CANDIDATE,cid,payload,(current or {}).get('version',0),
+                                    SYSTEM['id'],'登记需要必填参数的已发布服务')
+
     def _state(self):
         return self.store.get(STATE,STATE_ID) or {}
 
@@ -517,7 +595,8 @@ class ServiceDiscovery:
                 raise DomainError('检查任务已由另一进程接管',409)
             for oid,payload in prepared:
                 old=self.store.get(CANDIDATE,oid)
-                if old and (old.get('reviewed_distribution') or old.get('superseded_by')):
+                if old and (old.get('reviewed_distribution') or old.get('parameter_template')
+                            or old.get('preview_field') or old.get('superseded_by')):
                     continue
                 if any(payload['proposal']['name'] in (name,*aliases)
                        and any(snapshot.tables[key]['source_id']==source and table_name(snapshot.tables[key])==table
@@ -640,6 +719,9 @@ def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
     if not can_review_all and not set(plan.get('service_versions',{}))<=set(tool_versions):
         return None
     status,gap=row['status'],row['gap']
+    intent=proposal.get('intent') or {}
+    recheck_empty_options=(status=='needs_context' and not proposal['gap']
+                           and any(key in intent and intent[key] is None for key in ('cleaning','limit')))
     changed_sources=[label for oid,label in zip(ids,row['source_labels'])
                      if snapshot.signatures.get(oid)!=row['signatures'].get(oid)]
     offline=[label for oid,label in zip(ids,row['source_labels']) if not snapshot.connected.get(oid)]
@@ -654,7 +736,7 @@ def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
         status,gap='needs_review','候选使用的模块已下线或版本已变化，请重新检查。'
     elif changed_sources:
         status,gap='needs_review','这些来源的字段或关联已变化：'+'、'.join(changed_sources)
-    elif status=='ready':
+    elif status=='ready' or recheck_empty_options:
         try:
             actual=_proposal_shape(proposal,snapshot,set(ids),tools,
                                    labels=row.get('reviewed_distribution'))
@@ -662,6 +744,7 @@ def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
             status='needs_context'
             gap=str(exc) if isinstance(exc,DomainError) else '请补充筛选范围、分组或输出字段'
         else:
+            status,gap='ready',''
             plan={key:value for key,value in actual.items() if key!='tables'}
     return {'id':row['id'],'version':row['version'],'status':status,'gap':gap,
             'name':proposal['name'],'description':proposal['description'],'reason':proposal['reason'],

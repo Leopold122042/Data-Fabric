@@ -15,7 +15,6 @@ const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
 const states={metadata_completed:'目录核对已完成',awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
 let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
-let autoExecutionError=null;
 let fieldChangeTimer=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
@@ -25,11 +24,6 @@ const queryAction=(id,action,body)=>api('/api/portal/queries/'+encodeURIComponen
 const isAssistantService=f=>f.query_mode==='assistant_service';
 const isAggregateService=f=>isAssistantService(f)&&f.draft?.execution_constraints?.output_mode==='aggregate';
 const isNaturalQuery=f=>f.query_mode==='semantic'||isAssistantService(f);
-function captureAutoExecutionError(response){
- const message=response.auto_error;
- autoExecutionError=typeof message==='string'&&message&&response.flow?.id
-  ?{flowId:response.flow.id,message}:null;
-}
 function badge(state, showPendingIcon = false) {
  const style = ['query_completed','metadata_completed'].includes(state)?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';
  const mark = style === 'ok' ? '<span aria-hidden="true">✓</span> ' : showPendingIcon && style === 'pending' ? icon('clock') : '';
@@ -229,7 +223,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
    <div class="composer-foot"><small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
-    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">${candidate?'运行':'开始查询'} ${icon('send')}</button></div>
+    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
    <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
@@ -352,7 +346,7 @@ function ask(initial='',initialService='',datasetDraft={}){
    serviceHint.hidden=!serviceHint.textContent;
    serviceTemplate.hidden=fixed||!tool?.template;
    question.removeAttribute('aria-invalid');
-   submit.innerHTML=(useFullResult()?'核对完整结果范围':'开始查询')+' '+icon('send');
+   submit.innerHTML=(useFullResult()?'核对完整结果范围':'生成查询方案')+' '+icon('send');
    updateSubmission();
   };
   const showServiceOptions=(tools,message='')=>{
@@ -424,9 +418,8 @@ function ask(initial='',initialService='',datasetDraft={}){
      ...(candidate?{candidate:{id:candidate.id,version:candidate.version,
       options:editor.isCurrent()?editor.parameters():candidateDraft||{},manual:editedCandidate}}:{}),
      skill:skillsReady?skillSelect.value:'none',...(skillTrial?{skill_trial:true}:{}),
-     auto_execute:!dataset&&!skillTrial,...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
+     ...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
-    captureAutoExecutionError(response);
     go('ask',response.flow.id);
    }catch(error){
     if(generation===routeGeneration)$('#ask-error').innerHTML=errorBox(error);
@@ -730,9 +723,6 @@ function renderFlow(){
   ?`<div class="notice query-guidance" role="status"><strong>本次查询提示</strong>
      ${f.user_guidance?`<p>${esc(f.user_guidance)}</p>`:''}
      ${f.verified_guidance?`<p>${esc(f.verified_guidance)}</p>`:''}</div>`:'';
- const autoError=f.auto_error||(autoExecutionError?.flowId===f.id?autoExecutionError.message:'');
- const autoErrorHtml=autoError&&guidanceStates.includes(f.state)&&!f.user_guidance?.includes(autoError)
-  ?errorBox(autoError):'';
  const confirmed=f.clarification_answers||[];
  const confirmedHtml=confirmed.length&&['awaiting_chain_confirmation','attention'].includes(f.state)
   ?`<div class="chips" aria-label="已确认口径">${confirmed.map(item=>`<span class="chip" title="${esc(item.question)}">${icon('check')}${esc(item.answer)}</span>`).join('')}</div>`:'';
@@ -741,7 +731,7 @@ function renderFlow(){
  const headingAction=f.candidate_query?'<a class="button small" href="/user/services">返回可用服务</a>':custom?'<a class="button small" href="/user/services?view=mine">返回我的服务</a>'
   :`<a class="button small" href="?page=${queryPage}">${icon('plus')} 新建查询</a>`;
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
- $('#main').innerHTML=heading(f.candidate_query?.name||custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${autoErrorHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
+ $('#main').innerHTML=heading(f.candidate_query?.name||custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
  if(f.query_mode==='metadata_skill'){
   host.innerHTML=skillMetadata(f);
@@ -764,8 +754,7 @@ function renderFlow(){
    ${canRetry?`<button class="button primary" id="retry-understanding">${saved?'保留答案并重试':'重新规划并重试'}</button>`:''}
    <button class="button" id="revise">修改需求</button></div>`;
   button('retry-understanding',async()=>{
-   const response=await queryAction(f.id,'retry-understanding',{expected_version:f.version,auto_execute:!dataset});
-   captureAutoExecutionError(response);
+   const response=await queryAction(f.id,'retry-understanding',{expected_version:f.version});
    await useFlow(response.flow);
   });
   $('#revise').onclick=()=>reviseAsk(f);
@@ -796,7 +785,6 @@ function renderFlow(){
    host.innerHTML=`${review}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并查询':aggregate?'确认并执行统计':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?'修改服务参数':'修改需求')}</button></div>`;
    button('confirm-intent',async()=>{
     const response=await queryAction(f.id,'execute',{expected_version:f.version,confirmed:true});
-    captureAutoExecutionError(response);
     await useFlow(response.flow);
    });
    $('#revise').onclick=()=>reviseAsk(f);
@@ -883,9 +871,8 @@ function renderClarifications(host,bindings){
    return {intent_id:binding.intent_id,selected_field_ids,answer};
   });
   const payload={expected_version:flow.version,answers};
- const response=isNaturalQuery(flow)?await queryAction(flow.id,'clarify',{...payload,auto_execute:!flow.dataset_service}):
+  const response=isNaturalQuery(flow)?await queryAction(flow.id,'clarify',payload):
    await queryAction(flow.id,'clarify-legacy',payload);
-  captureAutoExecutionError(response);
   await useFlow(response.flow,true);
  });
 }
@@ -920,8 +907,9 @@ async function readResult(gen,expectedDelivery=null){
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
 }
 
-async function downloadResultFile(flowId,deliveryId){
+async function downloadResultFile(flowId,deliveryId,cleaningId=null){
  const params=new URLSearchParams({delivery_id:deliveryId});
+ if(cleaningId)params.set('cleaning_id',cleaningId);
  const response=await fetch('/api/portal/queries/'+encodeURIComponent(flowId)+'/download?'+params,
   {headers:headers(),cache:'no-store'});
  if(!response.ok){
@@ -932,12 +920,12 @@ async function downloadResultFile(flowId,deliveryId){
  const fileUrl=URL.createObjectURL(await response.blob());
  const file=document.createElement('a');
  file.href=fileUrl;
- file.download='查询结果.xlsx';
+ file.download=cleaningId?'清洗结果.xlsx':'查询结果.xlsx';
  file.click();
  setTimeout(()=>URL.revokeObjectURL(fileUrl),1000);
 }
 
-async function showResultCode(dialog, url, expiresAt){
+async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOutput, cleaned=false){
  const {qrcode}=await import('/static/portal/vendor/qrcode-generator-2.0.4.js');
  if(!dialog.isConnected)return;
  const code=qrcode(0,'M');
@@ -958,13 +946,14 @@ async function showResultCode(dialog, url, expiresAt){
   }
  }
  const loopback=['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(url.hostname);
- dialog.innerHTML=`<header><h2 id="result-code-title">结果下载二维码</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
+ dialog.innerHTML=`<header><h2 id="result-code-title">${cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
   <div class="result-code-image"></div>
-  <p>扫码可直接下载 Excel 文件，无需登录。</p>
-  <p>手机与运行平台的电脑需连接同一 Wi-Fi，并在链接有效期内保持电脑和平台运行。</p>
-  ${loopback?'<p>当前链接使用本机地址，手机需要通过可访问的局域网地址扫码下载。</p>':''}
-  <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。有效期内，持有二维码或链接的人都可下载。</p>
-  <label class="result-code-link">免登录下载链接<input class="field-input" id="result-file-link" type="url" readonly></label>
+  <p>${requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
+  ${cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
+  <p>请将手机连接到能访问平台的网络。</p>
+  ${loopback?'<p>当前链接使用本机地址，请从手机可访问的平台地址重新打开页面。</p>':''}
+  <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。${requiresLogin?'':'有效期内，持有二维码或链接的人都可下载。'}</p>
+  <label class="result-code-link">${requiresLogin?'登录后下载链接':'免登录下载链接'}<input class="field-input" id="result-file-link" type="url" readonly></label>
   <p id="copy-link-status" role="status" hidden></p>
   <div class="result-code-actions">
    <button class="button small" type="button" id="copy-result-link">${icon('copy')}复制链接</button>
@@ -1070,7 +1059,11 @@ async function viewImage(column,key){
  await read(info.initial);
 }
 
-function renderSkillReport(report, label) {
+function downloadCodeButton(id) {
+ return `<button id="${id}" class="button small">${icon('qr')}生成下载二维码</button>`;
+}
+
+function renderSkillReport(report, label, canDownloadCode) {
  if (!report) return '';
  const {row_count: rowCount, profile, charts} = report;
  const scope = '根据本次交付的 ' + rowCount + ' 条记录计算。';
@@ -1093,15 +1086,29 @@ function renderSkillReport(report, label) {
  }).join('');
  return `
   ${profile ? `<section class="panel result-panel" aria-labelledby="skill-profile-title">
-   <div class="result-head"><div><h2 id="skill-profile-title">数据体检</h2><small>${esc(scope)}</small></div></div>
+   <div class="result-head"><div><h2 id="skill-profile-title">数据体检</h2><small>${esc(scope)}</small></div>
+   ${canDownloadCode?downloadCodeButton('skill-profile-code'):''}</div>
    <div class="table-scroll"><table class="result-table"><thead><tr>
     <th>字段</th><th>缺失数</th><th>缺失率</th><th>不同值数量</th><th>最小值</th><th>最大值</th>
    </tr></thead><tbody>${profileRows}</tbody></table></div>
   </section>` : ''}
   ${charts ? `<section class="panel result-panel" aria-labelledby="skill-chart-title">
-   <div class="result-head"><div><h2 id="skill-chart-title">${grouped?'分组图表':'数值分布'}</h2><small>${esc(scope)} ${grouped?'横条显示各组的指标值。':'横条表示区间内的记录数。'}</small></div></div>
+   <div class="result-head"><div><h2 id="skill-chart-title">${grouped?'分组图表':'数值分布'}</h2><small>${esc(scope)} ${grouped?'横条显示各组的指标值。':'横条表示区间内的记录数。'}</small></div>
+   ${canDownloadCode?downloadCodeButton('skill-chart-code'):''}</div>
    ${figures || '<p class="empty">本次结果没有可绘图的纯数值字段。</p>'}
   </section>` : ''}`;
+}
+
+function renderJoinCoverage(coverage){
+ if(!coverage)return '';
+ const subject=esc([coverage.source_label,coverage.table].filter(Boolean).join(' / '));
+ const details=coverage.status!=='complete'?'<p>关联验收超过计算预算。可以缩小范围后重新查询。</p>'
+  :`<p>关联起点 ${subject} · 匹配率 ${coverage.match_rate==null?'—':(coverage.match_rate*100).toFixed(1)+'%'}</p>
+   <dl class="join-coverage-stats">${[['起点记录',coverage.input_rows],['成功匹配',coverage.matched_rows],
+    ['未匹配',coverage.unmatched_rows],['关联后行数',coverage.joined_rows],['匹配多行的起点记录',coverage.expanded_rows]]
+    .map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+   <p>按本次取数范围计算，统计发生在结果去重、清洗和返回条数限制之前。</p>`;
+ return `<details class="details join-coverage"><summary>查看关联验收</summary>${details}</details>`;
 }
 
 function renderResult(){
@@ -1179,8 +1186,11 @@ function renderResult(){
    `<th aria-sort="none"><button data-sort="${i}" title="按${esc(resultLabel(columns[i]))}排序">${esc(resultLabel(columns[i]))}<span aria-hidden="true">↕</span></button></th>`
   ).join('')}${imageColumn?'<th scope="col">影像操作</th>':''}</tr></thead><tbody></tbody></table></div></section>`).join('');
  const summary=delivery.skill_summary;
+ const canDownloadCode=delivery.can_qr_download===true;
+ const hasSkillOutput=Boolean(delivery.skill_report||summary);
  const summaryHtml=summary?`<section class="panel result-panel"><div class="result-head"><div>
-   <h2>完整明细分组汇总</h2><p>${esc(summary.note)} · ${summary.rows.length} 组</p></div></div>
+   <h2>完整明细分组汇总</h2><p>${esc(summary.note)} · ${summary.rows.length} 组</p></div>
+   ${canDownloadCode?downloadCodeButton('skill-summary-code'):''}</div>
    ${summary.rows.length?`<details class="details" open><summary>查看分组</summary><div class="table-scroll"><table class="result-table">
     <thead><tr>${summary.columns.map(c=>`<th>${esc(resultLabel(c))}</th>`).join('')}</tr></thead>
     <tbody>${summary.rows.map(row=>`<tr>${row.map(value=>`<td>${esc(value??'—')}</td>`).join('')}</tr>`).join('')}</tbody>
@@ -1192,9 +1202,10 @@ function renderResult(){
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_share===true?`<button id="result-code" class="button small">${icon('qr')}生成下载二维码</button>`:''}
+    ${delivery.can_clean===true?'<button id="open-result-cleaning" class="button small">清洗数据</button>':''}
+    ${canDownloadCode?downloadCodeButton('result-code'):''}
    </div></div>
-  ${flow.skill?.id==='xlsx'&&delivery.can_download!==true?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
+  ${flow.skill?.id==='xlsx'&&!canDownloadCode?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${reports.length?`<div class="result-sources"><strong>本次交付结果的质量检查</strong>${reports.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${snapshotLines.length?`<div class="result-sources">${snapshotLines.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -1205,10 +1216,12 @@ function renderResult(){
     <button type="button" class="button small" id="dataset-preview-previous">上一页</button>
     <button type="button" class="button small" id="dataset-preview-next">下一页</button>
   </div>`:''}
+  ${renderJoinCoverage(delivery.join_coverage)}
   ${datasetColumns.length?`<details class="details dataset-dictionary"><summary>查看字段说明</summary><ul>${datasetColumns.map(item=>
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
-  ${summaryHtml}${renderSkillReport(delivery.skill_report, resultLabel)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${summaryHtml}${renderSkillReport(delivery.skill_report, resultLabel, canDownloadCode)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${delivery.can_clean===true?'<dialog id="result-cleaning-dialog" class="result-cleaning-dialog" aria-labelledby="result-cleaning-title"></dialog>':''}
   ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
  function paint(){
@@ -1296,14 +1309,26 @@ function renderResult(){
   });
  }
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
- button('result-code',async()=>{
+ const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
+ const openResultCode=async(cleaningId=null)=>{
   const dialog=$('#result-code-dialog');
-  const link=await queryAction(flow.id,'download-link',{delivery_id:delivery.delivery_id});
+  const link=await queryAction(currentFlowId,'download-link',{delivery_id:currentDeliveryId,
+   requires_login:delivery.can_share!==true||Boolean(cleaningId),...(cleaningId?{cleaning_id:cleaningId}:{})});
   if(!dialog.isConnected)return;
   if(typeof link.url!=='string'||!link.url)throw Error('平台未返回有效的下载链接');
   const url=new URL(link.url,location.origin);
   if(!['http:','https:'].includes(url.protocol))throw Error('平台未返回有效的下载链接');
-  await showResultCode(dialog,url,link.expires_at);
+  await showResultCode(dialog,url,link.expires_at,link.requires_login===true,hasSkillOutput,Boolean(cleaningId));
+ };
+ for(const id of ['result-code','skill-profile-code','skill-chart-code','skill-summary-code'])button(id,()=>openResultCode());
+ button('open-result-cleaning',async()=>{
+  const dialog=$('#result-cleaning-dialog');
+  const {openResultCleaning}=await import('/static/portal/result-cleaning.js?v=0.1.108');
+  if(!dialog.isConnected||dialog.open)return;
+  await openResultCleaning({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
+   esc,label:resultLabel,date,
+   download:delivery.can_download===true?id=>downloadResultFile(currentFlowId,currentDeliveryId,id):null,
+   qr:canDownloadCode?openResultCode:null});
  });
  button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id));
  button('save-custom-service',async()=>{

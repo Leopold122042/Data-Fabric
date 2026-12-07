@@ -260,8 +260,15 @@ def person_count_field(store, start, required, tables, fields, visible_tables, s
     raise DomainError('已在可用目录中查找人员标识，缺少连接当前数据集与人员表的已登记关联。',409)
 
 
+def intent_cleaning_rules(intent):
+    rules=intent.get('cleaning')
+    return [] if rules is None else rules
+
+
 def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False):
     from sqlglot import exp
+    if 'limit' in intent and intent['limit'] is None:
+        intent={**intent,'limit':200}
     if 'analysis' in intent:
         from management.intake.analysis import normalize_analysis_intent
         intent=normalize_analysis_intent(intent)
@@ -413,7 +420,7 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
         query=query.limit(1 if aggregate and not groups else intent['limit'])
     if ordering:query=query.order_by(*ordering)
     shape=professional_shape(query.sql(dialect='duckdb'),store,complete_dataset=complete_dataset)
-    rules=intent.get('cleaning',[])
+    rules=intent_cleaning_rules(intent)
     if not isinstance(rules,list) or any(not isinstance(rule,dict) or not isinstance(rule.get('field'),str) for rule in rules):
         raise DomainError('请为每项清洗规则指定一个目录字段')
     resolved=[{**rule,'field':references.resolve(rule['field'])[1]['id']} for rule in rules]
@@ -453,7 +460,7 @@ def with_requested_cleaning(intent, text, clarifications):
         return intent
     wording='\n'.join([text,*(item['answer'] for item in clarifications)])
     required=requested_steps(wording)-{'clean'}
-    rules=intent.get('cleaning',[])
+    rules=intent_cleaning_rules(intent)
     if (not isinstance(rules,list) or any(not isinstance(item,dict) or not isinstance(item.get('op'),str)
                                         for item in rules)):
         raise DomainError('清洗规则需要明确操作、字段及对应参数')
