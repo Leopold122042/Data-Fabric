@@ -261,6 +261,7 @@ function skillCard(item){
   const tested=params.get('skill')===item.id?(params.get('tested')||''):'';
   return `<article class="service-card"><h2>${esc(item.name)}</h2>
     <p class="service-summary">${esc(item.description)}</p><p>已发布 · v${esc(item.version)}</p>
+    ${item.source?`<small>SkillHub · ${esc(item.source.coordinate)} · ${esc(item.source.version)}</small>`:''}
     <div class="actions"><a class="button small" href="${href}">开始查询</a></div>
     ${skillDirectory.can_manage?`<details class="details" ${tested?'open':''}><summary>维护 Skill</summary>
       <form data-skill-draft="${esc(item.id)}" data-revision="${esc(item.revision)}">

@@ -160,3 +160,44 @@
 .join-coverage-stats :is(dt,dd) {margin: 0}
 .join-coverage-stats dd {font-weight: 700}
 .cleaning-message.error {color: var(--fabric-danger, #a12639)}
+
+.query-revision-dialog {
+ width: min(900px, calc(100vw - 24px)); max-height: min(88vh, 940px);
+ padding: clamp(14px, 3vw, 28px); border: 1px solid var(--qj-border);
+ border-radius: var(--qj-radius-panel); color: var(--qj-ink); background: var(--qj-paper, #fff);
+}
+.query-revision-dialog::backdrop {background: #19182199}
+.query-revision-dialog :is(header,.query-revision-picker-head,.query-revision-footer) {
+ display: flex; align-items: start; justify-content: space-between; gap: 12px;
+}
+.query-revision-dialog :is(h2,h3,h4,p) {margin: 0}
+.query-revision-dialog header p {margin-top: 6px}
+.query-revision-form [data-revision-editor] {display: grid; gap: 18px; margin-top: 18px}
+.query-revision-form section {display: grid; gap: 9px}
+.query-revision-form label {display: grid; gap: 5px; font-size: 13px}
+.query-revision-fields {display: flex; flex-wrap: wrap; align-items: end; gap: 10px}
+.query-revision-fields label {flex: 1 1 160px; min-width: 0}
+.query-revision-fields label:first-child {flex-basis: 200px}
+.query-revision-form :is(input,textarea,select) {min-width: 0; max-width: 100%}
+.query-revision-row,.query-revision-picker {
+ min-width: 0; border: 1px solid var(--qj-border); padding: 10px 12px; border-radius: 8px;
+}
+.query-revision-row legend {padding: 0 5px; font-size: 13px}
+.query-revision-hint,.query-revision-dialog small {font-size: 12px; color: var(--qj-muted)}
+.query-revision-row .query-revision-hint {margin-top: 8px}
+.query-revision-selection {display: grid; gap: 6px; margin: 0; padding-left: 1.55em}
+.query-revision-selection li {padding-left: 3px}
+.query-revision-selection li > :is(button,select) {margin: 2px 3px 2px 0}
+.query-revision-picker {background: var(--qj-brand-soft)}
+.query-revision-matches {display: grid; gap: 5px; max-height: 240px; overflow: auto}
+.query-revision-matches button {
+ display: flex; flex-wrap: wrap; gap: 3px 9px; align-items: baseline; padding: 7px 9px;
+ border: 1px solid var(--qj-border); border-radius: 5px; color: var(--qj-ink);
+ background: var(--qj-surface, #fff); text-align: left; cursor: pointer;
+}
+.query-revision-matches button:disabled {opacity: .65; cursor: default}
+.query-revision-matches button span {width: 100%; color: var(--qj-muted); overflow-wrap: anywhere}
+.query-revision-service-columns {display: flex; flex-wrap: wrap; gap: 8px 16px}
+.query-revision-service-columns label {display: flex; align-items: center}
+.query-revision-footer {justify-content: end; margin-top: 12px}
+.query-revision-form [data-revision-error]:not(:empty) {margin-top: 10px; color: var(--fabric-danger, #a12639)}

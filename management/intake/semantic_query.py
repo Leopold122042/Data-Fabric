@@ -16,7 +16,8 @@ from management.intake.calculations import (DIABETES_COUNTS, DIAGNOSIS, DIABETES
 from management.intake.diagnosis_statistics import diagnosis_count_choices, diagnosis_request, model_diagnosis_scopes
 from management.catalog.query_links import executable_links, shortest_paths, orient_path, describe_links
 from management.catalog.field_library import FieldLibrary
-from management.intake.field_references import FieldReferenceChoice, FieldReferences, field_choices, named_projection
+from management.intake.field_references import (FieldReferenceChoice, FieldReferences, field_choices,
+                                                 model_person_fields, named_projection)
 from contracts.execution.filters import filter_values, scalar
 from contracts.execution.constraints import ANALYSIS_MEASURES
 from contracts.execution.cleaning import OPERATIONS
@@ -221,7 +222,9 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
 
 
 def includes_workbook_summary(skill):
-    return skill is not None and skill['id'] not in ('data-quality', 'scientific-visualization')
+    return skill is not None and skill['id'] not in (
+        'data-quality', 'scientific-visualization', 'excel-data-cleaner-hpy',
+    )
 
 
 class JoinPathChoice(DomainError):
@@ -865,12 +868,14 @@ def route_choices(preferred, reason):
 
 def prepare(runtime, text, actor, catalog, existing=None, provider=None, permission_context=None,
             selected_intent=None, clarifications=(), recorded_by=None, tools=(), requested_service_id=None,
-            complete_dataset=False, custom_service=None, skill=None, template_parameters=None, fixed_intent=False, candidate_query=None):
+            complete_dataset=False, custom_service=None, skill=None, template_parameters=None,
+            fixed_intent=False, candidate_query=None, manual_revision=None):
     from management.intake.assistant_services import PLAN_ROUTE_KEY, PLAN_ROUTE_LABELS, PlanRouteConflict
 
     from management.intake.skills import SKILLS, definition, summary_config
 
     store=runtime.management.store
+    manual_revision=manual_revision or (existing or {}).get('manual_revision')
     if skill is None and existing and existing.get('skill'):
         current=existing['skill']
         skill=definition(store,current['id'],trial=current['trial'],existing=True)
@@ -953,7 +958,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             selected_intent = {key: value for key, value in selected_intent.items() if key != 'delivery_summary'}
         complete_dataset=complete_dataset or selected_intent.get('delivery_summary') is not None
         intent=selected_intent
-        if not fixed_intent:
+        if not fixed_intent and not manual_revision:
             intent=with_result_distinct(named_projection(intent,text,catalog),text,clarifications,complete_dataset or report_skill)
             intent=with_requested_cleaning(intent,text,clarifications)
         try:
@@ -1029,6 +1034,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     intent.pop('delivery_summary',None)
                 planned_complete=complete_dataset or intent.get('delivery_summary') is not None
                 intent=with_result_distinct(named_projection(intent,text,option_catalog),text,clarifications,planned_complete or report_skill)
+                intent=model_person_fields(intent,text,option_catalog)
                 intent=with_requested_cleaning(intent,text,clarifications)
                 if str(intent.get('entity','')).casefold() in fixed_cohort_tables:
                     raise DomainError('当前规划引用了固定诊断范围的预汇总视图。请使用目录中的诊断明细字段及人员关联，并保留实际诊断和其他筛选。')
@@ -1138,6 +1144,8 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         verified=(f"当前账户为{permission_context.get('level','未知')}级；已在当前权限可用目录中匹配到{table_names}。"
                   '本次查询尚未执行，需先核对并确认。')
         if disconnected:
+            if manual_revision:
+                raise DomainError('以下数据表的来源当前未连接：'+'、'.join(disconnected),503)
             verified+='匹配的数据源当前未连接或不可用，连接恢复前不能读取数据。'
     else:
         verified=(f"当前账户为{permission_context.get('level','未知')}级；当前可见目录未形成唯一匹配。"
@@ -1175,6 +1183,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     'candidates':[],'options':options or clarification_options(intent,i,store,option_catalog)}
                    for i,q in enumerate(questions)] if not stop_reason else [])
         data={'demand_id':demand['id'],'created_by':actor,'request_text':text,'query_mode':'semantic',
+            **({'manual_revision':manual_revision} if manual_revision else {}),
             **({'skill':skill} if skill else {}),
             **({'skill_summary':summary} if summary else {}),
             **({'dataset_service':dataset_info} if dataset_info else {}),

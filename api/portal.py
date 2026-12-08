@@ -16,7 +16,7 @@ from management.catalog.field_library import FieldLibrary
 from management.catalog import imaging_delivery
 from management.intake.professional import bind_cleaning, professional_shape, workbench_policy
 from management.intake.calculations import CALCULATION_LABELS
-from management.intake import skills
+from management.intake import query_revision, skills
 from management.intake.diagnosis_statistics import diagnosis_fields
 from management.intake.assistant_services import SERVICE_QUERY_TEMPLATES, available_tools, template_fields
 from management.catalog.cohort_coverage import COVERAGE_SERVICE, HBA1C_DATASET_SERVICE
@@ -584,6 +584,7 @@ def create_router(runtime, identity):
         if timing:
             flow={**flow,'skill_execution':timing}
         return {'flow':flow,'can_recount':can_recount(flow,principal),
+                'can_edit_query':can_edit_query(flow,principal),
                 'can_register_dataset_service':can_register_dataset(flow,principal),
                 'can_download':bool(plan and plan.get('circulation_mode')=='download'
                 and can_read_execution(runtime,'plan',plan,principal)),
@@ -701,6 +702,71 @@ def create_router(runtime, identity):
             source_ids={table['id'] for table in available}
             tools=[tool for tool in tools if set(tool['source_objects'])<=source_ids]
         return available,tools
+
+    def can_edit_query(flow, principal):
+        return (flow.get('created_by')==principal['id'] and query_revision.editable(flow)
+                and can_prepare_custom_service(principal))
+
+    def revision_context(flow_id, principal):
+        flow=owned(flow_id,principal)
+        if not can_edit_query(flow,principal):
+            raise DomainError('当前账户或查询状态不支持修改此方案',403)
+        skills.require_current(store,flow,principal)
+        candidate=flow.get('candidate_query')
+        available,tools=candidate_planning(principal,candidate) if candidate else planning_inputs(principal)
+        if flow['query_mode']=='assistant_service':
+            require_current_tools(flow,principal)
+            current={tool['id']:tool for tool in tools}
+            if not flow['service_versions'].keys()<=current.keys():
+                raise DomainError('当前方案中的服务已超出可用范围',403)
+            connected={table['id'] for table in available if table.get('connected')}
+            if any(not set(current[sid]['source_objects'])<=connected for sid in flow['service_versions']):
+                raise DomainError('当前方案所需服务的数据源未连接，请恢复后重试',503)
+        elif not any(table['name']==flow['semantic_intent']['entity'] for table in available):
+            raise DomainError('查询基础表已超出当前账户的可用目录范围',403)
+        return flow,available,tools
+
+    @router.get('/queries/{flow_id}/revision')
+    def query_revision_options(flow_id:str,request:Request):
+        principal=user(request,'demand.understand')
+        flow,available,tools=revision_context(flow_id,principal)
+        if flow['query_mode']=='assistant_service':
+            return query_revision.service_editor(flow,tools)
+        return query_revision.editor(flow,available)
+
+    @router.post('/queries/{flow_id}/revision')
+    def update_query_revision(flow_id:str,body:dict,request:Request):
+        principal=user(request,'demand.understand')
+        from management.intake.semantic_query import prepare, query_dialogue
+
+        with store.atomic():
+            flow,available,tools=revision_context(flow_id,principal)
+            if type(body.get('expected_version')) is not int or body['expected_version']!=flow['version']:
+                raise DomainError('当前方案已有更新，请重新打开修改面板',409)
+            text,history=query_dialogue(flow)
+            demand=store.require('demand',flow['demand_id'])
+            existing=flow if flow['state']=='waiting_manual_spec_confirmation' and demand['state']!='confirmed' else None
+            revision={'flow_id':flow['id'],'version':flow['version']}
+            if flow['query_mode']=='assistant_service':
+                from management.intake.assistant_services import save_flow
+                from management.intake.ollama import IntakeLLM
+
+                steps=query_revision.revised_service_steps(flow,body)
+                client=IntakeLLM(provider=flow.get('ai_provider'))
+                updated=save_flow(runtime,text,principal['id'],client,{'summary':'按已修改的参数与字段运行服务。',
+                                  'execution_preference':'review'},steps,tools,existing,history,None,
+                                  requested_service_id=flow.get('requested_service_id'),
+                                  skill=flow.get('skill'),candidate_query=flow.get('candidate_query'),
+                                  manual_revision=revision)
+            else:
+                intent=query_revision.revised_intent(flow,available,body)
+                updated=prepare(runtime,text,principal['id'],available,existing,provider=flow.get('ai_provider'),
+                                permission_context=query_permission_context(principal,available),
+                                selected_intent=intent,clarifications=history,complete_dataset=bool(flow.get('dataset_service')),
+                                skill=flow.get('skill'),candidate_query=flow.get('candidate_query'),
+                                fixed_intent=True,manual_revision=revision)
+                require_table_scope(principal,(updated.get('professional_preview') or {}).get('tables',[]))
+        return {'flow':updated}
 
     async def prepare_custom(context, principal, provider, decisions=()):
         from management.intake.semantic_query import prepare, requests_complete_result

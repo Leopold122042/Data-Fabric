@@ -2,8 +2,10 @@
 import sqlite3
 import unittest
 from contextlib import closing
+from hashlib import sha256
 from io import BytesIO
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from openpyxl import load_workbook
 
@@ -59,6 +61,57 @@ class PortalSkillsTest(unittest.TestCase):
         self.assertEqual(result['result']['rows'],[['A',3,2],['B',1,4]])
         chart = next(item for item in result['skill_report']['charts'] if item['column']=='metric_1')
         self.assertEqual(sum(bucket['count'] for bucket in chart['bins']),2)
+
+    def test_skillhub_dashboard_download_and_qr_follow_delivery_permissions(self):
+        from fastapi.testclient import TestClient
+        from management.intake import skillhub
+        from management.intake.skills import control_root
+
+        skill_id = 'data-visualization'
+        root = control_root(self.m.store)
+        data = BytesIO()
+        with ZipFile(data, 'w') as archive:
+            archive.writestr('SKILL.md', '# Dashboard fixture')
+            archive.writestr('assets/chart.umd.min.js', 'class Chart {}')
+        archive = skillhub.archive_path(root, skill_id)
+        archive.parent.mkdir()
+        archive.write_bytes(data.getvalue())
+        namespace, _ = skillhub.PACKAGES[skill_id]
+        with patch.dict(skillhub.PACKAGES, {skill_id:(namespace, sha256(data.getvalue()).hexdigest())}):
+            item, = [item for item in self.get('/skills')['skills'] if item['id']==skill_id]
+            self.assertEqual(item['source'], {'coordinate':f'@{namespace}/{skill_id}', 'version':'1.0.0'})
+            with closing(sqlite3.connect(self.data/'his.db')) as db:
+                db.execute('INSERT INTO observations VALUES (?, ?, ?)', ('</script><script>bad()</script>', 8, '2026-01-06'))
+                db.commit()
+            intent = {'entity':'observations','selection':'analysis','summary':'按组统计',
+                      'outputs':[],'filters':[],'order_by':[],'limit':20,'questions':[],
+                      'analysis':{'groups':['observations.cohort'],'measures':[{'op':'avg','field':'observations.value'}]}}
+            flow = self.submit(skill_id, intent=intent, auto_execute=True)
+            self.assertEqual(flow['state'], 'waiting_manual_spec_confirmation')
+            delivery = self.execute(flow)
+            self.assertEqual(delivery['skill_report']['charts'][0]['kind'], 'grouped')
+            url = ROOT+'/queries/'+flow['id']
+            download = self.client.get(url+'/download',headers=PLATFORM,
+                                       params={'delivery_id':delivery['delivery_id'],'file_format':'html'})
+            self.assertEqual(download.status_code,200,download.text[:300])
+            self.assertIn('attachment;', download.headers['content-disposition'])
+            self.assertIn('default-src', download.headers['content-security-policy'])
+            self.assertNotIn('</script><script>bad()', download.text)
+            self.assertIn(r'\u003c/script>', download.text)
+            accounts = self.app.state.accounts
+            accounts.register_account('demo-platform','Fixture-SkillHub!','SkillHub owner')
+            accounts.update_account('demo-platform',level=4)
+            token,_ = accounts.authenticate('demo-platform','Fixture-SkillHub!')
+            with (TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token}) as owner,
+                  TestClient(self.app,client=('192.168.1.24',20002)) as guest):
+                link = owner.post(url+'/download-link',json={'delivery_id':delivery['delivery_id'],'file_format':'html'})
+                self.assertEqual(link.status_code,200,link.text)
+                self.assertTrue(link.json()['requires_login'])
+                target = link.json()['url']
+                self.assertEqual(guest.get(target,follow_redirects=False).status_code,303)
+                scanned = owner.get(target)
+                self.assertEqual(scanned.status_code,200,scanned.text[:300])
+                self.assertEqual(scanned.content,download.content)
 
     def test_combined_task_uses_deduplicated_detail_for_summary_and_workbook(self):
         with closing(sqlite3.connect(self.data/'his.db')) as con:

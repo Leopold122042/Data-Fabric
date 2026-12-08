@@ -13,7 +13,7 @@ paths.mic='M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4 M9 
 document.querySelectorAll('[data-icon]').forEach(el=>{if(!el.closest('.sidebar'))el.innerHTML=icon(el.dataset.icon);});
 const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
 const states={metadata_completed:'目录核对已完成',awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
-let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
+let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,canEditQuery=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
 let fieldChangeTimer=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
@@ -497,13 +497,28 @@ function outputFields(f){
  if(shape?.analysis_columns)return shape.analysis_columns.map(item=>({field_name:item.name,label:candidateLabels?.[item.name]||item.label}));
  if(candidateLabels&&f.candidate_query.fixed)return Object.entries(candidateLabels).map(([field_name,label])=>({field_name,label}));
  if(calculationLabel(f))return [{field_name:'count',label:calculationLabel(f)}];
- return shape?.output_fields?.map(x=>({field_name:x.name,classification:x.classification}))||f.field_lookup?.output_fields||[];
+ return shape?.output_fields?.map(x=>({field_name:x.name,classification:x.classification,
+  label:catalog.find(t=>t.id===x.parent_id)?.fields.find(field=>field.id===x.id)?.label}))||f.field_lookup?.output_fields||[];
+}
+const filterOperators={'=':'等于','!=':'不等于','<':'早于 / 小于','<=':'不晚于 / 不大于','>':'晚于 / 大于','>=':'不早于 / 不小于',in:'属于集合',prefix:'开头为'};
+function planConditions(shape){
+ const fields=new Map(catalog.flatMap(table=>table.fields.map(field=>[field.id,field.label])));
+ return shape.filters.map(({field,op,value})=>{
+  const format=value=>Object.hasOwn(cohortLabels,value)?cohortLabels[value]:String(value??'');
+  const term=Array.isArray(value)?value.map(format).join('、'):format(value);
+  return `${fields.get(field)||field} ${filterOperators[op]||op} ${term}`;
+ });
+}
+function queryIntentSummary(f,outputs){
+ const condition=planConditions(f.professional_preview).join('，');
+ const columns=outputs.map(item=>item.label||fieldLabel(item.field_name)).join('、');
+ const scope=condition?`按「${condition}」筛选`:'按当前账户可用范围查询';
+ return columns?`${scope}，返回${columns}。`:`${scope}。`;
 }
 function operationSummary(f){
  const shape=f.professional_preview;if(!shape)return '';
  const label=id=>catalog.flatMap(t=>t.fields).find(x=>x.id===id)?.label||id;
- const ops={'=':'等于','!=':'不等于','<':'早于 / 小于','<=':'不晚于 / 不大于','>':'晚于 / 大于','>=':'不早于 / 不小于',in:'属于',prefix:'开头为'};
- const conditions=shape.filters.map(x=>`${label(x.field)} ${ops[x.op]||x.op} ${Object.hasOwn(cohortLabels,x.value)?cohortLabels[x.value]:x.value}`).join('；');
+ const conditions=planConditions(shape).join('；');
  const links=shape.join_path||[];
  const path=links.length?`<div class="notice operation-summary"><strong>关联路径</strong><ol>${links.map(edge=>
   `<li>${esc(edge.from_table+'.'+edge.from_field)} → ${esc(edge.to_table+'.'+edge.to_field)} <small>${esc(edge.basis)}</small></li>`).join('')}</ol></div>`:'';
@@ -580,6 +595,16 @@ function serviceMethodSteps(step){
  const stages=Array.isArray(step.method_steps)?step.method_steps:[];
  return stages.length?`<ol>${stages.map(stage=>`<li>${esc(stage)}</li>`).join('')}</ol>`:'';
 }
+function serviceQueryConditions(f){
+ if(isAggregateService(f)&&f.state==='waiting_manual_spec_confirmation')return '';
+ const steps=assistantSteps(f).map(step=>{
+  const params=Object.entries({...step.parameters,...step.bindings});
+  const details=params.map(([key,value])=>`<dt>${esc(serviceParameterLabels[key]||key)}</dt><dd>${esc(serviceParameterValue(value,f))}</dd>`).join('');
+  return `<section class="notice operation-summary assistant-review"><h3>${esc(step.label)}</h3>
+   ${details?`<dl>${details}</dl>`:'<p>使用服务登记的默认范围。</p>'}</section>`;
+ }).join('');
+ return steps;
+}
 function aggregateServiceReview(f){
  return assistantSteps(f).map(step=>{
   const parameters={...step.parameters,...step.bindings};
@@ -649,8 +674,9 @@ function applyFlowResponse(response){
  flow=response.flow;
  demand=response.demand;
  canRecount=response.can_recount===true;
+ canEditQuery=response.can_edit_query===true;
 }
-function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(result.flow.state!==flow.state||result.flow.version!==flow.version){applyFlowResponse(result);renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
+function schedulePoll(){clearTimeout(poll);if(flow&&['query_queued','query_running','awaiting_platform_authorization','waiting_manual_spec_confirmation'].includes(flow.state)){const id=flow.id,gen=routeGeneration;poll=setTimeout(async()=>{try{const result=await api('/api/portal/queries/'+id);if(gen!==routeGeneration)return;if(!$('#query-revision-dialog')?.open&&(result.flow.state!==flow.state||result.flow.version!==flow.version)){applyFlowResponse(result);renderFlow();if(flow.state==='query_completed')await readResult(gen);}schedulePoll();}catch(error){if(gen===routeGeneration)toast(error.message,true);}},4000);}}
 function skillMetadata(f){
  const result=f.skill_result||{};
  if(f.skill.id==='impact'){
@@ -713,8 +739,9 @@ function renderFlow(){
  const pending=(f.field_bindings||[]).filter(b=>b.status!=='suggested');
  const title=states[f.state]||'查询准备中';
  const briefText=assistantService
-  ?f.assistant_plan?.summary||f.draft?.object_scope||'正在核对请求和可用服务。'
-  :(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope
+  ?f.assistant_plan?.steps?.length?'按已列出的服务参数与返回字段执行。':f.draft?.object_scope||'正在核对请求和可用服务。'
+  :f.query_mode==='semantic'&&f.professional_preview?queryIntentSummary(f,outputs)
+    :(f.query_mode==='semantic'||calculationLabel(f))?f.draft.object_scope
    :f.professional_preview?(dataset?'按以下筛选条件和关联返回完整记录。':`按 ${f.professional_preview.filters.length} 个条件筛选，最多返回 ${f.professional_preview.max_rows} 条记录。`)
     :f.query_mode==='metadata_skill'?'以下来自当前可见的目录和监测记录。':f.field_lookup?.name?`按姓名“${f.field_lookup.name}”精确筛选，返回下列字段。`
      :f.draft?.object_scope||'正在核对查询内容与可用数据。';
@@ -733,6 +760,27 @@ function renderFlow(){
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
  $('#main').innerHTML=heading(f.candidate_query?.name||custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'),'查看理解摘要、必要确认和查询结果。',headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
+ if(assistantService)host.insertAdjacentHTML('beforebegin',serviceQueryConditions(f));
+ if(canEditQuery){
+  host.insertAdjacentHTML('beforebegin',`<div class="actions"><button type="button" id="edit-query-plan" class="button small">${f.state==='query_completed'?'修改后重新查询':'修改查询方案'}</button></div>
+   <dialog id="query-revision-dialog" class="query-revision-dialog" aria-labelledby="query-revision-title"></dialog>`);
+  button('edit-query-plan',async()=>{
+   const dialog=$('#query-revision-dialog'),gen=routeGeneration;
+   const [model,{openQueryRevision}]=await Promise.all([
+    queryAction(f.id,'revision'),import('/static/portal/query-revision.js?v=0.1.110'),
+   ]);
+   if(!dialog.isConnected||gen!==routeGeneration)return;
+   openQueryRevision({dialog,model,esc,submit:async payload=>{
+    const response=await queryAction(f.id,'revision',payload);
+    if(gen!==routeGeneration)return;
+    if(response.flow.id!==f.id)history.pushState(null,'',location.href);
+    catalogLoaded=false;
+    await loadCatalog();
+    if(gen!==routeGeneration)return;
+    await useFlow(response.flow);
+   }});
+  });
+ }
  if(f.query_mode==='metadata_skill'){
   host.innerHTML=skillMetadata(f);
   return;
@@ -907,25 +955,27 @@ async function readResult(gen,expectedDelivery=null){
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
 }
 
-async function downloadResultFile(flowId,deliveryId,cleaningId=null){
+async function downloadResultFile(flowId,deliveryId,cleaningId=null,fileFormat='xlsx'){
  const params=new URLSearchParams({delivery_id:deliveryId});
  if(cleaningId)params.set('cleaning_id',cleaningId);
+ if(fileFormat==='html')params.set('file_format',fileFormat);
  const response=await fetch('/api/portal/queries/'+encodeURIComponent(flowId)+'/download?'+params,
   {headers:headers(),cache:'no-store'});
  if(!response.ok){
   const body=await response.json().catch(()=>null);
   throw Error(body?.error||body?.detail||'当前结果无法下载');
  }
- if(!response.headers.get('Content-Type')?.includes('spreadsheetml.sheet'))throw Error('平台未返回 Excel 文件，请刷新后重试。');
+ const type=fileFormat==='html'?'text/html':'spreadsheetml.sheet';
+ if(!response.headers.get('Content-Type')?.includes(type))throw Error('平台返回的文件类型不符，请刷新后重试。');
  const fileUrl=URL.createObjectURL(await response.blob());
  const file=document.createElement('a');
  file.href=fileUrl;
- file.download=cleaningId?'清洗结果.xlsx':'查询结果.xlsx';
+ file.download=fileFormat==='html'?'图表报告.html':cleaningId?'清洗结果.xlsx':'查询结果.xlsx';
  file.click();
  setTimeout(()=>URL.revokeObjectURL(fileUrl),1000);
 }
 
-async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOutput, cleaned=false){
+async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOutput, cleaned=false, fileFormat='xlsx'){
  const {qrcode}=await import('/static/portal/vendor/qrcode-generator-2.0.4.js');
  if(!dialog.isConnected)return;
  const code=qrcode(0,'M');
@@ -946,10 +996,11 @@ async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOut
   }
  }
  const loopback=['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(url.hostname);
- dialog.innerHTML=`<header><h2 id="result-code-title">${cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
+ const htmlReport=fileFormat==='html';
+ dialog.innerHTML=`<header><h2 id="result-code-title">${htmlReport?'图表报告下载二维码':cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
   <div class="result-code-image"></div>
-  <p>${requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
-  ${cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
+  <p>${htmlReport?'扫码后用发起本次查询的账号登录，即可下载离线 HTML 报告。':requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
+  ${htmlReport?'':cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
   <p>请将手机连接到能访问平台的网络。</p>
   ${loopback?'<p>当前链接使用本机地址，请从手机可访问的平台地址重新打开页面。</p>':''}
   <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。${requiresLogin?'':'有效期内，持有二维码或链接的人都可下载。'}</p>
@@ -1188,6 +1239,13 @@ function renderResult(){
  const summary=delivery.skill_summary;
  const canDownloadCode=delivery.can_qr_download===true;
  const hasSkillOutput=Boolean(delivery.skill_report||summary);
+ const htmlReport=Boolean(delivery.skill_report?.skill_id);
+ const reportActions=htmlReport&&(delivery.can_download||canDownloadCode)?`<section class="panel result-panel">
+  <div class="result-head"><div><h2>${esc(delivery.skill_report.skill_name)}</h2><small>HTML 文件可离线打开</small></div>
+  <div class="actions">
+   ${delivery.can_download?'<button id="export-skill-html" class="button small">下载 HTML 报告</button>':''}
+   ${canDownloadCode?'<button id="skill-html-code" class="button small">图表报告下载二维码</button>':''}
+  </div></div></section>`:'';
  const summaryHtml=summary?`<section class="panel result-panel"><div class="result-head"><div>
    <h2>完整明细分组汇总</h2><p>${esc(summary.note)} · ${summary.rows.length} 组</p></div>
    ${canDownloadCode?downloadCodeButton('skill-summary-code'):''}</div>
@@ -1202,7 +1260,7 @@ function renderResult(){
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_clean===true?'<button id="open-result-cleaning" class="button small">清洗数据</button>':''}
+    ${delivery.can_clean===true?`<button id="open-result-cleaning" class="button small">${flow.skill?.id==='excel-data-cleaner-hpy'?'预览并清洗':'清洗数据'}</button>`:''}
     ${canDownloadCode?downloadCodeButton('result-code'):''}
    </div></div>
   ${flow.skill?.id==='xlsx'&&!canDownloadCode?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
@@ -1220,7 +1278,7 @@ function renderResult(){
   ${datasetColumns.length?`<details class="details dataset-dictionary"><summary>查看字段说明</summary><ul>${datasetColumns.map(item=>
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
-  ${summaryHtml}${renderSkillReport(delivery.skill_report, resultLabel, canDownloadCode)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
+  ${summaryHtml}${reportActions}${renderSkillReport(delivery.skill_report, resultLabel, canDownloadCode)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
   ${delivery.can_clean===true?'<dialog id="result-cleaning-dialog" class="result-cleaning-dialog" aria-labelledby="result-cleaning-title"></dialog>':''}
   ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
@@ -1310,17 +1368,20 @@ function renderResult(){
  }
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
- const openResultCode=async(cleaningId=null)=>{
+ const openResultCode=async(cleaningId=null,fileFormat='xlsx')=>{
   const dialog=$('#result-code-dialog');
   const link=await queryAction(currentFlowId,'download-link',{delivery_id:currentDeliveryId,
-   requires_login:delivery.can_share!==true||Boolean(cleaningId),...(cleaningId?{cleaning_id:cleaningId}:{})});
+   requires_login:delivery.can_share!==true||Boolean(cleaningId),...(cleaningId?{cleaning_id:cleaningId}:{}),
+   ...(fileFormat==='html'?{file_format:fileFormat}:{})});
   if(!dialog.isConnected)return;
   if(typeof link.url!=='string'||!link.url)throw Error('平台未返回有效的下载链接');
   const url=new URL(link.url,location.origin);
   if(!['http:','https:'].includes(url.protocol))throw Error('平台未返回有效的下载链接');
-  await showResultCode(dialog,url,link.expires_at,link.requires_login===true,hasSkillOutput,Boolean(cleaningId));
+  await showResultCode(dialog,url,link.expires_at,link.requires_login===true,hasSkillOutput,Boolean(cleaningId),fileFormat);
  };
  for(const id of ['result-code','skill-profile-code','skill-chart-code','skill-summary-code'])button(id,()=>openResultCode());
+ button('skill-html-code',()=>openResultCode(null,'html'));
+ button('export-skill-html',()=>downloadResultFile(currentFlowId,currentDeliveryId,null,'html'));
  button('open-result-cleaning',async()=>{
   const dialog=$('#result-cleaning-dialog');
   const {openResultCleaning}=await import('/static/portal/result-cleaning.js?v=0.1.108');

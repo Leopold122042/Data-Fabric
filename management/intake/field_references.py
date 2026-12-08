@@ -57,6 +57,69 @@ def _field_key(term):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC',term)).strip('「」“”"').casefold()
 
 
+def person_name_field(table, field):
+    return (field['status']=='confirmed' and
+            (field['label'] in ('患者姓名', '病人姓名', '人员姓名')
+             or (table['name']=='patient' and field['name']=='name')))
+
+
+def person_name_recommendation(catalog, field_id, value, request):
+    """Recommend a same-table name field when the request describes a person by name."""
+    if not isinstance(value,str) or not re.fullmatch(r'[\u3400-\u9fff·]{2,8}',value):
+        return None
+    name = re.escape(value)
+    if re.search(rf'(?:ID|编号|患者号|病人号)\s*(?:为|等于|是|[=:：])?\s*[「“"]?{name}',request,re.I):
+        return None
+    if not re.search(rf'{name}[」”"]?\s*(?:的|有多少|有几|[，,。？?]|$)',request):
+        return None
+    for table in catalog:
+        if any(field['id']==field_id and field['name'] in ('patient_id','person_id') for field in table['fields']):
+            names=[field['id'] for field in table['fields'] if person_name_field(table,field)]
+            return names[0] if len(names)==1 else None
+    return None
+
+
+def model_person_fields(intent, text, catalog):
+    """Validate model-created name lookups against the field dictionary."""
+    filters=intent.get('filters')
+    if not isinstance(filters,list):
+        return intent
+    refs={field['id']:field_ref(table,field) for table in catalog for field in table['fields']}
+    by_ref={ref.casefold():field_id for field_id,ref in refs.items()}
+    entity=str(intent.get('entity','')).casefold()
+    def qualified(ref):
+        return ref.strip().casefold() if '.' in ref else entity+'.'+ref.strip().casefold()
+    updated=[]
+    matched=set()
+    corrected=False
+    for item in filters:
+        if isinstance(item,dict) and item.get('op')=='=' and isinstance(item.get('field'),str):
+            field_id=by_ref.get(qualified(item['field']))
+            choice=person_name_recommendation(catalog,field_id,item.get('value'),text.split('\n',1)[0])
+            if choice:
+                item={**item,'field':refs[choice]}
+                field_id=choice
+                corrected=True
+            if field_id:
+                matched.add(field_id)
+        updated.append(item)
+    if corrected:
+        intent={**intent,'filters':updated,'guidance':''}
+    outputs=intent.get('outputs')
+    if (intent.get('selection') in ('count','count_people','analysis') or not isinstance(outputs,list)
+            or not 1<=len(outputs)<10
+            or any(isinstance(ref,str) and ref.rsplit('.',1)[-1].casefold() in ('patient_id','person_id') for ref in outputs)):
+        return intent
+    owners=[table for table in catalog if any(field['id'] in matched and person_name_field(table,field)
+                                             for field in table['fields'])]
+    if len(owners)==1:
+        identifier=next((field for field in owners[0]['fields'] if field['status']=='confirmed'
+                         and field['classification']=='identifier' and field['name']=='patient_id'),None)
+        if identifier:
+            return {**intent,'outputs':[*outputs,refs[identifier['id']]]}
+    return intent
+
+
 def named_projection(intent, text, catalog):
     """Enforce a fully named output list against confirmed labels and aliases."""
     outputs=intent.get('outputs')

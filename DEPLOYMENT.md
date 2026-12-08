@@ -48,6 +48,8 @@ Windows 本地演示启动脚本 `start.bat` 和 `run_server.ps1` 默认监听 `
 3. `environment.yml` 或依赖清单变化时，更新 Conda 环境；重启 `medfabric.service`。服务器使用用户级 Conda 环境目录；不要更改共享 Conda 安装目录权限。
 4. 检查服务状态、启动日志、当前版本文件、校园网 HTTP 响应和数据目录，再记录部署结果。
 
+新环境可用服务账号运行 `python install_skillhub.py --control-dir /mnt/medfabric/runtime`，安装平台支持的 SkillHub 包。命令验证压缩包版本和校验和。离线部署可另用 `--archives` 指定已下载的四个原始压缩包所在目录，文件名需为 `<skill-id>.zip`。
+
 远端校园网入口由 `deploy/medfabric-campus.conf` 和 `deploy/medfabric-campus-firewall.service` 管理；安装防火墙脚本到 `/usr/local/sbin/medfabric-campus-firewall.sh` 后启用该 oneshot 服务，再重启平台服务。
 
 服务器无法直接访问 Conda/PyPI 时，可在联网的开发机下载适配 Linux x86_64、Python 3.11 的 wheel 到临时 wheelhouse，安全传输后使用 `PIP_NO_INDEX=1` 和 `PIP_FIND_LINKS` 执行 `conda env create`；不要关闭 TLS 证书校验。

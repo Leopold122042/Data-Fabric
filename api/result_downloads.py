@@ -2,6 +2,7 @@
 import os
 import socket
 from ipaddress import IPv4Address, ip_address, ip_network
+from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Request
@@ -11,6 +12,8 @@ from starlette.concurrency import run_in_threadpool
 from execution.result_downloads import (DOWNLOAD_PREFIX, cleaned_download, new_download_link,
                                         read_download, redeem_download_link)
 from execution.result_workbook import result_workbook
+from execution.skillhub_report import REPORT_CSP, build_html, require_html_report
+from management.intake.skills import control_root
 from platform_core.storage import DomainError
 
 
@@ -59,8 +62,14 @@ def _download_origin(request, configured):
     return f'{request.url.scheme}://{address}{suffix}'
 
 
-def _response(delivery, result, labels):
+def _response(delivery, result, labels, root):
     filename = ''.join(c for c in delivery['id'] if c.isascii() and (c.isalnum() or c in '-_'))
+    if delivery.get('file_format') == 'html':
+        html = build_html(root, require_html_report(delivery), labels)
+        return Response(html, media_type='text/html', headers={
+            **_FILE_HEADERS, 'Content-Security-Policy': f'sandbox allow-scripts; {REPORT_CSP}',
+            'Content-Disposition': f'attachment; filename="skill-report-{filename}.html"',
+        })
     cleaning = delivery.get('cleaning_report')
     workbook = result_workbook(result, labels=labels, dataset=delivery.get('dataset_metadata'),
                                summary=delivery.get('skill_summary'), report=delivery.get('skill_report'),
@@ -74,6 +83,7 @@ def _response(delivery, result, labels):
 
 def create_router(runtime, identity):
     router = APIRouter(tags=['查询结果表格'])
+    root = control_root(runtime.management.store)
     configured = os.environ.get('MEDFABRIC_DOWNLOAD_ORIGIN', '').rstrip('/')
     origin = urlsplit(configured)
     if configured and (origin.scheme not in ('http', 'https') or not origin.hostname
@@ -81,13 +91,16 @@ def create_router(runtime, identity):
         raise RuntimeError('MEDFABRIC_DOWNLOAD_ORIGIN must be an HTTP(S) origin without credentials or a path')
 
     @router.get('/api/portal/queries/{flow_id}/download')
-    def download(flow_id: str, delivery_id: str, request: Request, cleaning_id: str | None = None):
+    def download(flow_id: str, delivery_id: str, request: Request, cleaning_id: str | None = None,
+                 file_format: Literal['xlsx', 'html'] = 'xlsx'):
         principal = identity.principal(request)
+        if file_format == 'html' and cleaning_id:
+            raise DomainError('清洗结果仅支持 Excel 下载')
         with runtime.execution.lock, runtime.management.store.lock:
             delivery, result, labels = read_download(runtime, flow_id, delivery_id, principal)
             if cleaning_id:
                 delivery, result, labels = cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
-        return _response(delivery, result, labels)
+        return _response({**delivery, 'file_format':file_format}, result, labels, root)
 
     @router.post('/api/portal/queries/{flow_id}/download-link')
     async def create_link(flow_id: str, request: Request):
@@ -102,8 +115,12 @@ def create_router(runtime, identity):
         requires_login = body.get('requires_login', False)
         if type(requires_login) is not bool:
             raise DomainError('下载链接类型无效')
+        file_format = body.get('file_format', 'xlsx')
+        if file_format not in ('xlsx', 'html') or (file_format == 'html' and cleaning_id):
+            raise DomainError('此结果不支持所选的下载文件类型')
         path, expires_at, requires_login = await run_in_threadpool(
-            new_download_link, runtime, flow_id, delivery_id, principal, requires_login=requires_login, cleaning_id=cleaning_id)
+            new_download_link, runtime, flow_id, delivery_id, principal, requires_login=requires_login,
+            cleaning_id=cleaning_id, file_format=file_format)
         link_origin = await run_in_threadpool(_download_origin, request, '' if requires_login else configured)
         return JSONResponse({'url':link_origin + path,'expires_at':expires_at,'requires_login':requires_login},
                             headers=_FILE_HEADERS)
@@ -113,7 +130,7 @@ def create_router(runtime, identity):
         try:
             viewer = runtime.account_store.principal(request.cookies.get('mf_session'))
             delivery, result, labels = redeem_download_link(runtime, token, viewer)
-            response = _response(delivery, result, labels)
+            response = _response(delivery, result, labels, root)
         except DomainError as exc:
             if exc.status == 401:
                 login = '/user/login?' + urlencode({'return':request.url.path})
@@ -121,7 +138,8 @@ def create_router(runtime, identity):
             return JSONResponse({'error': str(exc)}, status_code=exc.status, headers=_FILE_HEADERS)
         runtime.management.evidence.record({
             'object_kind':'delivery','object_id':delivery['id'],'object_version':delivery['version'],
-            'environment':delivery['environment'],'status':'success','task_scope':'qr_workbook_download',
+            'environment':delivery['environment'],'status':'success',
+            'task_scope':'qr_html_report_download' if delivery.get('file_format')=='html' else 'qr_workbook_download',
             'actor':delivery['actor'],'delivery_id':delivery['id'],
         })
         return response

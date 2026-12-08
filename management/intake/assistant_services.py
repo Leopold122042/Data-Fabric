@@ -368,7 +368,7 @@ def validate_proposal(intent, tools, request_text='', clarifications=(), templat
 
 def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clarifications, recorded_by,
               *, requested_service_id=None, complete_dataset=False, custom_service=None, template_parameters=None,
-              skill=None, candidate_query=None):
+              skill=None, candidate_query=None, manual_revision=None):
     from execution.service_chain import service_chain_delivery
     from management.intake.semantic_query import decision_key
 
@@ -451,6 +451,7 @@ def save_flow(runtime, text, actor, client, intent, steps, tools, existing, clar
         demand = runtime.management.intake.save(body, writer)
         data = {
             'demand_id': demand['id'], 'created_by': actor, 'request_text': text, 'query_mode': 'assistant_service',
+            **({'manual_revision':manual_revision} if manual_revision else {}),
             **({'skill': skill} if skill else {}),
             **({'template_parameters': template_parameters} if template_parameters else {}),
             **({'requested_service_id': requested_service_id} if requested_service_id else {}),

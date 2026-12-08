@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from execution.security.control import timestamp
 from execution.skill_report import CHART_SKILLS, PROFILE_SKILLS, build_skill_report
+from execution.skillhub_report import require_html_report
 from execution.security.output_policy import field_classification, policy_for
 from management.catalog.cohort_coverage import COVERAGE_SERVICE
 from management.catalog.openalex import SERVICES as OPENALEX_SERVICES
@@ -165,7 +166,8 @@ def cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
         'skill_summary':None,'skill_report':None}, result, labels
 
 
-def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_login=False, cleaning_id=None):
+def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_login=False, cleaning_id=None,
+                      file_format='xlsx'):
     external = runtime.execution
     issuer = runtime.account_store.account(principal['id'])
     if (not issuer or issuer.get('must_change_password')
@@ -173,11 +175,13 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
         raise DomainError('请使用有效的平台账号生成扫码下载链接', 403)
     with external.lock, runtime.management.store.lock:
         flow = runtime.management.store.require('intake_flow', flow_id)
-        requires_login = bool(requires_login or cleaning_id or has_skill_workbook(flow))
+        requires_login = bool(requires_login or cleaning_id or file_format == 'html' or has_skill_workbook(flow))
         delivery, _, labels = read_download(runtime, flow_id, delivery_id, principal,
                                        anonymous=not requires_login, account_qr=requires_login)
         if cleaning_id:
             cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
+        if file_format == 'html':
+            require_html_report(delivery)
         delivery_expiry = delivery['receipt']['expires_at']
         expires_at = min(datetime.now(timezone.utc) + LINK_LIFETIME,
                          timestamp(delivery_expiry))
@@ -187,7 +191,8 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
             'flow_id': flow_id, 'delivery_id': delivery_id, 'expires_at': expires_at.isoformat(),
             'receipt_digest': delivery['receipt']['result_digest'], 'requires_login':requires_login,
             **({'cleaning_id':cleaning_id} if cleaning_id else {}),
-        }, 0, principal['id'], '创建单份表格的限时扫码下载链接')
+            'file_format':file_format,
+        }, 0, principal['id'], '创建单份结果的限时扫码下载链接')
     return DOWNLOAD_PREFIX + token, expires_at.isoformat(), requires_login
 
 
@@ -223,4 +228,7 @@ def redeem_download_link(runtime, token, viewer=None):
             raise invalid
         if cleaning_id := link.get('cleaning_id'):
             return cleaned_download(runtime, link['flow_id'], delivery, labels, principal, cleaning_id)
+        if link.get('file_format') == 'html':
+            require_html_report(delivery)
+            delivery = {**delivery, 'file_format':'html'}
         return delivery, result, labels

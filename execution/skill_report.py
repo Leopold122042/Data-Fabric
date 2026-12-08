@@ -4,11 +4,12 @@ from bisect import bisect_right
 from math import isfinite
 
 from execution.security.output_policy import name_classification
+from management.intake.skillhub import HTML_SKILLS
 from platform_core.access import level_for
 
 
-PROFILE_SKILLS = {'data-quality', 'xlsx'}
-CHART_SKILLS = {'scientific-visualization', 'xlsx'}
+PROFILE_SKILLS = {'data-quality', 'xlsx', 'excel-data-cleaner-hpy'} | HTML_SKILLS
+CHART_SKILLS = {'scientific-visualization', 'xlsx'} | HTML_SKILLS
 
 
 def number(value):
@@ -49,13 +50,14 @@ def build_skill_report(flow, result, principal):
         'charts': [] if skill_id in CHART_SKILLS else None,
         'skill_name': skill['name'],
         'skill_version': skill['version'],
+        **({'skill_id': skill_id} if skill_id in HTML_SKILLS else {}),
     }
     binding = flow.get('candidate_query')
     dimensions = []
-    if binding:
+    if binding or skill_id in HTML_SKILLS:
         preview = flow.get('professional_preview') or {}
         dimensions = [item['name'] for item in preview.get('analysis_columns',[]) if item.get('field')]
-        dimensions = dimensions or binding.get('group_columns',[])
+        dimensions = dimensions or (binding or {}).get('group_columns',[])
         if not all(name in columns for name in dimensions):
             dimensions = []
     group_indices = [columns.index(name) for name in dimensions]
