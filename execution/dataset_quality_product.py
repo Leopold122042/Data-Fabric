@@ -462,7 +462,8 @@ def _save_version(context, fields, options, result, report, token, *, template='
                             'view_versions':versions,'service_versions':context.plan.get('service_versions',{}),
                             'definition_versions':{source['id']:(definitions.get('field_definition',source['id']) or {}).get('version')
                                                    for field in fields.values() for source in field['sources']},
-                            'scope':_scope(context),'source_issued_at':context.delivery['receipt']['issued_at']},
+                            'scope':_scope(context),'source_issued_at':context.delivery['receipt']['issued_at'],
+                            **({'data_read':context.delivery['receipt']['data_read']} if context.delivery['receipt'].get('data_read') else {})},
             },0,actor,'自动构建授权结果的数据集版本' if automatic else '确认基于授权交付的数据集质量版本')
     return {'id':version_id,'created_at':saved['updated_at'],'options':options,'report':_public(report),
             'sample':cleaner.subset(result),**({'automatic_actions':actions} if automatic else {})}

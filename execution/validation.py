@@ -87,7 +87,7 @@ def validator(runtime):
                                        for field_id in shape['fields']},
                     'mapping_versions': {}, 'joins': shape['joins'],
                     'join_validation': 'catalog' if shape['joins'] else None,
-                })
+                },verify_only=True)
                 source_ok, source_reason = True, '受控执行器已解析所选来源'
             except DomainError as exc:
                 source_ok, source_reason = False, str(exc)

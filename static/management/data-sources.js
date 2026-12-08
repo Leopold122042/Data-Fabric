@@ -1,4 +1,4 @@
-import {enterPage, readable} from '/static/shared/access.js?v=0.1.45';
+import {enterPage, readable, currentAccess, allowed} from '/static/shared/access.js?v=0.1.45';
 import {icon} from '/static/shared/icons.js';
 
 const get = id => document.getElementById(id);
@@ -855,6 +855,11 @@ async function perform(control, label, handler) {
 async function initialize() {
   if (!await enterPage('source')) return;
   const add = get('sourceAdd');
+  if(Number(currentAccess().principal?.level)===4&&allowed('relation.create')){
+    const review = element('a', '关联待办', 'mf-button');
+    review.href = '/static/management/catalog.html?relations=review';
+    add.before(review);
+  }
   add.prepend(icon('database'));
   add.addEventListener('click', () => openWizard());
   get('sourceRefresh').addEventListener('click', () => reloadInventory());

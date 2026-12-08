@@ -5,6 +5,7 @@ from pathlib import Path
 import medsim
 from management.catalog.connectors.sql import SQLSource
 from platform_core.storage import DomainError,new_id
+from management.catalog.sources import SourceUnavailable
 from execution.query.expressions import compile_expression,mapping_expression
 from execution.query.cleaning import Cleaning
 from execution.query import coverage
@@ -311,7 +312,7 @@ class Queries:
         result=self.store.save('view',oid,data,body.get('expected_version',0),actor,'逻辑视图定义')
         self.management.register_design({'object_kind':'view','object_id':oid,'object_version':result['version'],'environment':self.store.environment,'definition':result,'dependencies':selected})
         return result
-    def sources(self,view):
+    def sources(self,view,*,verify_only=False,fresh=False,previous=False):
         if view.get('join_validation')=='catalog':
             from management.catalog.query_links import executable_links
             _,_,edges=executable_links(self.management.store)
@@ -329,6 +330,7 @@ class Queries:
         groups={}
         for f in fields:groups.setdefault((f['source_id'],f['table']),[]).append(f)
         sources=[]
+        refreshed={}
         for (sid,table),columns in sorted(groups.items()):
             if sid.startswith('doris-'):
                 doris=self.management.catalog.doris
@@ -345,18 +347,34 @@ class Queries:
                     if registration['connector']=='managed_sql':
                         sources.append((sid,table,connected.sql(registration,table,columns),columns))
                         continue
-                    connected.credentials(sid)
-                    if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
-                        raise DomainError('来源快照最近一次扫描未完成，请在数据源管理刷新后重试',503)
                     if table not in registration['selected_tables']:
                         raise DomainError('该表已移出数据源的发布范围',403)
+                    if fresh:
+                        if sid not in refreshed:
+                            refreshed[sid]=connected.refresh(sid,'system',for_query=True)
+                        registration=refreshed[sid]
+                        if any(self.management.store.require('object',field['id'])['version']!=field['version']
+                               for field in columns):
+                            raise DomainError('源端字段结构已变化，请核对目录并重新查询',409)
+                    elif not previous and not verify_only:
+                        connected.credentials(sid)
+                        if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
+                            raise DomainError('来源快照最近一次扫描未完成，请在数据源管理刷新后重试',503)
+                if registration and registration.get('origin') and fresh:
+                    from management.catalog.source_uploads import refresh_public_query
+
+                    if sid not in refreshed:
+                        refreshed[sid]=refresh_public_query(self.management.catalog,registration)
+                    registration=refreshed[sid]
                 if not registration or registration.get('connector')!='sqlite':raise DomainError('此逻辑查询当前支持本地SQLite连接器')
                 path=(Path(medsim.DATA_DIR)/registration['path']).resolve()
-            if sid=='emr':
-                if not path.is_dir() or not any(path.glob('*.json')):raise DomainError('EMR 文书目录不可达',503)
-            elif not path.is_file():raise DomainError('源不可达',503)
             root=Path(medsim.DATA_DIR).resolve()
             if not path.resolve().is_relative_to(root):raise DomainError('源不在允许的数据目录',403)
+            if not verify_only:
+                if sid=='emr' and (not path.is_dir() or not any(path.glob('*.json'))):
+                    raise SourceUnavailable('EMR 文书目录不可达',sid)
+                if sid!='emr' and not path.is_file():
+                    raise SourceUnavailable('来源文件不可达',sid)
             sources.append((sid,table,path.resolve(),columns))
         return sources
 
@@ -434,10 +452,10 @@ class Queries:
             'pushed_filters':len(conditions)}]}
 
     def execute(self,view,mode,min_group=5,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
-                authorized_identifier_fields=()):
+                authorized_identifier_fields=(), *, fresh=False, previous=False):
         import duckdb
         if mode!=view['output_mode']:raise DomainError('视图输出粒度与授权不一致',403)
-        sources=self.sources(view)
+        sources=self.sources(view,fresh=fresh,previous=previous)
         constraints=constraints or {}
         calculation=view.get('calculation')
         analytic=(calculation or {}).get('kind')=='analysis'
@@ -486,7 +504,7 @@ class Queries:
             pseudonymizer=PatientPseudonymizer(self.store)
         live=any(sid.startswith('doris-') or isinstance(source,SQLSource) for sid,_,source,_ in sources)
         key=cached=None
-        if not live:
+        if not live and not fresh and not previous:
             stamp=[]
             for sid,table,path,fields in sources:
                 if sid=='emr' and path.is_dir():

@@ -9,6 +9,8 @@ from contracts.execution.filters import filter_values
 from management.store import DomainError
 
 
+from management.catalog.sources import SourceUnavailable
+
 DRIVERS = {
     'postgresql': ('postgresql+psycopg', 5432),
     'mysql': ('mysql+pymysql', 3306),
@@ -90,7 +92,19 @@ class SQLSource:
                 yield connection
         except ImportError:
             raise DomainError('服务端尚未安装该数据库驱动', 503) from None
-        except (OSError, SQLAlchemyError):
+        except (TimeoutError, ConnectionError):
+            raise SourceUnavailable('数据库连接失败或查询超时') from None
+        except (OSError, SQLAlchemyError) as exc:
+            cause=getattr(exc,'orig',exc)
+            args=getattr(cause,'args',())
+            code=args[0] if args else None
+            sqlstate=getattr(cause,'sqlstate',None) or getattr(cause,'pgcode',None)
+            if code in (1044,1045,1142,'28000') or isinstance(sqlstate,str) and sqlstate.startswith('28'):
+                raise DomainError('数据库拒绝读取，请核对只读账号及授权',403) from None
+            if (getattr(exc,'connection_invalidated',False)
+                    or code in (2002,2003,2006,2013,2055,'08001','08S01','HYT00','HYT01')
+                    or isinstance(sqlstate,str) and sqlstate.startswith('08')):
+                raise SourceUnavailable('数据库连接失败或查询超时') from None
             raise DomainError('数据库连接或读取失败，请检查只读账号权限、数据库名、网络与 TLS 配置', 503) from None
         finally:
             if engine is not None:

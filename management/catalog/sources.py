@@ -10,6 +10,15 @@ from management.store import DomainError
 def sql_identifier(name):return '"'+str(name).replace('"','""')+'"'
 
 
+class SourceUnavailable(DomainError):
+    """A transient source failure eligible for an explicitly labelled fallback."""
+
+    def __init__(self, message, source_id=None):
+        super().__init__(message, 503)
+        self.source_id = source_id
+
+
+
 class SQLiteSource:
     def __init__(self,path,hidden_tables=(),*,selected_tables=None):
         self.path=Path(path)

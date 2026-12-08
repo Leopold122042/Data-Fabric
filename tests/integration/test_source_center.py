@@ -100,3 +100,13 @@ class SourceCenterTest(unittest.TestCase):
         canonical = 'https://raw.githubusercontent.com/example/data/main/records.csv'
         fetch.assert_called_once_with(canonical)
         self.assertEqual(self.catalog.store.require('source','open-file')['origin'], canonical)
+        query=self.client.app.state.runtime.execution.queries
+        fields=self.catalog.objects(source_id='open-file',kind='field',status='active')
+        for field in fields:
+            self.catalog.annotate(field['id'],{'expected_version':field['version'],'classification':'public'},'demo-platform')
+        columns={field['name']:field['id'] for field in fields}
+        view=query.define({'fields':[columns['code'],columns['amount']],'output_mode':'object'},'demo-platform')
+        with patch('external_sources.fetch',return_value=b'code,amount\n001,91\n') as fetch:
+            data,_=query.execute(view,'object',fresh=True)
+        fetch.assert_called_once_with(canonical)
+        self.assertEqual(data['rows'],[['001',91]])

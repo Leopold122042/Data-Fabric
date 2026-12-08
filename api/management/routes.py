@@ -268,6 +268,44 @@ def create_router(runtime,identity):
     async def relation(request:Request):
         user=who(request,action='relation.create');return m.catalog.link(await request.json(),user['id'])
 
+    def relationship_admin(request):
+        principal=who(request,action='relation.create')
+        if level_for(principal)!=4:
+            raise DomainError('关联设置和待办需要目录管理员权限',403)
+        return principal
+
+    @router.get('/join-review')
+    def join_review(request:Request):
+        relationship_admin(request)
+        return JSONResponse(m.catalog.join_review.dashboard(),headers={'Cache-Control':'no-store'})
+
+    @router.post('/join-review/scan')
+    async def check_relationships(request:Request):
+        principal=relationship_admin(request)
+        body=await request.json()
+        tables=body.get('table_ids',[])
+        if not isinstance(tables,list) or any(not isinstance(oid,str) for oid in tables):
+            raise DomainError('请选择要检查的数据表')
+        return m.catalog.join_review.queue(tables,principal['id'])
+
+    @router.post('/join-review/preview')
+    async def preview_relationship(request:Request):
+        from starlette.concurrency import run_in_threadpool
+
+        relationship_admin(request)
+        body=await request.json()
+        return await run_in_threadpool(m.catalog.join_review.preview,body)
+
+    @router.post('/join-review/save')
+    async def save_relationship(request:Request):
+        principal=relationship_admin(request)
+        return m.catalog.join_review.save_manual(await request.json(),principal['id'])
+
+    @router.post('/join-review/{oid}/review')
+    async def review_relationship(request:Request,oid:str):
+        principal=relationship_admin(request)
+        return m.catalog.join_review.review(oid,await request.json(),principal['id'])
+
     @router.post('/semantic/import-legacy')
     def import_legacy(request:Request):
         who(request,action='concept.import');return m.semantic.import_legacy()
@@ -1127,6 +1165,8 @@ def create_router(runtime,identity):
                 'dataset_quality_reason':quality_reason,
                 'join_coverage':coverage,
                 'result':result,
+                'data_read':delivery['receipt'].get('data_read'),
+                'can_compare_previous':bool(delivery['receipt'].get('comparison_delivery_id')),
                 **({'skill_summary':summary} if summary is not None else {}),
                 **({'skill_report':report} if report is not None else {}),
                 'issued_at':delivery['receipt']['issued_at'],'expires_at':delivery['receipt']['expires_at'],

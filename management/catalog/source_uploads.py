@@ -6,11 +6,13 @@ import re
 import sqlite3
 import tempfile
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 from external_sources import MAX_BYTES, SourceError, file_extension, parse_file
-from management.catalog.sources import SQLiteSource, sql_identifier
+from management.catalog.sources import SQLiteSource, SourceUnavailable, sql_identifier
 from management.store import DomainError
+from platform_core.storage import now
 
 
 SOURCE_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}\Z')
@@ -143,7 +145,8 @@ def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor
 
             source = {'source_id': source_id, 'connector': 'sqlite', 'name': name.strip(),
                       'path': path.relative_to(root).as_posix(), 'upload_format': file_extension(filename),
-                      **({'origin': origin} if origin else {})}
+                      **({'origin':origin,'origin_digest':hashlib.sha256(payload).hexdigest(),
+                          'origin_tables':dict(zip(physical_tables,tables))} if origin else {})}
             store.save('source', source_id, source, 0, actor, '发布导入的数据文件')
             catalog.ingest(source_id, snapshot)
             for table in catalog.objects(source_id=source_id, kind='table', status='active'):
@@ -159,3 +162,60 @@ def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor
         if path is not None and not committed:
             path.unlink(missing_ok=True)
     return {'id': source_id, 'status': 'ready', 'table_count': len(physical_tables)}
+
+def refresh_public_query(catalog, source):
+    """Read a published public file at its registered URL and keep its bound table schema."""
+    from external_sources import SourceReadUnavailable, fetch, github_url
+
+    source_id=source['id']
+    try:
+        origin=github_url(source['origin'])
+        payload=fetch(origin)
+    except SourceReadUnavailable as exc:
+        raise SourceUnavailable(str(exc),source_id) from None
+    except SourceError as exc:
+        raise DomainError(str(exc),409) from None
+    content_hash=hashlib.sha256(payload).hexdigest()
+    store=catalog.store
+    with store.atomic():
+        current=store.require('source',source_id)
+        if current['origin']!=origin:
+            raise DomainError('公开文件地址已变化，请重新确认数据来源',409)
+        if current.get('origin_digest')==content_hash and (catalog.sources.root/current['path']).is_file():
+            return current
+        filename=PurePosixPath(unquote(urlsplit(origin).path)).name
+        tables=_parsed_tables(filename,payload)
+        objects=catalog.objects(source_id=source_id,status='active')
+        bound=current.get('origin_tables') or {}
+        selected={}
+        for table in (item for item in objects if item['kind']=='table'):
+            alias=table['table']
+            key=bound.get(alias)
+            if not key:
+                matching=[key for key,entry in tables.items() if entry[0]==table['meaning']]
+                if len(matching)==1:
+                    key=matching[0]
+            if key not in tables:
+                raise DomainError('公开文件的工作表或标题已变化，请重新接入',409)
+            label,columns,types,rows=tables[key]
+            declared={item['name']:item['structure']['type'] for item in objects if item.get('parent_id')==table['id']}
+            if set(columns)!=set(declared) or any(rows and declared[column]!=kind for column,kind in zip(columns,types)):
+                raise DomainError('公开文件的字段结构已变化，请重新接入',409)
+            selected[alias]=(label,columns,[declared[column] for column in columns],rows)
+        if not selected:
+            raise DomainError('公开文件没有已发布的表',409)
+        directory=catalog.sources.root/'connector-snapshots'
+        directory.mkdir(mode=0o700,exist_ok=True)
+        if directory.is_symlink():
+            raise DomainError('快照目录不可用',503)
+        fd,location=tempfile.mkstemp(prefix='source-',suffix='.sqlite',dir=directory)
+        os.close(fd)
+        path=Path(location)
+        try:
+            _make_snapshot(path,selected)
+            return store.save('source',source_id,{**current,'origin_digest':content_hash,
+                'origin_read_at':now(),'path':path.relative_to(catalog.sources.root).as_posix()},
+                current['version'],'system','更新公开文件的最近成功副本')
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise

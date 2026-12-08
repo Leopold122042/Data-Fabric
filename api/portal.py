@@ -529,10 +529,14 @@ def create_router(runtime, identity):
         if not include_relations:
             return {'tables':catalog(principal)}
         from management.catalog.graph import graph_relationships
+        from management.catalog.query_links import ENTITY_BASIS, executable_links
         objects=[obj for obj in store.list('object') if obj.get('status')=='active']
         tables=catalog(principal, objects)
+        _,_,edges=executable_links(store,{table['id'] for table in tables})
         return {'tables':tables, 'relations':graph_relationships(tables, objects, store.list('relation'),
-                    intake._has_confirmed_patient_id_link), **field_change_view(principal,tables)}
+                    intake._has_confirmed_patient_id_link,
+                    lambda left,right:edges.get(tuple(sorted((left,right))))==ENTITY_BASIS),
+                **field_change_view(principal,tables)}
 
     @router.get('/ai/providers')
     def ai_providers(request:Request):
@@ -633,6 +637,30 @@ def create_router(runtime, identity):
                 return (preview if action == 'preview' else apply)(context, body)
 
         return JSONResponse(await run_in_threadpool(run), headers={'Cache-Control':'no-store'})
+
+    @router.get('/queries/{flow_id}/previous-result')
+    def previous_query_result(flow_id:str, delivery_id:str, request:Request):
+        from execution.result_downloads import read_active_delivery
+        from platform_core.access import project_result
+
+        principal=user(request,'delivery.read')
+        execution=runtime.execution
+        with execution.lock, store.lock:
+            flow=store.require('intake_flow',flow_id)
+            if not can_read_management(runtime,'demand',store.require('demand',flow['demand_id']),principal):
+                raise DomainError('当前账户无权读取此结果',403)
+            _,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal)
+            previous=execution.store.get('delivery',delivery['receipt'].get('comparison_delivery_id') or '')
+            if not previous or previous['state']!='available':
+                raise DomainError('上一版交付已失效或不可用',410)
+            plan=execution.get(previous['plan_id'],previous['plan_version'])
+            require_plan_scope(principal,runtime,plan)
+            previous=execution.delivery.read(previous['id'],principal['id'],plan)
+            result=project_result(previous['result'],principal,grant['min_group_size'],
+                                  calculation=(plan.get('execution_policy') or {}).get('calculation'))
+            response={'columns':result['columns'],'rows':result['rows'][:20],
+                      'row_count':len(result['rows']),'read_at':previous['receipt']['data_read']['read_at']}
+        return JSONResponse(response,headers={'Cache-Control':'no-store'})
 
     @router.get('/queries/{flow_id}/dataset-quality')
     def dataset_quality_options(flow_id:str, delivery_id:str, request:Request):

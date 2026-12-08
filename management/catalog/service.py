@@ -9,6 +9,7 @@ class Catalog:
         self.sources = None
         self.doris = None
         self.connected = None
+        self.join_review = None
 
     def objects(self, **filters):
         rows = self.store.list('object', filters.get('at'))
@@ -26,7 +27,7 @@ class Catalog:
                 snapshot=with_derived_age(snapshot)
             existing = [r for r in self.store.list('object') if r.get('source_id')==source_id]
             index = {(r['kind'],r.get('table'),r['name']): r for r in existing}
-            seen = set(); changes = []
+            seen = set(); changes = []; published_tables=[]
             for table, info in snapshot.get('tables',{}).items():
                 table_structure = {'columns': info.get('columns',[]), 'foreign_keys':info.get('foreign_keys',[])}
                 for key in ('physical_name', 'remote_binding'):
@@ -53,7 +54,10 @@ class Catalog:
                         obj=self.store.save('object',oid,data,old['version'] if old else 0,
                                             reason='结构发现' if not old else '结构变更')
                         changes.append({'id':oid,'type':'created' if not old else 'changed','version':obj['version']})
-                    if kind=='table': parent=oid
+                    if kind=='table':
+                        parent=oid
+                        if not old or old.get('status')!='active':
+                            published_tables.append(oid)
             for old in existing:
                 if old['id'] not in seen and old.get('status')!='deleted':
                     self.store.save('object',old['id'],{**old,'status':'deleted'},old['version'],reason='源对象删除')
@@ -77,6 +81,8 @@ class Catalog:
             if source_id=='his' and self.store.environment=='demo':
                 from management.catalog.derived_fields import confirm_synthetic_ages
                 confirm_synthetic_ages(self.store)
+            if self.join_review and published_tables:
+                self.join_review.published(published_tables)
             return changes
 
     def scan_engine(self, engine):
@@ -178,7 +184,11 @@ class Catalog:
         return self.store.save('object',oid,{**obj,'profile':profile},obj['version'],actor,'字段统计剖析（不输出原始值）')
 
     def link(self,body,actor):
+        from management.catalog.query_links import ENTITY_RELATION
+
         if not body.get('source') or not body.get('target') or body['source']==body['target']:raise DomainError('需指定不同的上游和下游ID')
+        if body.get('type')==ENTITY_RELATION:
+            raise DomainError('请从目录中的「设置关联」或「关联待办」确认业务关联')
         if body.get('type')=='same_patient_id':
             source=self.store.require('object',body['source'])
             target=self.store.require('object',body['target'])

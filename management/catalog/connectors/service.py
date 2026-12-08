@@ -10,6 +10,9 @@ import socket
 import tempfile
 from ipaddress import ip_address
 from pathlib import Path
+from errno import ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT
+
+import httpx
 from threading import Event, Lock, Thread
 from time import time
 from urllib.parse import urlsplit
@@ -18,6 +21,7 @@ from management.catalog.connectors.files import discover_files
 from management.catalog.connectors.rest import discover_rest
 from management.catalog.connectors.sql import DRIVERS, SQLSource
 from management.catalog.source_uploads import _make_snapshot
+from management.catalog.sources import SourceUnavailable
 from management.store import DomainError
 from platform_core.storage import now
 
@@ -245,7 +249,7 @@ class ConnectedSources:
             if config['kind'] == 'rest':
                 physical, report = discover_rest(endpoint, config, previous_columns)
             else:
-                physical, report = discover_files(endpoint, config)
+                physical, report = discover_files(endpoint, config, selected)
             tables = {name:{'columns':data[1], 'rows':len(data[3]), 'logical_label':data[0],
                             'column_details':[{'name':column, 'type':kind, 'nullable':True}
                                               for column, kind in zip(data[1], data[2])]}
@@ -253,9 +257,34 @@ class ConnectedSources:
             return {'tables':tables, **report}, physical
         except DomainError:
             raise
+        except (httpx.TimeoutException, TimeoutError, ConnectionError):
+            raise SourceUnavailable('来源连接失败或读取超时') from None
+        except httpx.ConnectError as exc:
+            if 'CERTIFICATE_VERIFY_FAILED' in str(exc):
+                raise DomainError('来源证书校验失败，请核对 TLS 配置', 503) from None
+            raise SourceUnavailable('来源连接失败，请检查网络与端点') from None
         except ImportError:
             raise DomainError('服务端尚未安装所选连接器的依赖', 503) from None
-        except Exception:
+        except Exception as exc:
+            if config['kind']=='s3':
+                from botocore.exceptions import ClientError, ConnectionError as S3ConnectionError, HTTPClientError
+
+                if isinstance(exc, ClientError):
+                    status=exc.response.get('ResponseMetadata',{}).get('HTTPStatusCode',0)
+                    if status in (401,403):
+                        raise DomainError('对象存储拒绝读取，请核对凭据及权限',403) from None
+                    if status==429 or status>=500:
+                        raise SourceUnavailable('对象存储暂不可用') from None
+                elif isinstance(exc,(S3ConnectionError,HTTPClientError)) and 'SSL' not in type(exc).__name__:
+                    raise SourceUnavailable('对象存储连接失败或读取超时') from None
+            if config['kind']=='sftp':
+                import paramiko
+
+                if isinstance(exc,paramiko.AuthenticationException) or isinstance(exc,PermissionError):
+                    raise DomainError('SFTP 拒绝读取，请核对账号与目录权限',403) from None
+                if (isinstance(exc,paramiko.ssh_exception.NoValidConnectionsError)
+                        or getattr(exc,'errno',None) in (ECONNREFUSED,ECONNRESET,EHOSTUNREACH,ENETUNREACH,ETIMEDOUT)):
+                    raise SourceUnavailable('SFTP 连接失败或读取超时') from None
             raise DomainError('来源连接或读取失败，请检查端点、凭据、读取权限和数据格式', 503) from None
 
     def revision(self, actor, config, discovered, physical):
@@ -384,32 +413,45 @@ class ConnectedSources:
                 'ignored_objects':(extra or {}).get('ignored_objects', (old or {}).get('ignored_objects', 0))},
                 (old or {}).get('version', 0), reason='更新连接器扫描状态')
 
-    def refresh(self, source_id, actor):
+    def refresh(self, source_id, actor, *, for_query=False):
         registration = self.store.require('source', source_id)
         if not registration.get(MANAGED):
             raise DomainError('此来源未使用统一连接器', 404)
         with self._lock:
             lock = self._refresh_locks.setdefault(source_id, Lock())
-        if not lock.acquire(blocking=False):
+        acquired=lock.acquire(timeout=8) if for_query else lock.acquire(blocking=False)
+        if not acquired:
+            if for_query:
+                raise SourceUnavailable('来源正在刷新，本次等待超时',source_id)
             raise DomainError('该来源正在扫描，请稍后重试', 409)
         try:
+            registration=self.store.require('source',source_id)
             endpoint, config = self.credentials(source_id)
             previous = (self.store.get('scan', source_id) or {}).get('tables', {})
             columns = next(iter(previous.values()), {}).get('column_details', ())
-            selected = None if registration.get('publish_all') else registration['selected_assets']
+            selected = None if registration.get('publish_all') and not for_query else registration['selected_assets']
             discovered, physical = self.load(endpoint, config, selected, columns)
+            if for_query and not set(selected)<=discovered['tables'].keys():
+                raise DomainError('源端已发布的表或文件发生变化，请重新扫描目录',409)
+            if for_query:
+                discovered={**discovered,'tables':{asset:discovered['tables'][asset] for asset in selected}}
             if selected is None:
                 if len(discovered['tables']) > 100:
                     raise DomainError('自动发布的表数量超过 100 张，请缩小登记范围', 422)
                 registration = {**registration, 'selected_assets':sorted(discovered['tables'])}
             if config['kind'] in DRIVERS:
                 SQLSource(endpoint, config).verify_readable(discovered['tables'])
-            return self.commit(registration, discovered, physical, endpoint, actor)
+            published=self.commit(registration, discovered, physical, endpoint, actor)
+            if for_query:
+                return self.store.require('source',source_id)
+            return published
         except DomainError as exc:
             with self.store.atomic():
                 current = self.store.get('source', source_id)
                 if current and current['version'] == registration['version']:
                     self.status(source_id, 'failed', error=str(exc))
+            if isinstance(exc,SourceUnavailable):
+                raise SourceUnavailable(str(exc),source_id) from None
             raise
         finally:
             lock.release()

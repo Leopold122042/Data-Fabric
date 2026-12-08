@@ -102,7 +102,7 @@ def save_dataset_service(runtime, body, principal, *, sql=None, seed_id=None):
         runtime.execution.queries.sources({
             'field_versions': {field_id: store.require('object', field_id)['version'] for field_id in shape['fields']},
             'mapping_versions': {}, 'joins': shape['joins'], 'join_validation': 'catalog' if shape['joins'] else None,
-        })
+        },verify_only=True)
         if any(field_classification(store.require('object', item['field'])) == 'identifier'
                for item in shape['filters']):
             raise DomainError('共享数据集服务的固定条件不能包含个人标识，请改用研究时间范围或业务条件', 403)

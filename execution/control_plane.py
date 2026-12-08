@@ -6,6 +6,8 @@ from platform_core.accounts import BOOTSTRAP_ACCOUNTS
 from execution.security.control import Security,timestamp
 from execution.delivery import Delivery, DeliveryQualityError
 from execution.query.engine import Queries
+from execution.query import fallback
+from management.catalog.sources import SourceUnavailable
 from execution.medical import aggregate
 from contracts.execution.constraints import fingerprint,normalize
 from execution.constraints import compile_node,verify_plan_policy,metadata_result
@@ -105,7 +107,7 @@ class Execution:
                 services[service['id']]=service['version']
             if op=='view':
                 view=self.store.require('view',n.get('view_id',''))
-                self.queries.sources(view)
+                self.queries.sources(view,verify_only=True)
                 if view['output_mode']!=mode:raise DomainError('视图与方案粒度不一致')
                 views[view['id']]=view['version']
             params=n.get('params',{})
@@ -209,7 +211,7 @@ class Execution:
         for vid,version in plan['view_versions'].items():
             v=self.store.require('view',vid)
             if v['version']!=version:raise DomainError('视图版本变化',409)
-            self.queries.sources(v)
+            self.queries.sources(v,verify_only=True)
     def confirm(self,oid,version,actor):
         plan=self.store.require('plan',oid)
         if plan['version']!=version:raise DomainError('方案版本变化',409)
@@ -267,6 +269,8 @@ class Execution:
     def run(self,job):
         start=time.perf_counter();plan=self.get(job['plan_id'],job['plan_version']);results={};node_states={};delivery=None;error=None
         error_kind=None
+        data_read=None
+        comparison=None
         service_chain=(plan.get('execution_policy') or {}).get('scope',{}).get('kind')=='service_chain'
         service_snapshot=None
         if service_chain:
@@ -275,6 +279,9 @@ class Execution:
 
         timeline=list(job['timeline']);previous=self.store.get('job',job.get('retry_of','')) if job.get('retry_of') else None
         try:
+            grant=self.guard(job,plan,'begin_read')
+            live_key=fallback.version_key(self,plan,grant)
+            failure=None
             for nid in plan['order']:
                 node=next(n for n in plan['nodes'] if n['id']==nid);grant=self.guard(job,plan,'node:'+nid)
                 timeline.append({'stage':'node_started','node':nid,'time':now()})
@@ -319,10 +326,7 @@ class Execution:
                                 view=self.get_view(plan,node)
                                 constraints=compile_node(plan['execution_policy'],node,view)
                                 if constraints!=node.get('query_constraints'):raise DomainError('节点执行范围与确认规格不一致',403)
-                                authorized_health_fields=(grant.get('health_output_authorization') or {}).get('field_ids',[])
-                                authorized_identifier_fields=(grant.get('identifier_output_authorization') or {}).get('field_ids',[])
-                                result,trace=self.queries.execute(view,plan['output_mode'],grant['min_group_size'],constraints,
-                                    grant['max_rows'],authorized_health_fields,authorized_identifier_fields)
+                                result,trace=fallback.read_view(self,view,plan,grant,constraints,fresh=True)
                             else:
                                 params={**node['params'],**{k:results[v] for k,v in node['inputs'].items()}}
                                 service=self.management.store.require('service',node['service_id'])
@@ -336,28 +340,52 @@ class Execution:
                                 result=metadata_result(result)
                                 trace={'service_id':node['service_id'],'service_version':plan['service_versions'][node['service_id']]}
                             break
+                        except SourceUnavailable as exc:
+                            failure=exc
+                            break
                         except DomainError:raise
                         except Exception:
                             if attempt==node['retries']:raise DomainError('节点执行失败；请检查参数、来源及服务可达性',502)
                             if self.stop.wait(.2):raise DomainError('执行器已停止',503)
+                if failure:
+                    break
                 self.guard(job,plan,'node_completed:'+nid)
                 if node['operation']=='medical':
                     self.store.save('node_result',job['id']+':'+nid,{'result':result,'expires_epoch':time.time()+60},0,'execution','短期保留已完成虚构节点，供局部重试')
                 results[nid]=result;node_states[nid]={'status':node_status,'trace':trace,'finished_at':now()}
                 with self.lock:
                     active=self.store.require('job',job['id']);self.update('job',active,{'nodes':node_states,'timeline':timeline})
-            output=(combined_service_result(plan['nodes'],results,grant['max_rows']) if service_chain
-                    else results[plan['output_node']])
+            if failure and not live_key:
+                raise failure
+            if failure:
+                self.guard(job,plan,'fallback_read')
+                previous_delivery=fallback.prior(self,live_key,job['actor'])
+                output,trace,data_read=fallback.recover(self,plan,grant,previous_delivery,failure)
+                node_states={plan['output_node']:{'status':'success','trace':trace,'finished_at':now()}}
+                timeline.append({'stage':'fallback_read','time':now(),'data_read':data_read})
+            else:
+                output=(combined_service_result(plan['nodes'],results,grant['max_rows']) if service_chain
+                        else results[plan['output_node']])
+                if live_key:
+                    data_read={'mode':'live','read_at':now()}
+                    if not output['rows'] or output['columns']==['count'] and output['rows']==[[0]]:
+                        previous_delivery=fallback.prior(self,live_key,job['actor'])
+                        if previous_delivery:
+                            comparison=previous_delivery['id']
             if not isinstance(output,dict) or 'columns' not in output:raise DomainError('服务未提供受控表格交付适配器，不能直接交付原始对象',409)
             self.guard(job,plan,'before_delivery')
             with self.lock,self.management.store.lock:
                 self.guard(job,plan,'delivery_commit')
-                delivery=self.delivery.create(output,plan,job['grant_id'],job['actor'],job['id'])
+                with self.store.atomic():
+                    delivery=self.delivery.create(output,plan,job['grant_id'],job['actor'],job['id'],
+                                                  data_read=data_read,comparison_delivery_id=comparison)
+                    if live_key and not failure:
+                        fallback.remember(self,live_key,delivery)
             state='success';timeline.append({'stage':'delivered','time':now(),'delivery_id':delivery['id']})
         except DomainError as exc:
             state='failed';error=str(exc)
             if isinstance(exc,DeliveryQualityError):error_kind='delivery_quality'
-            elif service_chain and exc.status in (502,503):error_kind='source_unavailable'
+            elif isinstance(exc,SourceUnavailable) or service_chain and exc.status in (502,503):error_kind='source_unavailable'
             elif service_chain and exc.status==403:error_kind='permission_denied'
         except Exception:state='failed';error='执行异常，未交付结果'
         for node in plan['nodes']:
@@ -368,7 +396,10 @@ class Execution:
             'environment':self.store.environment,'status':state,'task_scope':'plan:'+plan['id'],'actor':job['actor'],'latency_ms':round((time.perf_counter()-start)*1000,3),
             'authorization':'allowed' if delivery else 'not_delivered','delivered':delivery is not None,'quality_passed':True if delivery else None,
             'delivery_id':delivery['id'] if delivery else None,'error':error,'error_kind':error_kind,'nodes':node_states}
-        if delivery:evidence.update(delivered_at=delivery['receipt']['issued_at'],authorized_until=delivery['receipt']['expires_at'])
+        if delivery:
+            evidence.update(delivered_at=delivery['receipt']['issued_at'],authorized_until=delivery['receipt']['expires_at'])
+            if data_read:
+                evidence['data_read']=data_read
         self.evidence.record(evidence)
         with self.lock:
             active=self.store.require('job',job['id']);return self.update('job',active,{'state':state,'error':error,'error_kind':error_kind,'nodes':node_states,'timeline':timeline,'delivery_id':evidence['delivery_id']})
@@ -455,6 +486,11 @@ class Execution:
                     if item.get('expires_epoch',0)<time.time():
                         with self.store.connection() as con:
                             con.execute('DELETE FROM versions WHERE kind=? AND id=? AND environment=?',(kind,item['id'],self.store.environment))
+            for item in self.store.list(fallback.KIND):
+                if timestamp(item['expires_at'])<=datetime.now(timezone.utc):
+                    with self.store.connection() as con:
+                        con.execute('DELETE FROM versions WHERE kind=? AND id=? AND environment=?',
+                                    (fallback.KIND,item['id'],self.store.environment))
             for d in self.store.list('delivery'):
                 if d['state']=='available' and timestamp(d['receipt']['expires_at'])<=datetime.now(timezone.utc):
                     self.delivery.destroy(d['id'],'demo-platform')

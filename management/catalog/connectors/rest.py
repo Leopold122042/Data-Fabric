@@ -8,6 +8,7 @@ import httpx
 from external_sources import MAX_CELLS, MAX_ROWS, records_table
 from management.catalog.source_uploads import _column_type
 from management.store import DomainError
+from management.catalog.sources import SourceUnavailable
 
 
 def json_path(document, path, default=None):
@@ -41,7 +42,9 @@ def discover_rest(endpoint, config, previous_columns=()):
                 if response.status_code in (401, 403):
                     raise DomainError('REST 来源拒绝读取，请核对凭据和接口授权', 403)
                 if response.status_code == 429:
-                    raise DomainError('REST 来源已限流，请稍后重新扫描', 503)
+                    raise SourceUnavailable('REST 来源已限流，请稍后重试')
+                if response.status_code >= 500:
+                    raise SourceUnavailable(f'REST 来源暂不可用（HTTP {response.status_code}）')
                 if not response.is_success:
                     raise DomainError(f'REST 来源返回 HTTP {response.status_code}，请核对接口配置', 503)
                 payload = bytearray()

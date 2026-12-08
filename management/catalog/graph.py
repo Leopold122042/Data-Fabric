@@ -8,7 +8,9 @@ def normalized(text):
     return normalize('NFKC', str(text or '')).strip().casefold()
 
 
-def graph_relationships(tables, objects, registered, patient_link_is_current):
+def graph_relationships(tables, objects, registered, patient_link_is_current, business_link_is_current=None):
+    from management.catalog.query_links import ENTITY_RELATION
+
     by_id = {obj['id']: obj for obj in objects}
     by_field_id = {}
     by_field_key = {}
@@ -48,6 +50,10 @@ def graph_relationships(tables, objects, registered, patient_link_is_current):
         if relation.get('type') == 'same_patient_id':
             if patient_link_is_current(left, right):
                 add('confirmed', 'patient_id', '目录已确认：两个字段的相等值代表同一患者。', [left, right])
+        elif relation.get('type')==ENTITY_RELATION:
+            if business_link_is_current and business_link_is_current(left,right):
+                label=by_field_id[left][1]['label']
+                add('confirmed',label,'目录已确认：按这两个字段的相等值关联。',[left,right])
         elif relation.get('status') == 'confirmed':
             add('reference', '已登记字段关系', '目录中已登记两个字段间的关系。执行时仍按查询规则校验。', [left, right])
 

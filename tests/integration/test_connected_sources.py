@@ -119,6 +119,100 @@ class ConnectedSourcesTest(unittest.TestCase):
         with self.assertRaisesRegex(DomainError, '扫描未完成'):
             query.execute(view,'object',min_group=0)
 
+    def test_live_query_uses_whole_prior_delivery_or_one_compatible_source_snapshot(self):
+        state={'left':1,'right':1,'right_mode':200,'calls':[]}
+
+        class Reader(BaseHTTPRequestHandler):
+            def log_message(self,*args):
+                pass
+
+            def do_GET(self):
+                source=self.path.rsplit('/',1)[-1]
+                state['calls'].append(source)
+                if source=='right' and state['right_mode']>=400:
+                    self.send_error(state['right_mode'])
+                    return
+                column={'left':'zone','right':'work_state'}[source]
+                rows=[] if source=='right' and state['right_mode']==204 else [
+                    {'patient_id':'P001',column:source+str(state[source])}]
+                raw=json.dumps({'items':rows}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server=ThreadingHTTPServer(('127.0.0.1',0),Reader)
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.endpoints({'demo':{'kind':'rest','url':f'http://127.0.0.1:{server.server_port}',
+                                 'scopes':['left','right'],'classification':'internal'}})
+        for source in ('left','right'):
+            self.onboard({'endpoint':'demo','scope':source,'records_path':'items','auth':'none'},source)
+        tables,fields={},{}
+        for source in ('left','right'):
+            tables[source]=self.catalog.objects(source_id=source,kind='table',status='active')[0]['table']
+            fields[source]=next(field for field in self.catalog.objects(source_id=source,kind='field')
+                                if field['name']=='patient_id')
+        self.catalog.link({'type':'same_patient_id','source':fields['left']['id'],'target':fields['right']['id'],
+                           'confirmation_note':'隔离测试中的统一编号'},'demo-platform')
+
+        def run(sql):
+            api='/api/portal'
+            prepared=self.client.post(api+'/professional',json={'sql':sql,'confirmed':True,'allow_missing':True})
+            self.assertEqual(prepared.status_code,200,prepared.text)
+            flow=prepared.json()['flow']
+            path=api+'/queries/'+flow['id']
+            response=self.client.post(path+'/execute',json={'confirmed':True,'expected_version':flow['version']})
+            self.assertEqual(response.status_code,200,response.text)
+            execution=self.runtime.execution
+            job=execution.run(execution.store.require('job',response.json()['flow']['job_id']))
+            if job['state']!='success':
+                return job,None
+            self.assertEqual(self.client.get(path).status_code,200)
+            delivery=self.client.post(path+'/result',json={})
+            self.assertEqual(delivery.status_code,200,delivery.text)
+            return path,delivery.json()
+
+        joined=(f'SELECT l.zone, r.work_state FROM "{tables["left"]}" l JOIN "{tables["right"]}" r '
+                "ON l.patient_id = r.patient_id WHERE l.zone != 'excluded' LIMIT 100")
+        _,first=run(joined)
+        self.assertIsNotNone(first)
+        self.assertEqual(first['result']['rows'],[['left1','right1']])
+        self.assertEqual(first['data_read']['mode'],'live')
+        state.update(left=2,right=2)
+        _,fresh=run(joined)
+        self.assertIsNotNone(fresh)
+        self.assertEqual(fresh['result']['rows'],[['left2','right2']])
+        state.update(left=3,right_mode=503)
+        _,old=run(joined)
+        self.assertIsNotNone(old,_)
+        self.assertEqual(old['result']['rows'],[['left2','right2']])
+        self.assertEqual(old['data_read']['basis'],'complete_query')
+        self.assertEqual(state['calls'][-2:],['left','right'])
+        failed,_=run(joined.replace('excluded','different'))
+        self.assertIn('缺少覆盖本次',failed['error'])
+        right_only=(f'SELECT work_state FROM "{tables["right"]}" '
+                    "WHERE work_state = 'right2' LIMIT 100")
+        _,from_snapshot=run(right_only)
+        self.assertIsNotNone(from_snapshot,_)
+        self.assertEqual(from_snapshot['result']['rows'],[['right2']])
+        self.assertEqual(from_snapshot['data_read']['basis'],'source_snapshot')
+        state.update(right_mode=403)
+        forbidden,_=run(joined)
+        self.assertIn('拒绝读取',forbidden['error'])
+        self.assertIsNone(forbidden['delivery_id'])
+
+        state.update(right_mode=204)
+        path,empty=run(joined)
+        self.assertIsNotNone(empty,path)
+        self.assertEqual(empty['data_read']['mode'],'live')
+        self.assertEqual(empty['result']['rows'],[])
+        self.assertTrue(empty['can_compare_previous'])
+        response=self.client.get(path+'/previous-result',params={'delivery_id':empty['delivery_id']})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()['rows'],[['left2','right2']])
+
     def test_direct_endpoint_publishes_without_server_configuration(self):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop('MEDFABRIC_SOURCE_ENDPOINTS', None)

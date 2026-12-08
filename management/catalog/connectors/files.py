@@ -124,7 +124,7 @@ def partition(path):
     return base, values
 
 
-def discover_files(endpoint, config):
+def discover_files(endpoint, config, selected=None):
     provider = s3_objects if endpoint['kind'] == 's3' else sftp_objects
     datasets = {}
     ignored = 0
@@ -143,13 +143,19 @@ def discover_files(endpoint, config):
             if filename.startswith('._') or file_extension(path) not in SUPPORTED_FORMATS:
                 ignored += 1
                 continue
+            base, values = partition(path) if file_extension(path) == 'parquet' else (None, {})
+            if selected is not None and not any(
+                    asset==f'{base} [Parquet 分区]' if base is not None else asset.startswith(path+' :: ')
+                    for asset in selected):
+                continue
             if size > MAX_BYTES or byte_count + size > MAX_SCAN_BYTES:
                 raise DomainError('支持的文件超过单文件 20 MiB 或整次 80 MiB 的快照预算', 422)
             payload = read(path, version)
             byte_count += len(payload)
-            base, values = partition(path) if file_extension(path) == 'parquet' else (None, {})
             for label, columns, _, rows in _parsed_tables(filename, payload).values():
                 identifier = f'{base} [Parquet 分区]' if base is not None else f'{path} :: {label}'
+                if selected is not None and identifier not in selected:
+                    continue
                 if len(identifier) > 256:
                     raise DomainError('文件及工作表路径过长，请缩短登记的前缀')
                 if values:

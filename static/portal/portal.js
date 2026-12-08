@@ -943,7 +943,9 @@ async function readResult(gen,expectedDelivery=null){
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
-  $('#flow-content').innerHTML=result.result?.notice==='完整数据集'
+  $('#flow-content').innerHTML=result.data_read?.mode==='fallback'
+   ?'<p>实时来源暂不可用，已按本次条件交付上一版结果。</p>'
+   :result.result?.notice==='完整数据集'
    ?'<p>已完成查询。以下是本次授权范围内的完整匹配结果。</p>'
    :'<p>查询已完成。以下为本次授权范围内的实际返回结果。</p>';
   renderResult();
@@ -1269,6 +1271,12 @@ function renderResult(){
     <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
     ${canDownloadCode?downloadCodeButton('result-code'):''}
    </div></div>
+  ${delivery.data_read?.mode==='fallback'
+   ?`<div class="result-sources notice" role="status"><strong>已使用上一版数据</strong>
+    <p>数据时间 ${esc(date(delivery.data_read.read_at))} · ${delivery.data_read.basis==='complete_query'?'同一笔完整历史查询':'单来源快照'}</p>
+    <p>${esc(delivery.data_read.reason)}</p></div>`
+   :delivery.data_read?.mode==='live'?`<p class="result-sources">实时读取 · ${esc(date(delivery.data_read.read_at))}</p>`:''}
+  ${delivery.can_compare_previous?'<div class="result-sources"><button id="compare-previous-result" type="button" class="button small">对比上一版</button><div id="previous-result" aria-live="polite"></div></div>':''}
   <p id="dataset-quality-note" class="result-sources" role="status" ${hasQuality?'hidden':''}>${hasQuality?'':esc(qualityReason)}</p>
   ${flow.skill?.id==='xlsx'&&!canDownloadCode?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -1376,6 +1384,19 @@ function renderResult(){
  }
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
+ button('compare-previous-result',async()=>{
+  const host=$('#previous-result');
+  try{
+   const prior=await queryAction(currentFlowId,'previous-result?delivery_id='+encodeURIComponent(currentDeliveryId));
+   if(!host.isConnected)return;
+   host.innerHTML=`<p>上一版 · ${esc(date(prior.read_at))} · ${esc(prior.row_count)} 条${prior.row_count>20?' · 预览前 20 条':''}</p>
+    ${prior.rows.length?`<div class="table-scroll"><table class="result-table"><thead><tr>
+    ${prior.columns.map(name=>'<th>'+esc(resultLabel(name))+'</th>').join('')}</tr></thead>
+    <tbody>${prior.rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(displayValue(cell)??'—')+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`:''}`;
+  }catch(error){
+   if(host.isConnected)host.textContent=error.message;
+  }
+ });
  const openResultCode=async(cleaningId=null,fileFormat='xlsx',qualityId=null)=>{
   const dialog=$('#result-code-dialog');
   const link=await queryAction(currentFlowId,'download-link',{delivery_id:currentDeliveryId,

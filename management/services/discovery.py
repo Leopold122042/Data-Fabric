@@ -276,7 +276,7 @@ def _proposal_shape(proposal,snapshot,scope,tools,*,labels=None):
     if all(snapshot.connected[oid] for oid in tables):
         runtime=snapshot.runtime
         runtime.execution.queries.sources({'mapping_versions':{},'joins':shape['joins'],'join_validation':'catalog',
-            'field_versions':{oid:store.require('object',oid)['version'] for oid in shape['fields']}})
+            'field_versions':{oid:store.require('object',oid)['version'] for oid in shape['fields']}},verify_only=True)
     calculation=shape.get('calculation')
     analysis_columns=shape.get('analysis_columns') or []
     fields=shape['output_fields']

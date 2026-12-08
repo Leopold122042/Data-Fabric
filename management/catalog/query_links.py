@@ -6,6 +6,8 @@ from platform_core.storage import DomainError
 
 
 MAX_JOIN_TABLES = 4
+ENTITY_RELATION = 'same_entity_key'
+ENTITY_BASIS = '已确认业务标识关联'
 _STRUCTURAL_KEYS = ('kind','name','parent_id','source_id','table','structure','status')
 _DEMO_KEYS = (
     (('his','visit','patient_id'), ('his','patient','patient_id')),
@@ -18,12 +20,22 @@ _DEMO_KEYS = (
 )
 
 
-def relationship_is_current(store, relation, fields):
+def relationship_is_current(store, relation, fields, definitions=None):
     versions=relation.get('field_versions') or {}
+    ready_versions=relation.get('definition_versions')
+    if relation.get('type')==ENTITY_RELATION and (
+            not ready_versions or set(ready_versions)!={relation.get('source'),relation.get('target')}):
+        return False
+    if ready_versions and definitions is None:
+        definitions=FieldLibrary(store).confirmed()
     for field_id in (relation.get('source'),relation.get('target')):
         item=fields.get(field_id)
         if not item or item.get('status')!='active':
             return False
+        if ready_versions:
+            definition=definitions.get(field_id) or {}
+            if definition.get('status')!='confirmed' or definition.get('version')!=ready_versions.get(field_id):
+                return False
         version=versions.get(field_id)
         if version is not None and version!=item.get('version'):
             prior=store.get('object',field_id,version)
@@ -55,9 +67,11 @@ def executable_links(store, visible_tables=None):
             edges.setdefault(tuple(sorted((left,right))),basis)
 
     for relation in store.list('relation'):
-        if (relation.get('type')=='same_patient_id' and relation.get('status')=='confirmed'
-                and relationship_is_current(store,relation,fields)):
-            add(relation['source'],relation['target'],'已确认患者标识')
+        relation_type=relation.get('type')
+        if (relation_type in ('same_patient_id',ENTITY_RELATION) and relation.get('status')=='confirmed'
+                and relationship_is_current(store,relation,fields,confirmed)):
+            basis=ENTITY_BASIS if relation_type==ENTITY_RELATION else '已确认患者标识'
+            add(relation['source'],relation['target'],basis)
     for table in tables.values():
         source=table['source_id']
         foreign_keys=table.get('structure',{}).get('foreign_keys',[])
@@ -117,7 +131,7 @@ def shortest_paths(start, required, fields, edges):
         matches=[path for tables,path in next_states if required<=tables]
         if matches:
             return sorted(matches,key=lambda path:(
-                sum(edges[pair]!='已确认患者标识' for pair in path),
+                sum(edges[pair] not in ('已确认患者标识',ENTITY_BASIS) for pair in path),
                 tuple(sorted(path))))[:5]
         states=next_states
     return []

@@ -25,6 +25,10 @@ class SourceError(ValueError):
     pass
 
 
+class SourceReadUnavailable(SourceError):
+    pass
+
+
 def dependencies():
     try:
         import duckdb
@@ -88,18 +92,26 @@ def fetch(url, method='GET', username='', token='', body=None):
                               allow_redirects=False, stream=True) as response:
             expected = 207 if method == 'PROPFIND' else 200
             if response.status_code != expected:
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise SourceReadUnavailable(f'公开来源暂不可用（HTTP {response.status_code}）')
                 hints = {401:'认证失败，请检查 WebDAV 用户名和令牌', 403:'无访问权限或源端限制', 404:'文件或目录不存在'}
                 raise SourceError(hints.get(response.status_code, f'源端返回 HTTP {response.status_code}；不跟随重定向'))
             chunks, size = [], 0
             started = time.monotonic()
             for chunk in response.iter_content(65536):
                 size += len(chunk)
-                if size > MAX_BYTES or time.monotonic() - started > 60:
-                    raise SourceError('远程响应超过 20 MB 或读取超时。')
+                if size > MAX_BYTES:
+                    raise SourceError('远程响应超过 20 MB。')
+                if time.monotonic() - started > 60:
+                    raise SourceReadUnavailable('远程响应读取超时。')
                 chunks.append(chunk)
             return b''.join(chunks)
+    except requests.exceptions.SSLError:
+        raise SourceError('远程证书校验失败，请核对证书与访问地址。') from None
+    except (requests.exceptions.ConnectionError,requests.exceptions.Timeout):
+        raise SourceReadUnavailable('远程连接失败或读取超时。') from None
     except requests.RequestException:
-        raise SourceError('远程连接失败，请检查网络、证书与源端状态。') from None
+        raise SourceError('远程读取失败，请检查源端状态。') from None
 
 
 def upload_box_file(path, payload, username, token):

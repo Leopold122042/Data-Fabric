@@ -74,7 +74,7 @@ class Delivery:
         if failed:raise DomainError('交付复核未通过：'+', '.join(failed),403)
         return checks
 
-    def create(self,result,plan,grant_id,actor,run_id,quality=None):
+    def create(self,result,plan,grant_id,actor,run_id,quality=None,*,data_read=None,comparison_delivery_id=None):
         grant,decision=self.security.check(grant_id,plan,actor,plan['purpose'],'delivery')
         checks=self.require_checks(result,plan,grant,quality)
         if len(result['rows'])>grant['max_rows']:raise DomainError('交付行数超出授权',403)
@@ -90,6 +90,10 @@ class Delivery:
                     'automated_check':'完整率阈值 '+str(quality_policy.get('quality_min_complete',plan.get('quality_min_complete',1))),
                     'other_requirements_verified':not quality_unverified},
                  'assurance':'本地HMAC校验；非第三方存证或可信时间戳'}
+        if data_read:
+            receipt['data_read']=data_read
+        if comparison_delivery_id:
+            receipt['comparison_delivery_id']=comparison_delivery_id
         signature=hmac.new(self.key,canonical(receipt),hashlib.sha256).hexdigest()
         return self.store.save('delivery',oid,{'actor':actor,'plan_id':plan['id'],'plan_version':plan['version'],'grant_id':grant_id,
             'state':'available','result':result,'receipt':receipt,'signature':signature},0,actor,'六项复核通过，生成本地凭证')

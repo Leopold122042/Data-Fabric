@@ -64,7 +64,7 @@ def inventory(runtime, principal):
             state = store.get('connector_scan', source_id) or {}
             status = state.get('status', 'pending')
             scanned_at = state.get('last_success_at')
-            detail = ('从原始数据库实时只读查询' if record['read_mode']=='live' else '查询最近发布的快照')
+            detail = ('从原始数据库实时只读查询' if record['read_mode']=='live' else '查询时读取源端，暂不可用时按范围使用上一版')
             if status == 'failed':
                 detail = '最近扫描失败，保留上次发布的目录'
                 if can_manage and state.get('error'):
@@ -98,6 +98,9 @@ def inventory(runtime, principal):
             status, detail = 'metadata', '已登记结构，读取取决于云盘会话和源端授权'
         elif record.get('upload_format'):
             kind = 'github' if str(record.get('origin', '')).startswith('https://') else 'upload'
+            if kind=='github' and status=='ready':
+                scanned_at=record.get('origin_read_at') or scanned_at
+                detail='查询时读取公开文件，暂不可用时按范围使用上一版'
             if status == 'ready':
                 detail = '使用导入时生成的文件快照'
         else:

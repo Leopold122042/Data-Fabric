@@ -80,7 +80,7 @@ def _response(delivery, result, labels, root):
     cleaning = delivery.get('cleaning_report')
     workbook = result_workbook(result, labels=labels, dataset=delivery.get('dataset_metadata'),
                                summary=delivery.get('skill_summary'), report=delivery.get('skill_report'),
-                               cleaning=cleaning)
+                               cleaning=cleaning,data_read=(delivery.get('receipt') or {}).get('data_read'))
     if cleaning:
         filename = cleaning['id']
     return Response(workbook, media_type=_XLSX, headers={

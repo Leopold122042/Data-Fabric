@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from platform_core.storage import DomainError
 from contracts.execution.filters import OPERATORS, bind_filter
+from management.catalog.sources import SourceUnavailable
 
 IDENTIFIER = re.compile(r'[a-zA-Z0-9_]+\Z')
 SOURCE_ID = re.compile(r'[a-z][a-z0-9_]{0,39}\Z')
@@ -116,7 +117,7 @@ class DorisSource:
             interface = ''
         if interface == self.vpn_interface or (self.vpn_interface == 'utun*' and re.fullmatch(r'utun\d+', interface)):
             return
-        raise DomainError(f'数据源「{self.name}」的请求未走指定 VPN 接口，请连接该数据源的 VPN', 503)
+        raise SourceUnavailable(f'数据源「{self.name}」的请求未走指定 VPN 接口，请连接该数据源的 VPN',self.id)
 
     @contextmanager
     def cursor(self, *, streaming=False):
@@ -164,7 +165,7 @@ class DorisSource:
             if code in (1054, 1146):
                 raise DomainError(f'数据源「{self.name}」的表或字段已变化，请刷新目录', 409) from None
             if code in (2002, 2003, 2006, 2013, 2055):
-                raise DomainError(f'数据源「{self.name}」连接失败或查询超时，请检查平台主机的 VPN 路由及源服务', 503) from None
+                raise SourceUnavailable(f'数据源「{self.name}」连接失败或查询超时，请检查平台主机的 VPN 路由及源服务',self.id) from None
             raise DomainError(f'数据源「{self.name}」拒绝或无法完成本次查询', 502) from None
         finally:
             # Close the socket directly. Closing an unfinished streaming cursor
