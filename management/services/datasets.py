@@ -78,7 +78,7 @@ def dataset_metadata(shape, store, *, name, grain, service=None):
             'missing_values': '保留空值。多表查询按计划中显示的关联方式组合。'}
 
 
-def save_dataset_service(runtime, body, principal, *, sql=None):
+def save_dataset_service(runtime, body, principal, *, sql=None, seed_id=None):
     if not isinstance(body, dict):
         raise DomainError('请填写数据集服务定义')
     store = runtime.management.store
@@ -125,6 +125,8 @@ def save_dataset_service(runtime, body, principal, *, sql=None):
         }
         if old:
             record.update(id=old['id'], expected_version=body.get('expected_version'))
+        elif seed_id:
+            record['id']=seed_id
         return runtime.management.services.save(record, principal['id'], dataset=True)
 
 

@@ -201,3 +201,17 @@
 .query-revision-service-columns label {display: flex; align-items: center}
 .query-revision-footer {justify-content: end; margin-top: 12px}
 .query-revision-form [data-revision-error]:not(:empty) {margin-top: 10px; color: var(--fabric-danger, #a12639)}
+
+.qj-section .dataset-quality-dialog {width:min(990px,calc(100vw - 24px))}
+.dataset-quality-dialog :is(.cleaning-form, .cleaning-impact) {grid-template-columns:minmax(0, 1fr)}
+.dataset-quality-dialog details {min-width:0;border:1px solid var(--qj-border);border-radius:6px;padding:10px 12px}
+.dataset-quality-dialog > details {margin-top:12px}
+.dataset-quality-actions:not(:empty) {border-top:1px solid var(--qj-border);margin-top:16px;padding-top:12px}
+.dataset-quality-dialog details[open] > summary {margin-bottom:10px}
+.dataset-quality-dialog [data-dq-form] > .button {justify-self:start}
+.dataset-quality-dialog .query-revision-fields label {align-self:start}
+.dataset-quality-dialog [data-dq-params] {flex:3 1 360px}
+.result-cleaning-dialog .table-scroll {min-width:0;max-width:100%;max-height:275px;overflow:auto;overscroll-behavior:contain}
+.dataset-quality-dialog .table-scroll table {min-width:100%}
+.dataset-quality-dialog .table-scroll :is(th,td) {min-width:100px;padding:10px 12px}
+.dataset-quality-dialog .result-table td {white-space:normal;overflow-wrap:anywhere}

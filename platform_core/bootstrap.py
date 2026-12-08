@@ -74,6 +74,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                     runtime.demo_scenarios=seed_healthcare(runtime)
                     runtime.scenario_replacement=replace_legacy_scenarios(runtime)
                     runtime.work_order_scenarios=seed_work_orders(runtime)
+                from platform_core.dataset_quality_demo import retire_dataset_quality_demo
+                retire_dataset_quality_demo(runtime)
                 from management.catalog.operations_statistics import register_operations_services
                 register_operations_services(runtime)
                 runtime.start_background()

@@ -166,8 +166,16 @@ def cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
         'skill_summary':None,'skill_report':None}, result, labels
 
 
+def quality_download(runtime, flow_id, delivery, labels, principal, quality_id):
+    from execution.dataset_quality_product import context_for, read_product
+
+    context=context_for(runtime,flow_id,delivery['id'],principal)
+    product,result,report=read_product(context,quality_id)
+    return {**delivery,'dataset_quality':product,'dataset_quality_report':report},result,labels
+
+
 def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_login=False, cleaning_id=None,
-                      file_format='xlsx'):
+                      file_format='xlsx', quality_id=None):
     external = runtime.execution
     issuer = runtime.account_store.account(principal['id'])
     if (not issuer or issuer.get('must_change_password')
@@ -175,11 +183,13 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
         raise DomainError('请使用有效的平台账号生成扫码下载链接', 403)
     with external.lock, runtime.management.store.lock:
         flow = runtime.management.store.require('intake_flow', flow_id)
-        requires_login = bool(requires_login or cleaning_id or file_format == 'html' or has_skill_workbook(flow))
+        requires_login = bool(requires_login or cleaning_id or quality_id or file_format == 'html' or has_skill_workbook(flow))
         delivery, _, labels = read_download(runtime, flow_id, delivery_id, principal,
                                        anonymous=not requires_login, account_qr=requires_login)
         if cleaning_id:
             cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
+        if quality_id:
+            quality_download(runtime,flow_id,delivery,labels,principal,quality_id)
         if file_format == 'html':
             require_html_report(delivery)
         delivery_expiry = delivery['receipt']['expires_at']
@@ -191,6 +201,7 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
             'flow_id': flow_id, 'delivery_id': delivery_id, 'expires_at': expires_at.isoformat(),
             'receipt_digest': delivery['receipt']['result_digest'], 'requires_login':requires_login,
             **({'cleaning_id':cleaning_id} if cleaning_id else {}),
+            **({'quality_id':quality_id} if quality_id else {}),
             'file_format':file_format,
         }, 0, principal['id'], '创建单份结果的限时扫码下载链接')
     return DOWNLOAD_PREFIX + token, expires_at.isoformat(), requires_login
@@ -208,7 +219,7 @@ def redeem_download_link(runtime, token, viewer=None):
         flow = runtime.management.store.get('intake_flow', link['flow_id'])
         if not flow:
             raise invalid
-        requires_login = link.get('requires_login', False) or link.get('cleaning_id') or has_skill_workbook(flow)
+        requires_login = link.get('requires_login', False) or link.get('cleaning_id') or link.get('quality_id') or has_skill_workbook(flow)
         if requires_login:
             if not viewer or viewer.get('must_change_password'):
                 raise DomainError('请用发起查询的账号登录后下载', 401)
@@ -228,6 +239,8 @@ def redeem_download_link(runtime, token, viewer=None):
             raise invalid
         if cleaning_id := link.get('cleaning_id'):
             return cleaned_download(runtime, link['flow_id'], delivery, labels, principal, cleaning_id)
+        if quality_id := link.get('quality_id'):
+            return quality_download(runtime,link['flow_id'],delivery,labels,principal,quality_id)
         if link.get('file_format') == 'html':
             require_html_report(delivery)
             delivery = {**delivery, 'file_format':'html'}

@@ -1082,6 +1082,7 @@ def create_router(runtime,identity):
                                                 has_skill_workbook, read_active_delivery)
 
         from execution.cleaning_product import can_clean
+        from execution.dataset_quality_product import unavailable_reason as dataset_quality_reason
 
         user=who(request,action='delivery.read')
         with runtime.execution.lock,m.store.lock:
@@ -1108,6 +1109,7 @@ def create_router(runtime,identity):
         from execution.skill_report import build_skill_report
         result=project_result(delivery['result'],user,grant.get('min_group_size',5),
                               calculation=plan.get('execution_policy',{}).get('calculation'))
+        quality_reason=dataset_quality_reason(plan,result,user)
         summary=result_summary(flow,result)
         report=build_skill_report(flow,result,user)
         coverage = None
@@ -1121,6 +1123,8 @@ def create_router(runtime,identity):
                 'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
                 **permissions,
                 'can_clean':can_clean(plan,result,user),
+                'can_build_dataset':quality_reason is None,
+                'dataset_quality_reason':quality_reason,
                 'join_coverage':coverage,
                 'result':result,
                 **({'skill_summary':summary} if summary is not None else {}),

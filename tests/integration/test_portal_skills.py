@@ -46,7 +46,7 @@ class PortalSkillsTest(unittest.TestCase):
 
     def test_automatic_research_visualization_waits_for_confirmation(self):
         self.assertEqual([item['id'] for item in self.get('/skills')['skills']],
-                         ['data-quality','scientific-visualization','xlsx'])
+                         ['dataset-quality','data-quality','scientific-visualization','xlsx'])
         intent = {'entity':'observations','selection':'analysis','summary':'按组统计',
                   'outputs':[],'filters':[],'order_by':[],'limit':200,'questions':[],
                   'analysis':{'groups':['observations.cohort'],'measures':[{'op':'avg','field':'observations.value'}]},

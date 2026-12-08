@@ -701,13 +701,13 @@ function skillMetadata(f){
     :'<p>在当前可见目录内未找到可执行的已登记路径。</p>'}</div>`).join('')}`;
 }
 
-const researchSkillIds = new Set(['data-quality', 'scientific-visualization', 'xlsx']);
+const researchSkillIds = new Set(['data-quality', 'scientific-visualization', 'xlsx', 'dataset-quality']);
 
 function skillPlan(f){
  if(!f.skill)return '';
  const shape=f.professional_preview;
  const groups=f.skill_summary?.groups||[];
- const status=f.query_mode==='metadata_skill'?'已核对':
+ const status=f.query_mode==='metadata_skill'?'已核对':f.skill.id==='dataset-quality'&&f.state==='query_completed'?'明细已获取':
   ['query_completed','query_failed','query_queued','query_running'].includes(f.state)?states[f.state]:'待执行';
  const elapsed=f.skill_execution?.elapsed_ms;
  const steps=f.query_mode==='metadata_skill'?f.skill.steps:shape?[
@@ -955,9 +955,10 @@ async function readResult(gen,expectedDelivery=null){
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
 }
 
-async function downloadResultFile(flowId,deliveryId,cleaningId=null,fileFormat='xlsx'){
+async function downloadResultFile(flowId,deliveryId,cleaningId=null,fileFormat='xlsx',qualityId=null){
  const params=new URLSearchParams({delivery_id:deliveryId});
  if(cleaningId)params.set('cleaning_id',cleaningId);
+ if(qualityId)params.set('quality_id',qualityId);
  if(fileFormat==='html')params.set('file_format',fileFormat);
  const response=await fetch('/api/portal/queries/'+encodeURIComponent(flowId)+'/download?'+params,
   {headers:headers(),cache:'no-store'});
@@ -965,12 +966,12 @@ async function downloadResultFile(flowId,deliveryId,cleaningId=null,fileFormat='
   const body=await response.json().catch(()=>null);
   throw Error(body?.error||body?.detail||'当前结果无法下载');
  }
- const type=fileFormat==='html'?'text/html':'spreadsheetml.sheet';
+ const type=qualityId?'application/zip':fileFormat==='html'?'text/html':'spreadsheetml.sheet';
  if(!response.headers.get('Content-Type')?.includes(type))throw Error('平台返回的文件类型不符，请刷新后重试。');
  const fileUrl=URL.createObjectURL(await response.blob());
  const file=document.createElement('a');
  file.href=fileUrl;
- file.download=fileFormat==='html'?'图表报告.html':cleaningId?'清洗结果.xlsx':'查询结果.xlsx';
+ file.download=qualityId?'数据集与质量报告.zip':fileFormat==='html'?'图表报告.html':cleaningId?'清洗结果.xlsx':'查询结果.xlsx';
  file.click();
  setTimeout(()=>URL.revokeObjectURL(fileUrl),1000);
 }
@@ -997,10 +998,11 @@ async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOut
  }
  const loopback=['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(url.hostname);
  const htmlReport=fileFormat==='html';
- dialog.innerHTML=`<header><h2 id="result-code-title">${htmlReport?'图表报告下载二维码':cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
+ const qualityPack=fileFormat==='quality';
+ dialog.innerHTML=`<header><h2 id="result-code-title">${qualityPack?'数据集下载二维码':htmlReport?'图表报告下载二维码':cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
   <div class="result-code-image"></div>
-  <p>${htmlReport?'扫码后用发起本次查询的账号登录，即可下载离线 HTML 报告。':requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
-  ${htmlReport?'':cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
+  <p>${qualityPack?'扫码后用发起本次查询的账号登录，下载该版本的数据集、字段字典和质量报告。':htmlReport?'扫码后用发起本次查询的账号登录，即可下载离线 HTML 报告。':requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
+  ${qualityPack||htmlReport?'':cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
   <p>请将手机连接到能访问平台的网络。</p>
   ${loopback?'<p>当前链接使用本机地址，请从手机可访问的平台地址重新打开页面。</p>':''}
   <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。${requiresLogin?'':'有效期内，持有二维码或链接的人都可下载。'}</p>
@@ -1175,6 +1177,9 @@ function renderResult(){
  const completeDataset=Boolean(dataset)&&result.notice==='完整数据集'&&!result.suppressed;
  const service=isAssistantService(flow),calculation=calculationLabels[result.calculation];
  const aggregateService=isAggregateService(flow);
+ const hasQuality=delivery.can_build_dataset===true;
+ const hasCleaning=hasQuality||delivery.can_clean===true;
+ const qualityReason=delivery.dataset_quality_reason||'构建和清洗需要当前账户可处理的单份明细。';
  const aggregateUnit=columns.includes('campus')&&columns.includes('count')?'组':'项统计';
  const sectionIndex=service?columns.indexOf('result_section'):-1;
  const analysisColumnLabels=new Map((flow.professional_preview?.analysis_columns||[]).map(item=>[item.name,item.label]));
@@ -1260,9 +1265,11 @@ function renderResult(){
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_clean===true?`<button id="open-result-cleaning" class="button small">${flow.skill?.id==='excel-data-cleaner-hpy'?'预览并清洗':'清洗数据'}</button>`:''}
+    <button id="open-result-cleaning" type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
+    <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
     ${canDownloadCode?downloadCodeButton('result-code'):''}
    </div></div>
+  <p id="dataset-quality-note" class="result-sources" role="status" ${hasQuality?'hidden':''}>${hasQuality?'':esc(qualityReason)}</p>
   ${flow.skill?.id==='xlsx'&&!canDownloadCode?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${reports.length?`<div class="result-sources"><strong>本次交付结果的质量检查</strong>${reports.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -1280,6 +1287,7 @@ function renderResult(){
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
   ${summaryHtml}${reportActions}${renderSkillReport(delivery.skill_report, resultLabel, canDownloadCode)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
   ${delivery.can_clean===true?'<dialog id="result-cleaning-dialog" class="result-cleaning-dialog" aria-labelledby="result-cleaning-title"></dialog>':''}
+  ${delivery.can_build_dataset===true?'<dialog id="dataset-quality-dialog" class="result-cleaning-dialog dataset-quality-dialog" aria-labelledby="dataset-quality-title"></dialog>':''}
   ${imageColumn?'<dialog id="imaging-result-dialog" class="imaging-result-dialog" aria-labelledby="imaging-preview-title"></dialog>':''}
 `;
  function paint(){
@@ -1368,10 +1376,11 @@ function renderResult(){
  }
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
- const openResultCode=async(cleaningId=null,fileFormat='xlsx')=>{
+ const openResultCode=async(cleaningId=null,fileFormat='xlsx',qualityId=null)=>{
   const dialog=$('#result-code-dialog');
   const link=await queryAction(currentFlowId,'download-link',{delivery_id:currentDeliveryId,
-   requires_login:delivery.can_share!==true||Boolean(cleaningId),...(cleaningId?{cleaning_id:cleaningId}:{}),
+   requires_login:delivery.can_share!==true||Boolean(cleaningId||qualityId),...(cleaningId?{cleaning_id:cleaningId}:{}),
+   ...(qualityId?{quality_id:qualityId}:{}),
    ...(fileFormat==='html'?{file_format:fileFormat}:{})});
   if(!dialog.isConnected)return;
   if(typeof link.url!=='string'||!link.url)throw Error('平台未返回有效的下载链接');
@@ -1382,15 +1391,43 @@ function renderResult(){
  for(const id of ['result-code','skill-profile-code','skill-chart-code','skill-summary-code'])button(id,()=>openResultCode());
  button('skill-html-code',()=>openResultCode(null,'html'));
  button('export-skill-html',()=>downloadResultFile(currentFlowId,currentDeliveryId,null,'html'));
- button('open-result-cleaning',async()=>{
+ const legacyCleaning=async()=>{
   const dialog=$('#result-cleaning-dialog');
   const {openResultCleaning}=await import('/static/portal/result-cleaning.js?v=0.1.108');
-  if(!dialog.isConnected||dialog.open)return;
+  if(!dialog?.isConnected||dialog.open)return;
   await openResultCleaning({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
    esc,label:resultLabel,date,
    download:delivery.can_download===true?id=>downloadResultFile(currentFlowId,currentDeliveryId,id):null,
    qr:canDownloadCode?openResultCode:null});
- });
+ };
+ const note=$('#dataset-quality-note');
+ let qualityBuild;
+ const buildQuality=()=>{
+  if(qualityBuild)return qualityBuild;
+  note.hidden=false;
+  note.textContent='正在检查并构建高质量数据集…';
+  qualityBuild=queryAction(currentFlowId,'dataset-quality/auto',{delivery_id:currentDeliveryId}).then(result=>{
+   note.textContent='已生成独立数据集版本，点击「构建高质量数据集」查看处理详情并下载。';
+   return result;
+  }).catch(error=>{
+   qualityBuild=null;
+   note.textContent=error.message+' 可以点击「构建高质量数据集」重试。';
+   throw error;
+  });
+  return qualityBuild;
+ };
+ const openQuality=async mode=>{
+  const dialog=$('#dataset-quality-dialog');
+  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=0.1.113');
+  if(!dialog?.isConnected||dialog.open)return;
+  await openDatasetQuality({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
+   esc,date,mode,build:buildQuality,legacy:delivery.can_clean===true?legacyCleaning:null,
+   download:delivery.can_download===true?id=>downloadResultFile(currentFlowId,currentDeliveryId,null,'xlsx',id):null,
+   qr:canDownloadCode?id=>openResultCode(null,'quality',id):null});
+ };
+ if(hasQuality&&flow.skill?.id==='dataset-quality')void buildQuality().catch(()=>{});
+ button('open-result-cleaning',()=>hasQuality?openQuality('manual'):legacyCleaning());
+ button('open-dataset-quality',()=>openQuality('auto'));
  button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id));
  button('save-custom-service',async()=>{
   await queryAction(flow.id,'custom-service',{expected_version:flow.version});

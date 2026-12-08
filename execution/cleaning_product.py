@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+from collections import Counter
 from dataclasses import dataclass
 
 from contracts.execution.cleaning import OPERATIONS, normalize_cleaning
@@ -138,7 +139,7 @@ def transform(values, field, rule):
             [*parameters, values]).fetchall()]
 
 
-def compute(context, options):
+def compute(context, options, *, prepare=None):
     result = context.result
     columns = result['columns']
     original = result['rows']
@@ -151,6 +152,18 @@ def compute(context, options):
     marked = set()
     changed = set()
     changed_columns = set()
+    if prepare:
+        changes=Counter()
+        for row_index,column,value,operation in prepare(indexed):
+            row=indexed[row_index][1]
+            if row[column]!=value:
+                row[column]=value
+                changed.add(row_index)
+                changed_columns.add((row_index,column))
+                changes[columns[column],operation]+=1
+                audit.append({'row':row_index+1,'field':columns[column],'action':operation})
+        reports.extend({'field':field,'op':'repair','label':operation,'affected':count}
+                       for (field,operation),count in changes.items())
     for rule in options['rules']:
         field, operation = rule['field'], rule['op']
         column = columns.index(field)
@@ -173,7 +186,7 @@ def compute(context, options):
                 if old_value != new_value:
                     row[column] = new_value
                     affected.append(index)
-                    changed_columns.add(column)
+                    changed_columns.add((index,column))
             changed.update(affected)
         label = OPERATIONS[operation][0]
         reports.append({'field':field, 'op':operation, 'label':label, 'affected':len(affected)})
@@ -194,9 +207,10 @@ def compute(context, options):
     # Keep masked identifiers as seen by the account. Validate changed cells against
     # the original unprojected schema and grant before returning or downloading.
     validated = [source_rows[index][:] for index, _ in indexed]
-    for (_, row), raw in zip(indexed, validated):
-        for column in changed_columns:
-            raw[column] = row[column]
+    for (index, row), raw in zip(indexed, validated):
+        for column in range(len(columns)):
+            if (index,column) in changed_columns:
+                raw[column] = row[column]
     grant = context.store.require('grant', context.delivery['grant_id'])
     context.runtime.execution.delivery.require_checks({**context.delivery['result'],'rows':validated}, context.plan, grant)
     surviving = dict(indexed)

@@ -32,6 +32,7 @@ __pycache__/
 /data/openalex.sqlite-wal
 /data/openalex.sqlite-shm
 /data/emr/
+/data/.lingzhi-demo/
 /_live/
 /_server*.log
 /_srv*.log

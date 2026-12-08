@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from platform_core.storage import DomainError, new_id
+from platform_core.dataset_quality_demo import SERVICE_ID as LEGACY_QUALITY_DEMO
 from platform_core.access import (require_action, require_resource, require_object_scope, can_read_management, table_ids_for_fields,
     can_read_execution, can_access_table, require_table_scope, require_plan_scope,
     project_result, level_for, account_permission)
@@ -159,6 +160,8 @@ def create_router(runtime, identity):
         registered=[]
         owned_pending=[]
         for item in store.list('service'):
+            if item['id']==LEGACY_QUALITY_DEMO:
+                continue
             source_objects=item.get('source_objects') or []
             in_scope=True
             if source_objects:
@@ -630,6 +633,40 @@ def create_router(runtime, identity):
                 return (preview if action == 'preview' else apply)(context, body)
 
         return JSONResponse(await run_in_threadpool(run), headers={'Cache-Control':'no-store'})
+
+    @router.get('/queries/{flow_id}/dataset-quality')
+    def dataset_quality_options(flow_id:str, delivery_id:str, request:Request):
+        from execution.dataset_quality_product import context_for, describe
+
+        principal=user(request,'delivery.read')
+        with runtime.execution.lock, store.lock:
+            result=describe(context_for(runtime,flow_id,delivery_id,principal))
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @router.get('/queries/{flow_id}/dataset-quality/version/{product_id}')
+    def dataset_quality_version(flow_id:str, product_id:str, delivery_id:str, request:Request):
+        from execution.dataset_quality_product import context_for, read_version
+
+        principal=user(request,'delivery.read')
+        with runtime.execution.lock, store.lock:
+            result=read_version(context_for(runtime,flow_id,delivery_id,principal),product_id)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @router.post('/queries/{flow_id}/dataset-quality/{action}')
+    def build_dataset_quality(flow_id:str, action:str, body:dict, request:Request):
+        from execution.dataset_quality_product import apply, automatic, context_for, preview
+
+        principal=user(request,'delivery.read')
+        delivery_id=body.get('delivery_id')
+        if not isinstance(delivery_id,str) or not delivery_id:
+            raise DomainError('请先选择需要检查的查询结果')
+        handlers = {'preview': preview, 'apply': apply, 'auto': automatic}
+        if action not in handlers:
+            raise DomainError('所选数据集操作不存在',404)
+        with runtime.execution.lock, store.lock:
+            context=context_for(runtime,flow_id,delivery_id,principal)
+            result=handlers[action](context,body)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @router.get('/queries/{flow_id}/image')
     def read_image(flow_id:str,request:Request,delivery_id:str,column:str,key:str,

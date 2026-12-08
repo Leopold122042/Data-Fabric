@@ -21,6 +21,7 @@ from management.intake.field_references import (FieldReferenceChoice, FieldRefer
 from contracts.execution.filters import filter_values, scalar
 from contracts.execution.constraints import ANALYSIS_MEASURES
 from contracts.execution.cleaning import OPERATIONS
+from execution.dataset_quality import SKILL_ID as DATASET_QUALITY_SKILL
 
 
 INTENT_SCHEMA = {'type':'object','additionalProperties':False,
@@ -48,6 +49,9 @@ INTENT_SCHEMA = {'type':'object','additionalProperties':False,
                 'measures':{'type':'array','maxItems':6,'items':{'type':'object','additionalProperties':False,
                     'required':['op','field'],'properties':{
                         'op':{'type':'string','enum':list(ANALYSIS_MEASURES)},'field':{'type':'string'}}}}}},
+        'quality_profile':{'type':'object','additionalProperties':False,'properties':{
+            'purpose':{'type':'string','enum':['explore','analysis','training','evaluation']},
+            'modality':{'type':'string','enum':['table','series','text','media','geo','graph','mixed']}}},
         'execution_preference':{'type':'string','enum':['review']},
         'choices':{'type':'array','maxItems':3,'items':{'type':'array','maxItems':5,'items':{'type':'string'}}},
         'question_keys':{'type':'array','maxItems':3,'items':{'type':'string'}}}}
@@ -144,6 +148,11 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
             # Some local backends cannot emit this composed schema. The compiler
             # applies the identical whitelist and type checks to plain JSON.
             schema = None
+    if not selected_schema:
+        prompt += ('\n若用户说明交付用途或数据形态，可用 quality_profile 标注 purpose'
+                   '（explore 探索、analysis 分析、training 训练、evaluation 评测）和 modality'
+                   '（table 表格、series 时序、text 文本、media 媒体、geo 空间、graph 关系、mixed 混合）。'
+                   '它只用于结果质量检查，不改变查询字段、范围和内容。未明确时可省略。\n')
     if skill and requested_service_id:
         prompt += ('\n平台会对授权的服务结果应用已选 Skill。解析服务计划时保留用户要求的服务参数和结果列，'
                    '体检、出图或 Excel 交付由平台在服务完成后处理，无需把这些操作写成服务步骤。\n')
@@ -223,7 +232,7 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
 
 def includes_workbook_summary(skill):
     return skill is not None and skill['id'] not in (
-        'data-quality', 'scientific-visualization', 'excel-data-cleaner-hpy',
+        'data-quality', 'scientific-visualization', 'excel-data-cleaner-hpy', DATASET_QUALITY_SKILL,
     )
 
 
@@ -276,7 +285,7 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
         from management.intake.analysis import normalize_analysis_intent
         intent=normalize_analysis_intent(intent)
     required={'summary','entity','outputs','filters','order_by','limit','questions'}
-    optional={'selection','guidance','choices','question_keys','join_path','count_field','distinct','execution_preference','analysis','cleaning','delivery_summary'}
+    optional={'selection','guidance','choices','question_keys','join_path','count_field','distinct','execution_preference','analysis','cleaning','delivery_summary','quality_profile'}
     if not required<=set(intent) or set(intent)-required-optional:
         raise DomainError('意图结构不完整，须包含对象、输出、条件、排序、条数和问题')
     if not isinstance(intent['summary'], str) or not intent['summary'].strip():
@@ -775,16 +784,21 @@ def try_link_resolution(intent, store, visible_tables):
     return intent,None
 
 
+def requested_distinct(text, clarifications):
+    for wording in [*(item['answer'] for item in reversed(clarifications)), text]:
+        if re.search(r'(?:不(?:需要|用|要|必)?|别|无需)\s*去重|保留(?:所有|全部)?重复(?:行|记录)?',wording):
+            return False
+        if re.search(r'去重|去掉重复|去除重复|删除重复|合并(?:相同|重复)(?:行|记录)',wording):
+            return True
+    return None
+
+
 def with_result_distinct(intent, text, clarifications, preserve_grain):
     """Apply the output grain consistently to model plans and confirmed choices."""
     if intent.get('selection') in ('count','count_people','analysis') or 'analysis' in intent:
         return intent
-    for wording in [*(item['answer'] for item in reversed(clarifications)), text]:
-        if re.search(r'(?:不|别|不要|无需|不用)去重|保留(?:所有|全部)?重复(?:行|记录)?',wording):
-            return {**intent,'distinct':False}
-        if re.search(r'去重|去掉重复|去除重复|删除重复|合并(?:相同|重复)(?:行|记录)',wording):
-            return {**intent,'distinct':True}
-    return {**intent,'distinct':not preserve_grain or 'clean' in requested_steps(text)}
+    explicit=requested_distinct(text,clarifications)
+    return {**intent,'distinct':explicit if explicit is not None else not preserve_grain or 'clean' in requested_steps(text)}
 
 
 def legacy_diabetes_choice(flow, catalog):
@@ -882,6 +896,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     custom_service=custom_service or (existing or {}).get('custom_service')
     candidate_query=candidate_query or (existing or {}).get('candidate_query')
     report_skill = skill is not None and skill['id'] in SKILLS
+    defer_repairs = skill is not None and skill['id']==DATASET_QUALITY_SKILL
     workbook_summary = includes_workbook_summary(skill)
     complete_dataset=complete_dataset or bool((existing or {}).get('dataset_service')) or bool(skill and skill['id']=='export')
     requested_service_id=requested_service_id or (existing or {}).get('requested_service_id')
@@ -959,8 +974,12 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
         complete_dataset=complete_dataset or selected_intent.get('delivery_summary') is not None
         intent=selected_intent
         if not fixed_intent and not manual_revision:
-            intent=with_result_distinct(named_projection(intent,text,catalog),text,clarifications,complete_dataset or report_skill)
-            intent=with_requested_cleaning(intent,text,clarifications)
+            intent=named_projection(intent,text,catalog)
+            if not defer_repairs:
+                intent=with_result_distinct(intent,text,clarifications,complete_dataset or report_skill)
+                intent=with_requested_cleaning(intent,text,clarifications)
+        if defer_repairs:
+            intent={key:value for key,value in intent.items() if key not in ('distinct','cleaning')}
         try:
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
@@ -1033,9 +1052,14 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                 if not workbook_summary:
                     intent.pop('delivery_summary',None)
                 planned_complete=complete_dataset or intent.get('delivery_summary') is not None
-                intent=with_result_distinct(named_projection(intent,text,option_catalog),text,clarifications,planned_complete or report_skill)
+                intent=named_projection(intent,text,option_catalog)
+                if not defer_repairs:
+                    intent=with_result_distinct(intent,text,clarifications,planned_complete or report_skill)
                 intent=model_person_fields(intent,text,option_catalog)
-                intent=with_requested_cleaning(intent,text,clarifications)
+                if defer_repairs:
+                    intent={key:value for key,value in intent.items() if key not in ('distinct','cleaning')}
+                else:
+                    intent=with_requested_cleaning(intent,text,clarifications)
                 if str(intent.get('entity','')).casefold() in fixed_cohort_tables:
                     raise DomainError('当前规划引用了固定诊断范围的预汇总视图。请使用目录中的诊断明细字段及人员关联，并保留实际诊断和其他筛选。')
                 intent,options=published_scope_choice(intent,option_catalog,clarifications)
@@ -1044,7 +1068,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                     break
                 # The model may identify the fields and still try to delegate a join.
                 intent,shape=try_link_resolution(intent,store,model_table_ids)
-                completed_intent=with_requested_cleaning(intent,text,clarifications)
+                completed_intent=intent if defer_repairs else with_requested_cleaning(intent,text,clarifications)
                 if not shape or planned_complete or completed_intent!=intent:
                     intent=completed_intent
                     shape=compile_intent(intent,store,model_table_ids,complete_dataset=planned_complete)

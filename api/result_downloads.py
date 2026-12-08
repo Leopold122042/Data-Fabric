@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from execution.result_downloads import (DOWNLOAD_PREFIX, cleaned_download, new_download_link,
+from execution.result_downloads import (DOWNLOAD_PREFIX, cleaned_download, new_download_link, quality_download,
                                         read_download, redeem_download_link)
 from execution.result_workbook import result_workbook
 from execution.skillhub_report import REPORT_CSP, build_html, require_html_report
@@ -63,6 +63,13 @@ def _download_origin(request, configured):
 
 
 def _response(delivery, result, labels, root):
+    if product := delivery.get('dataset_quality'):
+        from execution.dataset_quality_bundle import build_bundle
+
+        bundle=build_bundle(product,result,delivery['dataset_quality_report'])
+        return Response(bundle,media_type='application/zip',headers={
+            **_FILE_HEADERS,'Content-Disposition':f'attachment; filename="dataset-{product["id"]}.zip"',
+        })
     filename = ''.join(c for c in delivery['id'] if c.isascii() and (c.isalnum() or c in '-_'))
     if delivery.get('file_format') == 'html':
         html = build_html(root, require_html_report(delivery), labels)
@@ -92,14 +99,16 @@ def create_router(runtime, identity):
 
     @router.get('/api/portal/queries/{flow_id}/download')
     def download(flow_id: str, delivery_id: str, request: Request, cleaning_id: str | None = None,
-                 file_format: Literal['xlsx', 'html'] = 'xlsx'):
+                 file_format: Literal['xlsx', 'html'] = 'xlsx', quality_id: str | None = None):
         principal = identity.principal(request)
-        if file_format == 'html' and cleaning_id:
-            raise DomainError('清洗结果仅支持 Excel 下载')
+        if (file_format=='html' and (cleaning_id or quality_id)) or (quality_id and cleaning_id):
+            raise DomainError('请一次选择一种结果文件类型')
         with runtime.execution.lock, runtime.management.store.lock:
             delivery, result, labels = read_download(runtime, flow_id, delivery_id, principal)
             if cleaning_id:
                 delivery, result, labels = cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
+            if quality_id:
+                delivery,result,labels=quality_download(runtime,flow_id,delivery,labels,principal,quality_id)
         return _response({**delivery, 'file_format':file_format}, result, labels, root)
 
     @router.post('/api/portal/queries/{flow_id}/download-link')
@@ -112,15 +121,19 @@ def create_router(runtime, identity):
         cleaning_id = body.get('cleaning_id')
         if cleaning_id is not None and (not isinstance(cleaning_id, str) or not cleaning_id or len(cleaning_id)>80):
             raise DomainError('清洗结果编号无效')
+        quality_id=body.get('quality_id')
+        if quality_id is not None and (not isinstance(quality_id,str) or not quality_id or len(quality_id)>80):
+            raise DomainError('数据集质量版本编号无效')
         requires_login = body.get('requires_login', False)
         if type(requires_login) is not bool:
             raise DomainError('下载链接类型无效')
         file_format = body.get('file_format', 'xlsx')
-        if file_format not in ('xlsx', 'html') or (file_format == 'html' and cleaning_id):
+        if (file_format not in ('xlsx','html') or (file_format=='html' and (cleaning_id or quality_id))
+                or (cleaning_id and quality_id)):
             raise DomainError('此结果不支持所选的下载文件类型')
         path, expires_at, requires_login = await run_in_threadpool(
             new_download_link, runtime, flow_id, delivery_id, principal, requires_login=requires_login,
-            cleaning_id=cleaning_id, file_format=file_format)
+            cleaning_id=cleaning_id, file_format=file_format, quality_id=quality_id)
         link_origin = await run_in_threadpool(_download_origin, request, '' if requires_login else configured)
         return JSONResponse({'url':link_origin + path,'expires_at':expires_at,'requires_login':requires_login},
                             headers=_FILE_HEADERS)
@@ -139,7 +152,8 @@ def create_router(runtime, identity):
         runtime.management.evidence.record({
             'object_kind':'delivery','object_id':delivery['id'],'object_version':delivery['version'],
             'environment':delivery['environment'],'status':'success',
-            'task_scope':'qr_html_report_download' if delivery.get('file_format')=='html' else 'qr_workbook_download',
+            'task_scope':('qr_quality_dataset_download' if delivery.get('dataset_quality') else
+                          'qr_html_report_download' if delivery.get('file_format')=='html' else 'qr_workbook_download'),
             'actor':delivery['actor'],'delivery_id':delivery['id'],
         })
         return response
