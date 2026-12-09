@@ -179,6 +179,7 @@ class FieldChangeMonitor:
 
     def _record(self, connection, source_id, tables, detected_at):
         environment = self.store.environment
+        alerts = 0
         row = connection.execute(
             'SELECT tables FROM field_change_baselines WHERE environment=? AND source_id=?',
             (environment, source_id)).fetchone()
@@ -196,13 +197,22 @@ class FieldChangeMonitor:
                          'detected_at': stamp, 'expires_at': expires, 'fields': fields}
                 connection.execute('INSERT INTO field_change_alerts VALUES (?, ?, ?, ?)',
                                    (environment, alert['id'], stamp, json.dumps(alert, ensure_ascii=False)))
+                alerts += 1
         connection.execute("""
             INSERT INTO field_change_baselines VALUES (?, ?, ?)
             ON CONFLICT(environment, source_id) DO UPDATE SET tables=excluded.tables
         """, (environment, source_id, json.dumps(tables, ensure_ascii=False)))
+        return alerts
 
     def check_due(self, now=None):
         """Compare each available source once per Shanghai date, and purge old alerts."""
+        return self._check(now, scheduled=True) is not None
+
+    def check_now(self, now=None):
+        """Compare the published catalog immediately without setting the daily check date."""
+        return self._check(now, scheduled=False)
+
+    def _check(self, now, *, scheduled):
         stamp = now if now is not None else datetime.now(timezone.utc)
         here = stamp.astimezone(SHANGHAI)
         day = here.date().isoformat()
@@ -211,20 +221,25 @@ class FieldChangeMonitor:
             connection.execute('DELETE FROM field_change_alerts WHERE environment=? AND detected_at<=?',
                                (environment, _timestamp(stamp - RETENTION)))
             state = self._state(connection)
-            if here.time() < CHECK_TIME or (state is not None and state['local_date'] >= day):
-                return False
+            last_daily = state['local_date'] if state else ''
+            if scheduled and (here.time() < CHECK_TIME or last_daily >= day):
+                return None
             failed = []
+            checked = alerts = 0
             for source_id, name, tables in self._source_snapshots(stamp):
                 if tables is None:
                     failed.append({'source_id': source_id, 'name': name})
                 else:
-                    self._record(connection, source_id, tables, stamp)
+                    alerts += self._record(connection, source_id, tables, stamp)
+                    checked += 1
             connection.execute("""
                 INSERT INTO field_change_check_state VALUES (?, ?, ?, ?)
                 ON CONFLICT(environment) DO UPDATE SET local_date=excluded.local_date,
                     checked_at=excluded.checked_at, failed_sources=excluded.failed_sources
-            """, (environment, day, _timestamp(stamp), json.dumps(failed, ensure_ascii=False)))
-            return True
+            """, (environment, day if scheduled else last_daily, _timestamp(stamp),
+                  json.dumps(failed, ensure_ascii=False)))
+            return {'checked_at': _timestamp(stamp), 'checked_sources': checked,
+                    'new_alerts': alerts, 'failed_sources': failed}
 
     def recent(self, now=None):
         stamp = now if now is not None else datetime.now(timezone.utc)

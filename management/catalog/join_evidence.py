@@ -27,7 +27,14 @@ def profile(runtime, field):
                                                'mapping_versions':{}})
     source_id,table,source,fields=sources[0]
     deadline=monotonic()+6
-    if isinstance(source,SQLSource):
+    from management.catalog.logical_tables import SOURCE, logical_record
+
+    if source_id == SOURCE:
+        design = logical_record(runtime.execution.queries, fields)
+        result, _ = runtime.execution.queries.execute(design['view'], 'object', fresh=True, logical_input=True)
+        column = result['columns'].index(field['name'])
+        rows = [(row[column],) for row in result['rows']]
+    elif isinstance(source,SQLSource):
         rows=source.read(source.physical,fields,[],[],None,ROW_LIMIT+1)
     elif source_id.startswith('doris-'):
         rows=source.read(table,fields,[],[],None,ROW_LIMIT+1)

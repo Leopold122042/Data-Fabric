@@ -22,7 +22,8 @@ class Cleaning:
 
     def exclusions(self, locations):
         return ['NOT ('+self.missing(field, locations[field])+')'
-                for field, rules in self.rules.items() if any(rule['op']=='drop_missing' for rule in rules)]
+                for field, rules in self.rules.items()
+                if field in locations and any(rule['op']=='drop_missing' for rule in rules)]
 
     def expression(self, field, sql, values):
         for rule in self.rules.get(field, []):

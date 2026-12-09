@@ -274,10 +274,54 @@ def create_router(runtime,identity):
             raise DomainError('关联设置和待办需要目录管理员权限',403)
         return principal
 
+    from management.catalog.logical_tables import DESIGN, LogicalTables
+    logical_tables = LogicalTables(runtime)
+
+    @router.get('/logical-tables')
+    def logical_workspace(request: Request, table: str = ''):
+        relationship_admin(request)
+        return JSONResponse(logical_tables.workspace(table), headers={'Cache-Control':'no-store'})
+
+    @router.post('/logical-tables/preview')
+    def logical_preview(request: Request, body: dict):
+        relationship_admin(request)
+        return JSONResponse(logical_tables.preview(body), headers={'Cache-Control':'no-store'})
+
+    @router.post('/logical-tables/publish')
+    def logical_publish(request: Request, body: dict):
+        user = relationship_admin(request)
+        require_action(user, 'object.annotate')
+        return logical_tables.publish(body, user['id'])
+
+    @router.get('/logical-tables/{oid}/history')
+    def logical_history(request: Request, oid: str):
+        relationship_admin(request)
+        return {'items': m.store.history(DESIGN, oid)}
+
+    @router.post('/logical-tables/{oid}/retire')
+    def logical_retire(request: Request, oid: str, body: dict):
+        user = relationship_admin(request)
+        require_action(user, 'object.annotate')
+        return logical_tables.retire(oid, body.get('expected_version'), user['id'])
+
+    @router.post('/logical-tables/{oid}/restore')
+    def logical_restore(request: Request, oid: str, body: dict):
+        user = relationship_admin(request)
+        require_action(user, 'object.annotate')
+        from_version = body.get('from_version')
+        if type(from_version) is not int or from_version < 1:
+            raise DomainError('请选择要恢复的历史版本')
+        return logical_tables.restore(oid, body.get('expected_version'), from_version, user['id'])
+
     @router.get('/join-review')
     def join_review(request:Request):
         relationship_admin(request)
         return JSONResponse(m.catalog.join_review.dashboard(),headers={'Cache-Control':'no-store'})
+
+    @router.post('/join-review/{oid}/retire')
+    def remove_relationship(request: Request, oid: str, body: dict):
+        principal = relationship_admin(request)
+        return m.catalog.join_review.retire(oid, body.get('expected_version'), principal['id'])
 
     @router.post('/join-review/scan')
     async def check_relationships(request:Request):

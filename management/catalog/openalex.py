@@ -117,8 +117,8 @@ RELATIONS = {
 }
 
 class OpenAlexSource(SQLiteSource):
-    def snapshot(self):
-        snapshot = super().snapshot()
+    def snapshot(self, *, content_key=None):
+        snapshot = super().snapshot(content_key=content_key)
         tables = {name: item for name, item in snapshot['tables'].items() if name in TABLES}
         for name, item in tables.items():
             item['foreign_keys'] = [reference for reference in RELATIONS[name]
@@ -356,8 +356,13 @@ class OpenAlex:
                        'openalex-connector', '登记并确认 OpenAlex 公开字段定义')
 
     def register(self):
-        snapshot = OpenAlexSource(self.path).snapshot()
+        from management.catalog.source_changes import content_key
+
         store = self.catalog.store
+        snapshot = OpenAlexSource(self.path, ['_openalex_sync']).snapshot(content_key=content_key(store))
+        observed = snapshot['tables']
+        snapshot['tables'] = {name:{key:value for key,value in item.items() if key!='content'}
+                              for name,item in observed.items()}
         if not store.get('source', SOURCE):
             store.save('source', SOURCE, {'source_id': SOURCE, 'connector': 'sqlite',
                 'path': PATH, 'name': 'OpenAlex · 医学与健康科学',
@@ -365,6 +370,7 @@ class OpenAlex:
                 'hidden_tables': ['_openalex_sync']}, 0, 'openalex-connector',
                 '登记 OpenAlex 学术数据源')
         self.catalog.ingest(SOURCE, snapshot)
+        self.catalog.record_scan(SOURCE, {'status':'success','tables':snapshot['tables']}, observed=observed)
         objects = self.catalog.objects(source_id=SOURCE, status='active')
         self._define_fields(objects)
         for sid, (name, description, params, tables) in SERVICES.items():

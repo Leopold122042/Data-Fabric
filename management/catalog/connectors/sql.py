@@ -156,6 +156,22 @@ class SQLSource:
                 relation = table(name, schema=self.config['scope'])
                 connection.execute(select(1).select_from(relation).where(false())).close()
 
+    def observe(self, tables, key):
+        from sqlalchemy import column, select, table
+        from management.catalog.source_changes import row_fingerprints
+
+        observations = {}
+        with self.connection() as connection:
+            for name, entry in tables.items():
+                relation = table(name, *(column(field) for field in entry['columns']), schema=self.config['scope'])
+                statement = select(*relation.c).execution_options(stream_results=True)
+                with connection.execute(statement) as rows:
+                    fingerprints = row_fingerprints(key, (tuple(map(scalar, row)) for row in rows),
+                        [i for i, item in enumerate(entry['column_details']) if item.get('primary_key')])
+                observations[name] = {**entry, 'content': fingerprints,
+                                      'rows': sum(fingerprints['rows'].values())}
+        return observations
+
     def table(self, connection, physical, fields):
         from sqlalchemy import MetaData, Table
 

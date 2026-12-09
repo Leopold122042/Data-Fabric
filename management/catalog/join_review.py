@@ -326,6 +326,13 @@ class JoinReview:
                     raise DomainError('候选已处理，请刷新关联待办',409)
             binding=self._approve_definitions(binding,body,note.strip(),actor)
             relations=self._save(pairs,binding,note.strip(),actor)
+            replacement=body.get('replace')
+            if replacement is not None:
+                if (not isinstance(replacement,dict) or not isinstance(replacement.get('id'),str)
+                        or len(relations)!=1):
+                    raise DomainError('请指定一条可编辑的原关联')
+                if replacement['id']!=relations[0]['id']:
+                    self.retire(replacement['id'],replacement.get('version'),actor)
             if candidate:
                 self.store.save(CANDIDATE,candidate['id'],{**candidate,'status':'confirmed',
                     'relation_ids':[item['id'] for item in relations]},candidate['version'],actor,'修改候选并确认关联')
@@ -377,8 +384,18 @@ class JoinReview:
                         [item['left'],item['right']],fields,definitions))
             candidates.append({**item,'left_field':left,'right_field':right,'current':current})
         relations=[{'id':item['id'],'left_field':info(item['source']),'right_field':info(item['target']),
-                    'basis':item['confirmation_note'],'current':relationship_is_current(self.store,item,fields,definitions)}
-                   for item in self.store.list('relation') if item.get('type')==ENTITY_RELATION]
+                    'version':item['version'],'basis':item['confirmation_note'],
+                    'current':relationship_is_current(self.store,item,fields,definitions)}
+                   for item in self.store.list('relation')
+                   if item.get('type')==ENTITY_RELATION and item.get('status')=='confirmed']
         scans=sorted(self.store.list(SCAN),key=lambda row:row['updated_at'],reverse=True)
         return {'tables':list(by_id.values()),'candidates':sorted(candidates,key=lambda row:row['updated_at'],reverse=True),
                 'relations':relations,'scans':scans[:12],'busy':any(row['state'] in ('queued','running') for row in scans)}
+
+    def retire(self, oid, version, actor):
+        with self.store.atomic():
+            old = self.store.require('relation', oid)
+            if old.get('type') != ENTITY_RELATION or old.get('status') != 'confirmed':
+                raise DomainError('这条关联已移除或由源端外键维护', 409)
+            return self.store.save('relation', oid, {**old, 'status': 'retired'}, version,
+                                   actor, '在工作台移除业务关联')

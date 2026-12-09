@@ -7,7 +7,10 @@ let relationships;
 if(Number(currentAccess().principal?.level)===4){
  relationships=relationshipWorkspace();
  action('关联待办',()=>relationships.open('review'),'#actions',{key:'relation.create'});
- action('设置关联',()=>relationships.open('edit',need()),'#actions',{key:'relation.create',selected:true});
+ action('逻辑表工作台',()=>{
+  const item=need();
+  location.href='/static/platform/resources.html?logical_table='+encodeURIComponent(item.kind==='table'?item.id:item.parent_id||'');
+ },'#actions',{key:'relation.create',selected:true});
 }
 const load=()=>list('object');$('#refresh').onclick=()=>load().catch(e=>show(e.message));
 action('扫描目录变更',async()=>{show(await api('/catalog/scan',{}),'本次变化');await load();});

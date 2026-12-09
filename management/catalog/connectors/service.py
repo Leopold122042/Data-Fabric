@@ -20,7 +20,8 @@ from urllib.parse import urlsplit
 from management.catalog.connectors.files import discover_files
 from management.catalog.connectors.rest import discover_rest
 from management.catalog.connectors.sql import DRIVERS, SQLSource
-from management.catalog.source_uploads import _make_snapshot
+from management.catalog.source_uploads import _make_snapshot, observed_rows, refresh_public_query
+from management.catalog.source_changes import config_minutes, content_key
 from management.catalog.sources import SourceUnavailable
 from management.store import DomainError
 from platform_core.storage import now
@@ -317,10 +318,12 @@ class ConnectedSources:
         publish_all = body.get('publish_all', False)
         if type(publish_all) is not bool or (publish_all and set(selected) != discovered['tables'].keys()):
             raise DomainError('自动发布新增表时须先选择本次发现的全部数据表')
-        if config['kind'] in DRIVERS:
-            SQLSource(endpoint, config).verify_readable(selected)
+        audited = (SQLSource(endpoint, config).observe({name:discovered['tables'][name] for name in selected},
+                                                       content_key(self.store)) if config['kind'] in DRIVERS else None)
+        minutes = config_minutes(body['refresh_minutes']) if 'refresh_minutes' in body else interval * 60
         registration = {'source_id':source_id, 'name':name, MANAGED:config['kind'], 'selected_assets':selected,
                         'connector': 'managed_sql' if physical is None else 'sqlite', 'refresh_hours':interval,
+                        'refresh_minutes':minutes,
                         'publish_all':publish_all,
                         'read_mode':'live' if physical is None else 'snapshot'}
         secret = self.secret_file(source_id)
@@ -333,7 +336,7 @@ class ConnectedSources:
                 old_fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(old_fd, 'w') as handle:
                     json.dump(config, handle, ensure_ascii=False)
-                result = self.commit(registration, discovered, physical, endpoint, actor)
+                result = self.commit(registration, discovered, physical, endpoint, actor, audited=audited)
             except FileExistsError:
                 raise DomainError('该来源编号已有凭据，请换一个编号', 409) from None
             except BaseException:
@@ -342,7 +345,7 @@ class ConnectedSources:
                 raise
         return result
 
-    def commit(self, registration, discovered, physical, endpoint, actor):
+    def commit(self, registration, discovered, physical, endpoint, actor, *, audited=None):
         source_id = registration['source_id']
         stable = {asset:'src_' + re.sub('[^a-z0-9]', '_', source_id.casefold()) + '_' + fingerprint(asset)[:20]
                   for asset in registration['selected_assets'] if asset in discovered['tables']}
@@ -353,10 +356,13 @@ class ConnectedSources:
                              'foreign_keys':[{**fk, 'table':stable[fk['table']]} for fk in entry.get('foreign_keys', [])
                                              if fk['table'] in stable]}
         file_path = None
+        observed = {alias: {**tables[alias], 'content':audited[asset]['content'], 'rows':audited[asset]['rows']}
+                    for asset, alias in stable.items()} if audited is not None else None
         try:
             if physical is not None:
                 selected_data = {alias:physical[asset] for asset, alias in stable.items()}
                 digest = fingerprint(selected_data)
+                observed = observed_rows(self.catalog, tables, selected_data)
                 if digest != registration.get('snapshot_digest'):
                     root = self.catalog.sources.root
                     directory = root / 'connector-snapshots'
@@ -377,7 +383,8 @@ class ConnectedSources:
                     self.store.save('source', source_id, registration, (current or {}).get('version', 0), actor, '保存接入来源及版本')
                 self.catalog.ingest(source_id, {'tables':tables, 'domain': '外部数据'})
                 self.define_fields(source_id, endpoint.get('classification', 'sensitive'), actor)
-                self.catalog.record_scan(source_id, {'status':'success', 'tables':tables})
+                self.catalog.record_scan(source_id, {'status':'success', 'tables':tables},
+                                         observed=observed, revision=registration.get('snapshot_digest'))
                 self.status(source_id, 'ready' if tables else 'empty', observed=now(),
                             extra={'ignored_objects':discovered.get('ignored_objects', 0)})
         except BaseException:
@@ -439,9 +446,14 @@ class ConnectedSources:
                 if len(discovered['tables']) > 100:
                     raise DomainError('自动发布的表数量超过 100 张，请缩小登记范围', 422)
                 registration = {**registration, 'selected_assets':sorted(discovered['tables'])}
+            audited = None
             if config['kind'] in DRIVERS:
-                SQLSource(endpoint, config).verify_readable(discovered['tables'])
-            published=self.commit(registration, discovered, physical, endpoint, actor)
+                sql = SQLSource(endpoint, config)
+                if for_query:
+                    sql.verify_readable(discovered['tables'])
+                else:
+                    audited = sql.observe(discovered['tables'], content_key(self.store))
+            published=self.commit(registration, discovered, physical, endpoint, actor, audited=audited)
             if for_query:
                 return self.store.require('source',source_id)
             return published
@@ -481,14 +493,19 @@ class ConnectedSources:
         for registration in self.store.list('source'):
             if self.stop.is_set():
                 break
-            interval = registration.get('refresh_hours', 0) if registration.get(MANAGED) else 0
+            interval = registration.get('refresh_minutes', registration.get('refresh_hours', 0) * 60)
+            if not registration.get(MANAGED) and not registration.get('origin'):
+                continue
             if not interval:
                 continue
             source_id = registration['id']
             current = self.store.get('connector_scan', source_id) or {}
-            if time() - current.get('last_attempt', 0) >= interval * 3600:
+            if time() - current.get('last_attempt', 0) >= interval * 60:
                 try:
-                    self.refresh(source_id, 'system')
+                    if registration.get('origin'):
+                        self.refresh_public(source_id, 'system')
+                    else:
+                        self.refresh(source_id, 'system')
                 except DomainError:
                     continue
         active = {item.get('path') for item in self.store.list('source')}
@@ -501,3 +518,20 @@ class ConnectedSources:
         self.stop.set()
         if self.worker:
             self.worker.join(timeout=2)
+
+    def refresh_public(self, source_id, actor, *, review=None):
+        with self._lock:
+            lock = self._refresh_locks.setdefault(source_id, Lock())
+        if not lock.acquire(blocking=False):
+            raise DomainError('该来源正在扫描，请稍后重试', 409)
+        try:
+            source = self.store.require('source', source_id)
+            try:
+                result = refresh_public_query(self.catalog, source, actor=actor, for_scan=True, review=review)
+            except DomainError as exc:
+                self.status(source_id, 'failed', error=str(exc))
+                raise
+            self.status(source_id, 'review' if result.get('pending') else 'ready', observed=now())
+            return result
+        finally:
+            lock.release()

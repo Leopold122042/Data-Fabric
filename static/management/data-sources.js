@@ -145,8 +145,28 @@ function renderInventory() {
     time.className = 'source-time';
     const note = element('td', item.detail || '—', 'source-detail');
     if (item.imaging) note.append(imagingProgress(item));
-    if (item.managed) {
-      const refresh = button('重新扫描', () => imagingAction(refresh, async () => {
+    if (item.can_scan !== undefined) {
+      const actions = element('div', '', 'source-change-actions');
+      if (item.can_scan) {
+        const refresh = button('立即扫描', () => imagingAction(refresh, async () => {
+          let result;
+          try {
+            result = await post('/' + encodeURIComponent(item.id) + '/scan', {});
+          } catch (error) {
+            await reloadInventory({keepMessage: true});
+            throw error;
+          }
+          setMessage('sourceMessage', result.state==='review'?'发现来源变化，打开变更记录即可复核。'
+            :result.state==='queued'?'已加入扫描队列。':'扫描已完成。');
+          await reloadInventory({keepMessage: true});
+        }));
+        actions.append(refresh);
+      }
+      const changes = button('变更记录', () => imagingAction(changes, () => openSourceChanges(item)));
+      actions.append(changes);
+      note.append(actions);
+    } else if (item.managed) {
+      const refresh = button('立即扫描', () => imagingAction(refresh, async () => {
         try {
           await post('/connectors/' + encodeURIComponent(item.id) + '/refresh', {});
         } catch (error) {
@@ -165,6 +185,132 @@ function renderInventory() {
 
 function quantity(value) {
   return Number(value || 0).toLocaleString('zh-CN');
+}
+
+const changedAttributes = {type:'类型', unit:'单位', description:'业务定义', key:'主键'};
+
+function describeSourceChange(change) {
+  const item = element('section', '', 'source-change-table');
+  item.append(element('strong', change.label || change.table));
+  if (change.kind==='added_table' || change.kind==='removed_table') {
+    item.append(element('p', change.kind==='added_table'?'新增数据表':'来源移除数据表'));
+  }
+  if (change.rows) {
+    const row = change.rows;
+    const count = row.mode==='count'?'记录总数变化 '+(row.difference>0?'+':'')+row.difference
+      :'新增 '+quantity(row.added)+' · 移除 '+quantity(row.removed)
+        +(row.modified===null?' · 按整行比对': ' · 修改 '+quantity(row.modified));
+    item.append(element('p',count));
+  }
+  if (change.fields.length) {
+    const fields = element('ul');
+    for (const field of change.fields) {
+      const message = field.kinds.map(kind=>{
+        if (kind==='added') return '新增字段';
+        if (kind==='removed') return '移除字段';
+        const show = value => kind==='key'?(value?'是':'否'):(value||'未登记');
+        return changedAttributes[kind]+' '+show(field.before?.[kind])+' → '+show(field.after?.[kind]);
+      }).join(' · ');
+      fields.append(element('li',field.name+' · '+message));
+    }
+    item.append(fields);
+  }
+  return item;
+}
+
+async function openSourceChanges(item) {
+  const path = '/'+encodeURIComponent(item.id);
+  const dialog = element('dialog', '', 'source-dialog source-changes-dialog');
+  dialog.setAttribute('aria-label',item.name+'变更记录');
+  const title = element('header', '', 'source-dialog-heading');
+  title.append(element('h2',item.name+' · 变更记录'),button('关闭',()=>dialog.close()));
+  const body = element('div','','source-stage source-changes-body');
+  const feedback = element('p');
+  feedback.setAttribute('role','status');
+  dialog.append(title,feedback,body);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  get('sourcesWorkspace').append(dialog);
+  const run = async (control, callback) => {
+    control.disabled = true;
+    feedback.textContent = '';
+    try { await callback(); }
+    catch (error) { feedback.textContent=error.message; }
+    finally { control.disabled=false; }
+  };
+
+  async function load() {
+    const result = await request(path+'/changes');
+    body.replaceChildren();
+    const top = element('div','','source-change-actions');
+    if (item.can_scan) {
+      const scan = button('立即扫描',()=>run(scan,async()=>{
+        const result = await post(path+'/scan',{});
+        await load();
+        feedback.textContent=result.state==='review'?'来源版本等待复核。'
+          :result.state==='queued'?'已加入扫描队列。':'扫描已完成。';
+        await reloadInventory({keepMessage:true});
+      }));
+      top.append(scan);
+    }
+    if (item.can_configure_scan) {
+      const interval=element('input');
+      interval.type='number';
+      interval.min='0';
+      interval.max='10080';
+      interval.value=result.refresh_minutes;
+      const save=button('保存间隔',()=>run(save,async()=>{
+        if (!interval.value.trim() || !interval.reportValidity()) throw Error('请填写有效的分钟数。');
+        await post(path+'/scan-settings',{minutes:Number(interval.value)});
+        await load();
+        feedback.textContent='自动扫描间隔已保存。';
+      }));
+      top.append(labeledInput('自动扫描间隔（分钟）',interval,'0 表示手动扫描'),save);
+    }
+    body.append(top);
+    if (result.pending) {
+      const pending=result.pending;
+      const review = element('section','','source-change-table');
+      review.append(element('h3','新版本待复核'),element('p','当前查询可继续使用已发布版本。核对下方差异后再处理。'));
+      for (const change of pending.changes) review.append(describeSourceChange(change));
+      const controls=element('div','','source-change-actions');
+      for (const [decision,label] of [['normalize','换算到原单位并发布'],['publish','确认原样发布']]) {
+        if (decision==='normalize' && !result.can_normalize) continue;
+        const apply=button(label,()=>run(apply,async()=>{
+          if (!confirm('确认'+label+'？')) return;
+          await post(path+'/changes/review',{decision,digest:pending.digest});
+          await load();
+          feedback.textContent='已发布来源版本，变更记录保留处理结果。';
+          await reloadInventory({keepMessage:true});
+        }));
+        controls.append(apply);
+      }
+      review.append(controls);
+      body.append(review);
+    }
+    if (!result.items.length) body.append(element('p','暂无变化记录。首次成功扫描用作基线。'));
+    for (const entry of result.items) {
+      const event=element('details','','source-change-event');
+      const state={pending:'发现待复核版本',reviewed:'已审核发布',published:'发现变化并更新'}[entry.state] || entry.state;
+      event.append(element('summary',describeDate(entry.detected_at)+' · '+state));
+      if (entry.digest) event.append(element('p','内容指纹 '+entry.digest));
+      if (entry.commit) event.append(actionLink('查看 GitHub 提交',entry.commit,'mf-button'));
+      if (entry.origin) event.append(actionLink('打开 GitHub 来源文件',entry.origin,'mf-button'));
+      for (const change of entry.changes) event.append(describeSourceChange(change));
+      for (const rule of entry.rules) event.append(element('p',rule.field+' · '+rule.from+' → '+rule.to));
+      if (entry.impact.length) {
+        event.append(element('strong','受影响的下游'));
+        for (const target of entry.impact) {
+          const href=target.kind==='logical_table'?'/static/platform/resources.html?logical_table='+encodeURIComponent(target.id)
+            :target.kind==='service'?'/static/management/services.html?selected='+encodeURIComponent(target.id)
+            :'/static/execution/index.html?tab=view&selected='+encodeURIComponent(target.id);
+          event.append(actionLink(target.name,href,'mf-button'));
+        }
+      }
+      body.append(event);
+    }
+  }
+  try { await load(); dialog.showModal(); }
+  catch (error) { dialog.remove(); throw error; }
 }
 
 async function imagingAction(control, action, errorTarget = 'sourceMessage') {
@@ -326,6 +472,7 @@ async function reloadInventory({keepMessage = false} = {}) {
     get('sourceFilters').hidden = false;
     get('sourceCatalogLink').hidden = !readable('object');
     get('sourceAdd').hidden = !inventory.can_create;
+    get('checkUserChanges').hidden = !inventory.can_check_user_changes;
     get('sourceRoutesPanel').hidden = !inventory.can_create;
   } catch (error) {
     if (!inventory.items) get('sourceListCount').textContent = '暂时无法读取来源状态';
@@ -863,12 +1010,26 @@ async function initialize() {
   add.prepend(icon('database'));
   add.addEventListener('click', () => openWizard());
   get('sourceRefresh').addEventListener('click', () => reloadInventory());
+  const check = get('checkUserChanges');
+  check.addEventListener('click', () => imagingAction(check, async () => {
+    setMessage('sourceMessage', '正在检查已发布目录的字段变化…');
+    const result = await post('/user-field-changes/check', {});
+    const failed = result.failed_sources.length;
+    setMessage('sourceMessage', '已检查 ' + result.checked_sources + ' 个来源，新增 ' +
+      result.new_alerts + ' 条用户页变化提醒。' + (failed ? failed + ' 个来源暂不可检查。' : ''));
+  }));
   get('sourceSearch').addEventListener('input', renderInventory);
   get('sourceStatus').addEventListener('change', renderInventory);
   get('sourceClose').addEventListener('click', () => get('sourceDialog').close());
   get('sourceDialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   await reloadInventory();
   get('sourceRoutes').replaceChildren(...routes.map(route => routeCard(route, () => openWizard(route.id))));
+  const selected = new URLSearchParams(location.search).get('changes');
+  const source = inventory.items?.find(item => item.id===selected && item.can_scan!==undefined);
+  if (source) {
+    try { await openSourceChanges(source); }
+    catch (error) { setMessage('sourceMessage',error.message,true); }
+  }
 }
 
 initialize();

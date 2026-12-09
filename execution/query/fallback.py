@@ -18,13 +18,31 @@ def version_key(execution, plan, grant):
     store=execution.management.store
     for node in plan['nodes']:
         view=execution.get_view(plan,node)
-        sources={store.require('object',field_id)['source_id'] for field_id in view['fields']}
+        sources=physical_sources(store, view['fields'])
         if 'openalex' in sources or any((store.get('source',source) or {}).get('imaging_profile') for source in sources):
             return None
         views.append([node['id'],{key:view[key] for key in VIEW_KEYS if key in view},node['query_constraints']])
     return digest([grant['subject'],grant.get('account_level'),grant.get('contract_id'),
                    grant['min_group_size'],grant['max_rows'],plan['purpose'],plan['output_node'],
                    plan.get('quality_min_complete'),policy_for(plan),views])
+
+
+def physical_sources(store, field_ids):
+    """A workbench view may name one logical source backed by several physical sources."""
+    from management.catalog.logical_tables import DESIGN, SOURCE
+
+    sources, seen = set(), set()
+    pending = list(field_ids)
+    while pending:
+        field = store.require('object', pending.pop())
+        if field['source_id'] != SOURCE:
+            sources.add(field['source_id'])
+            continue
+        table = field['parent_id']
+        if table not in seen:
+            seen.add(table)
+            pending.extend(store.require(DESIGN, table)['view']['fields'])
+    return sources
 
 
 def prior(execution, key, actor):
@@ -70,7 +88,7 @@ def recover(execution, plan, grant, previous, failure):
     if len(plan['nodes'])==1 and plan['nodes'][0]['operation']=='view':
         node=plan['nodes'][0]
         view=execution.get_view(plan,node)
-        source_ids={store.require('object',field_id)['source_id'] for field_id in view['fields']}
+        source_ids=physical_sources(store, view['fields'])
         if len(source_ids)==1:
             source_id=next(iter(source_ids))
             with store.lock:

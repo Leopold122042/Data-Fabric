@@ -26,7 +26,10 @@ def _sync(catalog):
             columns=row.get('columns',[])
             types=row.get('types',[])
             tables[key]={'columns':columns,'column_details':[{'name':c,'type':types[i] if i<len(types) else 'unknown'} for i,c in enumerate(columns)]}
+        if set(tables) != set(registration['table_ids']):
+            continue
         changes.extend(catalog.ingest(registration['id'],{'tables':tables,'domain':'外部数据'}))
+        catalog.record_scan(registration['id'], {'status':'success','tables':tables})
         for obj in catalog.objects(source_id=registration['id']):
             record=records.get(obj['table'])
             if record and obj['kind']=='table' and not obj.get('meaning'):

@@ -462,6 +462,13 @@ class IntakeFlow:
         if table_id in external_ids:
             return 'connected'
         if source_id=='connected-cloud':return 'connected' if external_ids else 'cloud'
+        if source_id=='logical-workbench':
+            table = candidate if candidate.get('source_scopes') else next(
+                (obj for obj in self.store.list('object')
+                 if obj.get('kind')=='table' and obj['source_id']==source_id and obj['table']==table_id), {})
+            scopes = table.get('source_scopes', [])
+            statuses = {self._source_connection_status(scope, external_catalog) for scope in scopes}
+            return 'connected' if statuses=={'connected'} else 'unavailable' if 'unavailable' in statuses else 'unknown'
         if source_id in ('his','lis','pacs','iot'):
             import medsim
             return 'connected' if (Path(medsim.DATA_DIR)/(source_id+'.db')).is_file() else 'unavailable'

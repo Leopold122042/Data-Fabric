@@ -18,6 +18,9 @@ def compile_expression(expr,fields,values,depth=0):
         right='NULLIF('+sql[1]+',0)' if op=='divide' else sql[1]
         return '('+sql[0]+' '+binary[op]+' '+right+')'
     if op in ('lower','upper','abs') and len(sql)==1:return op.upper()+'('+sql[0]+')'
+    if op in ('as_text', 'as_number') and len(sql)==1:
+        cast_type = 'VARCHAR' if op=='as_text' else 'DOUBLE'
+        return f'TRY_CAST({sql[0]} AS {cast_type})'
     if op=='coalesce' and len(sql)>=2:return 'COALESCE('+','.join(sql)+')'
     if op=='case' and len(sql)==3:return '(CASE WHEN '+sql[0]+' THEN '+sql[1]+' ELSE '+sql[2]+' END)'
     raise DomainError('表达式运算符或参数数量不支持')

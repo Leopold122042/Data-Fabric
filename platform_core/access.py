@@ -50,6 +50,9 @@ def canonical_table_name(table):
 
 
 def can_access_table(user, table):
+    if isinstance(table, dict) and table.get('source_id') == 'logical-workbench':
+        scopes = table.get('source_scopes', [])
+        return bool(scopes) and all(can_access_table(user, scope) for scope in scopes)
     if isinstance(table, dict) and str(table.get('source_id', '')).startswith('doris-'):
         return level_for(user) == 4
     # OpenAlex is a public scholarly-metadata source, independent of the

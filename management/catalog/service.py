@@ -10,6 +10,8 @@ class Catalog:
         self.doris = None
         self.connected = None
         self.join_review = None
+        from management.catalog.source_changes import SourceChanges
+        self.source_changes = SourceChanges(self)
 
     def objects(self, **filters):
         rows = self.store.list('object', filters.get('at'))
@@ -101,12 +103,15 @@ class Catalog:
         changes.extend(sync(self))
         return changes
 
-    def record_scan(self, source_id, data):
+    def record_scan(self, source_id, data, *, observed=None, revision=None, origin=None, commit=None):
         with self.store.atomic():
             old = self.store.get('scan', source_id)
             if old is None or any(old.get(key) != value for key, value in data.items()):
                 reason = '元数据扫描状态或内容变化' if data['status'] == 'success' else '扫描失败'
                 self.store.save('scan', source_id, data, old['version'] if old else 0, reason=reason)
+            if data['status'] == 'success':
+                return self.source_changes.observe(source_id, observed if observed is not None else data['tables'],
+                                                   revision=revision, origin=origin, commit=commit)
 
     def annotate(self, oid, body, actor):
         old=self.store.require('object',oid)
@@ -142,7 +147,14 @@ class Catalog:
             edges.extend((f,m['id'],'mapping') for f in m.get('fields',[]))
             edges.append((m['id'],m['concept_id'],'concept'))
         for relation in self.store.list('relation'):
-            edges.append((relation['source'],relation['target'],relation.get('type','depends_on')))
+            if relation.get('status')!='retired':
+                edges.append((relation['source'],relation['target'],relation.get('type','depends_on')))
+        from management.catalog.logical_tables import DESIGN
+
+        for logical in self.store.list(DESIGN):
+            if logical['status']=='active':
+                edges.extend((col['source'],col['id'],'projection') for col in logical['columns'])
+                edges.extend((field,logical['id'],'view_input') for field in logical['view']['fields'])
         for s in self.store.list('service'):
             edges.extend((r,s['id'],'service') for r in s.get('source_objects',[]))
         return edges

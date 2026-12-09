@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 import medsim
 from external_sources import MAX_BYTES, SUPPORTED_FORMATS, SourceError, fetch, github_url
 from management.catalog.sources import SQLiteSource
+from management.catalog.source_changes import REVIEW, config_minutes, content_key
 from platform_core.access import can_access_table, level_for, require_action, require_resource
 from platform_core.storage import DomainError
 
@@ -98,10 +99,16 @@ def inventory(runtime, principal):
             status, detail = 'metadata', '已登记结构，读取取决于云盘会话和源端授权'
         elif record.get('upload_format'):
             kind = 'github' if str(record.get('origin', '')).startswith('https://') else 'upload'
-            if kind=='github' and status=='ready':
-                scanned_at=record.get('origin_read_at') or scanned_at
+            if kind=='github':
+                state = store.get('connector_scan', source_id) or {}
+                pending = store.get(REVIEW, source_id) or {}
+                scanned_at=state.get('last_success_at') or record.get('origin_read_at') or scanned_at
                 detail='查询时读取公开文件，暂不可用时按范围使用上一版'
-            if status == 'ready':
+                if pending.get('status') == 'pending':
+                    status, detail = 'partial', '来源有新版本待复核，保留已发布数据版本'
+                elif state.get('status') == 'failed':
+                    status, detail = 'failed', '最近扫描未完成，保留上次成功版本'
+            elif status == 'ready':
                 detail = '使用导入时生成的文件快照'
         else:
             kind = 'local'
@@ -114,6 +121,10 @@ def inventory(runtime, principal):
                 status, detail = 'failed', '找不到已登记的来源文件'
         items.append({'id':source_id, 'name':name, 'kind':kind, 'status':status,
                       'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail,
+                      **({'can_scan':kind!='cloud' and source_id!='logical-workbench',
+                          'can_configure_scan':bool(record.get('origin') or record.get('managed_connector')),
+                          'refresh_minutes': record.get('refresh_minutes', record.get('refresh_hours', 0)*60)}
+                         if can_manage else {}),
                       **({'imaging':imaging} if imaging else {}),
                       **({'managed':True} if record.get('managed_connector') and can_manage else {})})
     return {'items': sorted(items, key=lambda item: (item['name'].casefold(), item['id'])),
@@ -121,7 +132,7 @@ def inventory(runtime, principal):
                          'last_success_at': openalex.get('last_success_at')},
             'doris': {'configured': bool(doris)},
             'can_create': principal.get('role') == 'platform', 'can_upload': principal.get('role') == 'platform',
-            'can_manage_imaging':can_manage}
+            'can_manage_imaging':can_manage, 'can_check_user_changes':can_manage}
 
 
 def _sqlite_snapshot(path):
@@ -205,7 +216,8 @@ def _publish(catalog, body, actor):
     if connector != 'sqlite':
         from management.catalog.source_uploads import publish_upload
 
-        return publish_upload(catalog, **prepared, source_id=source_id, name=name, tables=selected, actor=actor)
+        return publish_upload(catalog, **prepared, source_id=source_id, name=name, tables=selected, actor=actor,
+                              refresh_minutes=body.get('refresh_minutes'))
     snapshot = prepared['snapshot']
     if not set(selected) <= snapshot['tables'].keys():
         raise DomainError('所选表已变化，请重新预览',409)
@@ -220,9 +232,13 @@ def _publish(catalog, body, actor):
         store.save('source',source_id, {'source_id':source_id,'name':name,'connector':'sqlite',
                    'path':str(prepared['path'].relative_to(catalog.sources.root)), 'selected_tables':selected},
                    0,actor,'登记只读 SQLite 数据源')
-        scoped = {table: snapshot['tables'][table] for table in selected}
+        audited = SQLiteSource(prepared['path'], selected_tables=selected).snapshot(content_key=content_key(store))
+        scoped = {table: {key:value for key,value in item.items() if key!='content'}
+                  for table,item in audited['tables'].items()}
+        if set(scoped) != set(selected):
+            raise DomainError('选中的源表在发布前发生变化，请重新扫描', 409)
         catalog.ingest(source_id, {'tables':scoped})
-        catalog.record_scan(source_id, {'status':'success','tables':scoped})
+        catalog.record_scan(source_id, {'status':'success','tables':scoped}, observed=audited['tables'])
     return {'id':source_id,'status':'ready','table_count':len(selected)}
 
 
@@ -310,6 +326,114 @@ def create_router(runtime, identity):
     async def connector_refresh(source_id:str, request:Request):
         actor = connector_writer(request)
         return await run_in_threadpool(catalog.connected.refresh,source_id,actor)
+
+    def source_exists(source_id):
+        store = catalog.store
+        registered = store.get('source', source_id)
+        known = {item['id'] for item in medsim.SOURCE_DEFS}
+        if (registered or source_id in known or store.get('external_registration', source_id)
+                or source_id in catalog.doris.sources):
+            return registered or {}
+        raise DomainError('未找到该数据源', 404)
+
+    def scan_source(source_id, actor):
+        source = source_exists(source_id)
+        if source.get('origin'):
+            result = catalog.connected.refresh_public(source_id, actor)
+            return {'state': 'review' if result.get('pending') else 'ready'}
+        if source.get('managed_connector'):
+            catalog.connected.refresh(source_id, actor)
+            return {'state':'ready'}
+        if source.get('imaging_profile'):
+            runtime.imaging.request_scan(source_id, actor, rescan=True)
+            return {'state':'queued'}
+        if source_id == 'openalex':
+            runtime.openalex.refresh()
+            return {'state':'ready'}
+        if source_id in catalog.doris.sources:
+            catalog.doris.scan(catalog, catalog.doris.sources[source_id], audit=True)
+            scan = catalog.store.get('scan', source_id) or {}
+            if scan.get('status') != 'success':
+                raise DomainError(scan.get('error') or '数据库扫描未完成', 503)
+            return {'state':'ready'}
+        if catalog.store.get('external_registration', source_id):
+            raise DomainError('云盘需使用所属账户的有效云盘连接检查，目录中的历史登记仍可查看', 409)
+        adapters = {**getattr(runtime.engine, 'adapters', {}), **catalog.sources.adapters()}
+        adapter = adapters.get(source_id)
+        if source.get('bundle_schema'):
+            adapter = SQLiteSource(catalog.sources.resolve_path(source['path']))
+        if source_id in {'his','lis','pacs','iot'}:
+            adapter = SQLiteSource(catalog.sources.root/(source_id+'.db'))
+        if adapter is None:
+            raise DomainError('该来源暂不能通过这个入口扫描', 409)
+        try:
+            snapshot = (adapter.snapshot(content_key=content_key(catalog.store))
+                        if isinstance(adapter, SQLiteSource) else adapter.snapshot())
+            if source.get('bundle_schema'):
+                from management.catalog.source_uploads import with_bundle_schema
+                snapshot = with_bundle_schema(snapshot, source['bundle_schema'])
+            observed = snapshot['tables']
+            tables = {name: {key:value for key,value in item.items() if key!='content'}
+                      for name,item in observed.items()}
+            with catalog.store.atomic():
+                catalog.ingest(source_id, {**snapshot, 'tables': tables})
+                catalog.record_scan(source_id, {'status':'success','tables':tables}, observed=observed)
+        except (DomainError, sqlite3.Error, OSError, ValueError):
+            catalog.record_scan(source_id, {'status':'failed','error':'来源扫描未完成，保留上一次成功版本'})
+            raise DomainError('来源扫描未完成，请检查文件、路径或连接。上次成功版本已保留。', 503) from None
+        return {'state':'ready'}
+
+    @router.post('/user-field-changes/check')
+    def check_user_field_changes(request: Request):
+        connector_writer(request)
+        return runtime.field_changes.check_now()
+
+    @router.get('/{source_id}/changes')
+    def changes(source_id: str, request: Request):
+        connector_writer(request)
+        source = source_exists(source_id)
+        pending = catalog.store.get(REVIEW, source_id)
+        active = pending if pending and pending['status']=='pending' else None
+        can_normalize = False
+        if active:
+            from management.catalog.source_uploads import _unit_plan
+            try:
+                _unit_plan(active['changes'], source.get('unit_targets', {}), True)
+                can_normalize = True
+            except DomainError:
+                pass
+        return {'items': catalog.source_changes.history(source_id),
+                'pending':active, 'can_normalize':can_normalize,
+                'status': (catalog.store.get('connector_scan', source_id) or {}).get('status'),
+                'refresh_minutes': source.get('refresh_minutes', source.get('refresh_hours', 0)*60)}
+
+    @router.post('/{source_id}/scan')
+    def source_scan(source_id: str, request: Request):
+        actor = connector_writer(request)
+        return scan_source(source_id, actor)
+
+    @router.post('/{source_id}/scan-settings')
+    def source_scan_settings(source_id: str, request: Request, body: dict):
+        actor = connector_writer(request)
+        if not (type(body.get('minutes')) is int):
+            raise DomainError('请填写自动扫描间隔')
+        interval = config_minutes(body['minutes'])
+        with catalog.store.atomic():
+            source = source_exists(source_id)
+            if not (source.get('origin') or source.get('managed_connector')):
+                raise DomainError('该来源使用自身登记的刷新调度')
+            catalog.store.save('source', source_id, {**source,'refresh_minutes':interval}, source['version'],
+                               actor, '修改自动扫描间隔')
+        return {'refresh_minutes': interval}
+
+    @router.post('/{source_id}/changes/review')
+    def review_source_change(source_id: str, request: Request, body: dict):
+        actor = connector_writer(request)
+        source = source_exists(source_id)
+        if not source.get('origin') or body.get('decision') not in ('normalize','publish'):
+            raise DomainError('请选择可发布的来源版本和处理方法')
+        result = catalog.connected.refresh_public(source_id, actor, review=body)
+        return {'state':'published', 'version':result['version']}
 
     @router.post('/imaging/setup')
     def imaging_setup(request:Request):

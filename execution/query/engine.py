@@ -13,12 +13,17 @@ from execution.security.output_policy import field_type,field_classification
 from contracts.execution.constraints import COMPLETE_DATASET_NOTICE, DATASET_MAX_ROWS, QUERY_MAX_ROWS, validate_calculation
 from management.intake.calculations import person_identifier, summary_count_kind, SUMMARY_SCOPES, validate_summary_scope
 from contracts.execution.filters import bind_filter, filter_values
+from management.catalog.logical_tables import SOURCE as LOGICAL_SOURCE, logical_record
+
+
+LOGICAL_READ_LIMIT = 10000
 
 
 def quote(value):return '"'+str(value).replace('"','""')+'"'
 
 
-def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit, cleaning, bound):
+def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit, cleaning, bound,
+                 filter_values=()):
     """Choose a fact row once per group, even when the join produces several matches."""
     base_field = next(fid for fid,field in fields.items() if field['parent_id']==calculation['table'])
     base_alias = locations[base_field].split('.')[0]
@@ -28,6 +33,7 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     joined = [base_alias+'.rowid AS base_row']
     joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS g{i}' for i,fid in enumerate(groups))
     joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS m{i}' for i,fid in enumerate(measure_ids))
+    bound.extend(filter_values)
     group_names = [f'g{i}' for i in range(len(groups))]
     selected = [f'{alias} AS {quote(fields[fid]["name"])}' for alias,fid in zip(group_names,groups)]
     selected.append('COUNT(*) AS count')
@@ -332,6 +338,11 @@ class Queries:
         sources=[]
         refreshed={}
         for (sid,table),columns in sorted(groups.items()):
+            if sid == LOGICAL_SOURCE:
+                design = logical_record(self, columns)
+                self.sources(design['view'], verify_only=True)
+                sources.append((sid, table, design['id'], columns))
+                continue
             if sid.startswith('doris-'):
                 doris=self.management.catalog.doris
                 if doris is None:
@@ -452,7 +463,7 @@ class Queries:
             'pushed_filters':len(conditions)}]}
 
     def execute(self,view,mode,min_group=5,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
-                authorized_identifier_fields=(), *, fresh=False, previous=False):
+                authorized_identifier_fields=(), *, fresh=False, previous=False, logical_input=False):
         import duckdb
         if mode!=view['output_mode']:raise DomainError('视图输出粒度与授权不一致',403)
         sources=self.sources(view,fresh=fresh,previous=previous)
@@ -470,11 +481,12 @@ class Queries:
         if complete_dataset and (mode!='object' or calculation or not constraints.get('filters')
                 or type(requested_limit) is not int or not 1<=requested_limit<=DATASET_MAX_ROWS):
             raise DomainError('完整数据集的筛选或交付预算无效',403)
-        if calculation and not analytic and len(sources)==1:
+        if calculation and not analytic and len(sources)==1 and sources[0][0] != LOGICAL_SOURCE:
             return self.calculate(view,sources,constraints,min_group)
         if not complete_dataset and requested_limit and requested_limit>max_rows:
             raise DomainError('查询条数超过当前授权上限',403)
-        row_budget=min(requested_limit,max_rows) if complete_dataset else min(QUERY_MAX_ROWS,max_rows)
+        row_budget=(LOGICAL_READ_LIMIT if logical_input else
+                    min(requested_limit,max_rows) if complete_dataset else min(QUERY_MAX_ROWS,max_rows))
         selective_fields={condition['field'] for condition in view['filters']+constraints.get('filters',[])}
         if constraints.get('time_field'):selective_fields.add(constraints['time_field'])
         sources.sort(key=lambda source:(
@@ -495,6 +507,7 @@ class Queries:
         cleaning_fields=(calculation['groups']+[item['field'] for item in calculation['measures']]
                          if analytic else view.get('output_fields',view['fields']))
         cleaning=Cleaning(cleaning_rules,cleaning_fields,fields_by_id)
+        input_cleaning=Cleaning(view.get('workbench_cleaning', []), fields_by_id, fields_by_id)
         output_policy=view_output_policy(view,fields_by_id)
         required={c['field'] for c in constraints.get('filters',[])}|({constraints['time_field']} if constraints.get('time_field') else set())
         if not required<=set(view['field_versions']):raise DomainError('查询缺少执行条件字段',403)
@@ -502,9 +515,10 @@ class Queries:
         if view.get('pseudonymize_fields'):
             from execution.security.pseudonym import PatientPseudonymizer
             pseudonymizer=PatientPseudonymizer(self.store)
-        live=any(sid.startswith('doris-') or isinstance(source,SQLSource) for sid,_,source,_ in sources)
+        live=any(sid == LOGICAL_SOURCE or sid.startswith('doris-') or isinstance(source,SQLSource)
+                 for sid,_,source,_ in sources)
         key=cached=None
-        if not live and not fresh and not previous:
+        if not live and not fresh and not previous and not logical_input:
             stamp=[]
             for sid,table,path,fields in sources:
                 if sid=='emr' and path.is_dir():
@@ -530,6 +544,8 @@ class Queries:
         pseudonymize_fields=set(view.get('pseudonymize_fields',[]))
         def finish(columns,rows,trace,physical_plan,optimizer,chosen_plan,join_coverage=None):
             if len(rows)>row_budget:
+                if logical_input:
+                    raise DomainError('逻辑表中间结果超过 10000 行，请在工作台设置来源筛选条件')
                 if complete_dataset:
                     raise DomainError(f'筛选结果超过完整数据集的授权上限 {row_budget} 条，请缩小日期或业务范围后重新执行',409)
                 raise DomainError('结果超过本次授权行数或交付预算，请缩小查询范围')
@@ -542,7 +558,7 @@ class Queries:
             result={'columns':columns,'rows':output_rows,'notice':'部分分组可能未满足输出条件' if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
             if complete_dataset:
                 result['notice']=COMPLETE_DATASET_NOTICE
-            if not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
+            if not logical_input and not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
                     authorized_identifier_fields=authorized_identifier_fields):
                 raise DomainError('查询输出未通过字段分类或敏感内容检查，未缓存结果',403)
             if key is not None:
@@ -593,9 +609,10 @@ class Queries:
                         current_id,prior_id=left_id,right_id
                     elif right_id in byid and left_id in loaded_values:
                         current_id,prior_id=right_id,left_id
-                    if not current_id:continue
+                    if not current_id or current_id in input_cleaning.rules or prior_id in input_cleaning.rules:continue
                     values=list(dict.fromkeys(value for value in loaded_values[prior_id] if value is not None))
-                    if analytic and len(values)>900:
+                    if (analytic or logical_input or view.get('workbench_cleaning') or view.get('projections')
+                            or any(source[0] == LOGICAL_SOURCE for source in sources)) and len(values)>900:
                         continue  # The bounded local join can apply the same condition.
                     remote_candidates.append((byid[current_id]['name'],values))
                     if not values:
@@ -613,11 +630,20 @@ class Queries:
                                 str(byid[current_id].get('name','')).casefold()=='patient_id'):
                             emr_patient_candidates.append(values)
                 source_budget=(min(10000,max_rows) if mode=='object' and len(sources)==1
-                               and not view.get('row_limit') and not view.get('distinct') else 10000)
+                               and not view.get('row_limit') and not view.get('distinct') and not logical_input else 10000)
                 sql='SELECT '+','.join(quote(f['name']) for f in fields)+' FROM '+quote(table)+(' WHERE '+' AND '.join(where) if where else '')+' LIMIT '+str(source_budget+1)
                 sql_types={'integer':' BIGINT','number':' DOUBLE','boolean':' BOOLEAN','string':' VARCHAR'}
                 types=[field_type(f) for f in fields]
-                if sid.startswith('doris-'):
+                derived_trace = None
+                if sid == LOGICAL_SOURCE:
+                    design = logical_record(self, fields)
+                    result, derived_trace = self.execute(design['view'], 'object', fresh=fresh,
+                                                         previous=previous, logical_input=True)
+                    # Apply outer predicates later, against the published and cleaned columns.
+                    indexes = [result['columns'].index(f['name']) for f in fields]
+                    rows = [tuple(row[i] for i in indexes) for row in result['rows']]
+                    source_budget = LOGICAL_READ_LIMIT
+                elif sid.startswith('doris-'):
                     remote_order=[]
                     remote_limit=source_budget+1
                     if (mode=='object' and len(sources)==1 and requested_limit
@@ -640,7 +666,7 @@ class Queries:
                     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
                     from management.catalog.derived_fields import attach_age_view
                     attach_age_view(db,table,fields,quote)
-                if not sid.startswith('doris-') and not isinstance(path,SQLSource):
+                if sid != LOGICAL_SOURCE and not sid.startswith('doris-') and not isinstance(path,SQLSource):
                     try:
                         db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
                         rows=db.execute(sql,params).fetchall()
@@ -662,10 +688,23 @@ class Queries:
                     rows=converted
                 con.execute('CREATE TABLE '+alias+'('+','.join('c'+str(i)+sql_types[dtype] for i,dtype in enumerate(types))+')')
                 if rows:con.executemany('INSERT INTO '+alias+' VALUES ('+','.join('?' for _ in fields)+')',rows)
+                if input_cleaning.rules:
+                    columns = {field['id']: 'c'+str(i) for i,field in enumerate(fields)}
+                    rules = [(oid, name) for oid,name in columns.items() if oid in input_cleaning.rules]
+                    exclusions = input_cleaning.exclusions(columns)
+                    if exclusions:
+                        con.execute('DELETE FROM '+alias+' WHERE NOT ('+' AND '.join(exclusions)+')')
+                    for oid, name in rules:
+                        values = []
+                        expression = input_cleaning.expression(oid, name, values)
+                        if expression != name:
+                            con.execute(f'UPDATE {alias} SET {name} = {expression}', values)
                 for i,f in enumerate(fields):locations[f['id']]=alias+'.c'+str(i)
                 for i,f in enumerate(fields):loaded_values[f['id']]=[row[i] for row in rows]
                 trace.append({'source_id':sid,'table':table,'rows_read':len(rows),'pushed_projection':[f['name'] for f in fields],'pushed_filters':len(where),'local_alias':alias,
                               'connector':path.kind if isinstance(path,SQLSource) else 'doris' if sid.startswith('doris-') else 'local'})
+                if derived_trace is not None:
+                    trace[-1].update(connector=LOGICAL_SOURCE, pushed_filters=0, sources=derived_trace['sources'])
             predicates=[locations[a]+'='+locations[b] for a,b in view['joins']]
             join_predicates=predicates[:]
             relations=['s'+str(i) for i in range(len(sources))]
@@ -679,10 +718,26 @@ class Queries:
             names=[name if names.count(name)==1 else name+'_'+str(i) for i,name in enumerate(names)]
             if mode=='aggregate':names=['count_group' if name=='count' else name for name in names]
             bound=[]
+            derived_filters = []
+            for condition in view['filters'] + constraints.get('filters', []):
+                oid = condition['field']
+                if fields_by_id[oid]['source_id'] == LOGICAL_SOURCE:
+                    predicate, values = bind_filter(locations[oid], condition['op'], condition['value'], '?')
+                    predicates.append(predicate)
+                    derived_filters.extend(values)
+            time_field = constraints.get('time_field')
+            if time_field and fields_by_id[time_field]['source_id'] == LOGICAL_SOURCE:
+                column = locations[time_field]
+                predicates.append(f'TRY_CAST({column} AS TIMESTAMP) >= TRY_CAST(? AS TIMESTAMP)')
+                predicates.append(f'TRY_CAST({column} AS TIMESTAMP) < TRY_CAST(? AS TIMESTAMP)')
+                derived_filters.extend([constraints['time_start'], constraints['time_end_exclusive']])
             predicates.extend(cleaning.exclusions(locations))
             output_expressions=[cleaning.expression(oid,compile_expression(
                 projections.get(oid,{'expression':{'field':oid}})['expression'],locations,bound),bound)
                 for oid in selected] if not analytic else []
+            projection_values = tuple(bound)
+            if not analytic:
+                bound.extend(derived_filters)
             projection=[expr+' AS '+quote(name) for expr,name in zip(output_expressions,names)]
             metric='COUNT(*)'
             if calculation and calculation['kind']=='person_count':
@@ -703,13 +758,13 @@ class Queries:
                 # Compare only delivered columns. The first row in the requested
                 # order determines the rank of each distinct output row.
                 sql+=' QUALIFY ROW_NUMBER() OVER (PARTITION BY '+','.join(output_expressions)+' ORDER BY '+ordering+') = 1'
-                bound.extend(bound[:])
+                bound.extend(projection_values)
             if ordering:
                 sql+=' ORDER BY '+ordering
-            sql+=' LIMIT '+str(row_budget+1 if complete_dataset else requested_limit or QUERY_MAX_ROWS+1)
+            sql+=' LIMIT '+str(row_budget+1 if complete_dataset or logical_input else requested_limit or QUERY_MAX_ROWS+1)
             if analytic:
                 sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201,
-                                 cleaning,bound)
+                                 cleaning,bound,derived_filters)
             physical_plan=con.execute('EXPLAIN '+sql,bound).fetchall()[-1][-1]
             import threading
             timer=threading.Timer(max(.01,deadline-time.monotonic()),con.interrupt);timer.start()

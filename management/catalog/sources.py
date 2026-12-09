@@ -25,9 +25,10 @@ class SQLiteSource:
         self.hidden_tables=set(hidden_tables or ())
         self.selected_tables=None if selected_tables is None else set(selected_tables)
     def connection(self):return sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True)
-    def snapshot(self):
+    def snapshot(self, *, content_key=None):
         con=self.connection()
         try:
+            con.execute('BEGIN')
             result={}
             for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
                 if name in self.hidden_tables or (self.selected_tables is not None and name not in self.selected_tables):
@@ -49,9 +50,18 @@ class SQLiteSource:
                             continue
                         remote=primary[0]
                     foreign_keys.append({'from':local,'table':target,'to':remote})
-                result[name]={'columns':[c['name'] for c in columns],'column_details':columns,
-                    'foreign_keys':foreign_keys,
-                    'rows':con.execute('SELECT COUNT(*) FROM '+sql_identifier(name)).fetchone()[0]}
+                info={'columns':[c['name'] for c in columns],'column_details':columns,
+                      'foreign_keys':foreign_keys}
+                if content_key is not None:
+                    from management.catalog.source_changes import row_fingerprints
+                    key_columns=[i for i,c in enumerate(columns) if c['primary_key']]
+                    projection=','.join(sql_identifier(c) for c in info['columns'])
+                    info['content']=row_fingerprints(content_key,con.execute(
+                        'SELECT '+projection+' FROM '+sql_identifier(name)),key_columns)
+                    info['rows']=sum(info['content']['rows'].values())
+                else:
+                    info['rows']=con.execute('SELECT COUNT(*) FROM '+sql_identifier(name)).fetchone()[0]
+                result[name]=info
             return {'tables':result}
         finally:con.close()
     def profile(self,table,column):
@@ -109,7 +119,7 @@ class SourceRegistry:
     def register(self,body,actor):
         kind=body.get('connector');sid=body.get('source_id','')
         if not sid or not sid.replace('-','').replace('_','').isalnum():raise DomainError('数据源ID只能包含字母、数字、连字符和下划线')
-        if sid in ('his','lis','pacs','iot','emr') or sid.startswith('doris-'):raise DomainError('该数据源 ID 已保留')
+        if sid in ('his','lis','pacs','iot','emr','logical-workbench') or sid.startswith('doris-'):raise DomainError('该数据源 ID 已保留')
         if kind not in self.factories:raise DomainError('连接器未安装')
         path=self.resolve_path(body.get('path',''));self.factories[kind](path).snapshot()
         return self.store.save('source',sid,{'source_id':sid,'connector':kind,'path':str(path.relative_to(self.root)),
@@ -120,7 +130,8 @@ class SourceRegistry:
             def snapshot(self):raise DomainError(self.error)
         result={}
         for source in self.store.list('source'):
-            if source['connector']=='doris' or source.get('imaging_profile') or source.get('managed_connector'):
+            if (source['connector'] in ('doris','logical-workbench') or source.get('imaging_profile')
+                    or source.get('managed_connector') or source.get('origin') or source.get('bundle_schema')):
                 continue
             try:
                 path=self.resolve_path(source['path'])

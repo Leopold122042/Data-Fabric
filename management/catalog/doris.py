@@ -267,6 +267,18 @@ class DorisSource:
             count = int(cursor.fetchone()[0])
         return count
 
+    def observe(self, tables, key):
+        from management.catalog.source_changes import row_fingerprints
+
+        result = {}
+        for table, schema in tables.items():
+            columns = ','.join(identifier(name) for name in schema['columns'])
+            with self.cursor(streaming=True) as cursor:
+                cursor.execute('SELECT /*+ SET_VAR(query_timeout=15) */ '+columns+' FROM '+self.table_sql(table))
+                content = row_fingerprints(key, (tuple(map(_row_value,row)) for row in cursor))
+            result[table] = {**schema,'rows':sum(content['rows'].values()),'content':content}
+        return result
+
 
 class DorisSources:
     """Each source has its own metadata worker; queries use short-lived connections."""
@@ -319,10 +331,13 @@ class DorisSources:
                            'last_error': scan.get('error') if status != 'connected' else None})
         return result
 
-    def scan(self, catalog, source):
+    def scan(self, catalog, source, *, audit=False):
         with self.locks[source.id]:
+            from management.catalog.source_changes import content_key
+
             try:
                 snapshot = source.snapshot()
+                observed = source.observe(snapshot['tables'], content_key(self.store)) if audit else None
             except DomainError as exc:
                 catalog.record_scan(source.id, {'status': 'failed', 'error': str(exc)})
                 return
@@ -337,7 +352,8 @@ class DorisSources:
                     self.store.save('source', source.id, data, registered['version'] if registered else 0,
                                     'doris-connector', '登记 Doris 只读数据源')
                 catalog.ingest(source.id, snapshot)
-                catalog.record_scan(source.id, {'status': 'success', 'tables': snapshot['tables']})
+                catalog.record_scan(source.id, {'status': 'success', 'tables': snapshot['tables']},
+                                    observed=observed)
 
     def start(self, catalog):
         def worker(source):

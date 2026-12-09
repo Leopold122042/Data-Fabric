@@ -39,6 +39,14 @@
   background: #fff1ef;
   border: 1px solid #f0ccc7;
 }
+.source-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.source-changes-dialog { --source-border: #dde5ec; --source-muted: #52697a; }
+.source-changes-dialog > [role="status"]:not(:empty) { margin: 10px 20px; color: var(--source-muted); }
+.source-changes-body { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.source-change-table, .source-change-event { padding: 10px 0; border-top: 1px solid var(--source-border); }
+.source-change-event > summary { cursor: pointer; font-weight: 600; }
+.source-change-event > .mf-button { margin: 4px 0 0 6px; }
+.source-change-table p, .source-change-event p { margin: 6px 0; }
 .source-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
