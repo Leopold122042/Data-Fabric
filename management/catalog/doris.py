@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from platform_core.storage import DomainError
 from contracts.execution.filters import OPERATORS, bind_filter
+from management.catalog.service import hidden_tables, source_removed
 from management.catalog.sources import SourceUnavailable
 
 IDENTIFIER = re.compile(r'[a-zA-Z0-9_]+\Z')
@@ -176,10 +177,13 @@ class DorisSource:
             finally:
                 self.connections.release()
 
-    def snapshot(self):
+    def snapshot(self, *, hidden_tables=()):
+        tables = {alias: pair for alias, pair in self.tables.items() if alias not in hidden_tables}
+        if not tables:
+            return {'domain': self.name, 'tables': {}}
         with self.cursor() as cursor:
-            predicates = ' OR '.join('(TABLE_SCHEMA=%s AND TABLE_NAME=%s)' for _ in self.tables)
-            values = [value for pair in self.tables.values() for value in pair]
+            predicates = ' OR '.join('(TABLE_SCHEMA=%s AND TABLE_NAME=%s)' for _ in tables)
+            values = [value for pair in tables.values() for value in pair]
             cursor.execute(
                 'SELECT /*+ SET_VAR(query_timeout=6) */ TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,'
                 'COLUMN_TYPE,IS_NULLABLE,COLUMN_COMMENT FROM internal.information_schema.columns '
@@ -189,7 +193,7 @@ class DorisSource:
             rows = cursor.fetchall()
         if len(rows) > 15000:
             raise DomainError('Doris 元数据超过扫描预算，请缩小允许范围', 409)
-        by_table = {pair: alias for alias, pair in self.tables.items()}
+        by_table = {pair: alias for alias, pair in tables.items()}
         result = {}
         for database, table, name, dtype, nullable, comment in rows:
             alias = by_table.get((database, table))
@@ -313,7 +317,7 @@ class DorisSources:
             LOG.error(self.config_error)
 
     def status(self, source_id):
-        if source_id not in self.sources:
+        if source_id not in self.sources or source_removed(self.store, source_id):
             return 'unavailable'
         scan = self.store.get('scan', source_id)
         if scan and scan.get('status') == 'success' and any(
@@ -325,6 +329,8 @@ class DorisSources:
     def statuses(self):
         result = []
         for source in self.sources.values():
+            if source_removed(self.store, source.id):
+                continue
             scan = self.store.get('scan', source.id) or {}
             status = self.status(source.id)
             result.append({'id': source.id, 'name': source.name, 'status': status,
@@ -336,12 +342,16 @@ class DorisSources:
             from management.catalog.source_changes import content_key
 
             try:
-                snapshot = source.snapshot()
+                if catalog.source_removed(source.id):
+                    return
+                snapshot = source.snapshot(hidden_tables=catalog.hidden_tables(source.id))
                 observed = source.observe(snapshot['tables'], content_key(self.store)) if audit else None
             except DomainError as exc:
                 catalog.record_scan(source.id, {'status': 'failed', 'error': str(exc)})
                 return
             with self.store.atomic():
+                if catalog.source_removed(source.id):
+                    return
                 registered = self.store.get('source', source.id)
                 if registered is not None and registered.get('connector') != 'doris':
                     LOG.error('Doris data source ID conflicts with an existing connector')
@@ -349,7 +359,7 @@ class DorisSources:
                 data = {'source_id': source.id, 'connector': 'doris', 'source_id_kind': 'remote',
                         'name': source.name}
                 if not registered or any(registered.get(k) != v for k, v in data.items()):
-                    self.store.save('source', source.id, data, registered['version'] if registered else 0,
+                    self.store.save('source', source.id, {**(registered or {}), **data}, registered['version'] if registered else 0,
                                     'doris-connector', '登记 Doris 只读数据源')
                 catalog.ingest(source.id, snapshot)
                 catalog.record_scan(source.id, {'status': 'success', 'tables': snapshot['tables']},
@@ -358,6 +368,8 @@ class DorisSources:
     def start(self, catalog):
         def worker(source):
             while not self.stop.is_set():
+                if catalog.source_removed(source.id):
+                    break
                 try:
                     self.scan(catalog, source)
                 except Exception as exc:
@@ -376,6 +388,8 @@ class DorisSources:
             thread.join(timeout=0.1)
 
     def for_table(self, source_id, table, fields):
+        if source_removed(self.store, source_id) or table in hidden_tables(self.store, source_id):
+            raise DomainError('Doris 来源表已移除', 409)
         source = self.sources.get(source_id)
         if source is None:
             raise DomainError('Doris 数据源未配置或已移除，请联系平台管理员', 503)
@@ -386,5 +400,9 @@ class DorisSources:
 
     def services(self):
         for source in self.sources.values():
+            if source_removed(self.store, source.id):
+                continue
+            hidden = hidden_tables(self.store, source.id)
             for alias, service_id in source.count_services.items():
-                yield source, alias, service_id
+                if alias not in hidden:
+                    yield source, alias, service_id

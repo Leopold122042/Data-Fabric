@@ -1,4 +1,6 @@
 """Role-scoped user workbench projections and explicit query preparation."""
+import asyncio
+from hashlib import sha256
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -475,7 +477,8 @@ def create_router(runtime, identity):
             matched=fields_by_table.get(change['table_id'])
             if not selection['all'] and (matched is None or matched and change['name'] not in matched):
                 continue
-            downstream=runtime.management.catalog.impact(change['field_id'])['downstream']
+            downstream = (runtime.management.catalog.impact(change['field_id'])['downstream']
+                          if change['field_id'] else [])
             changes.append({**change,'downstream':[allowed_nodes[node] for node in downstream if node in allowed_nodes]})
             if len(changes)>=101:
                 break
@@ -522,6 +525,38 @@ def create_router(runtime, identity):
         for table in tables:
             table['source_label']=source_names.get(table['source'])
         return field_change_view(principal,tables)
+
+    @router.get('/field-changes/stream')
+    async def field_change_stream(request: Request):
+        def visible_revision():
+            changes = get_field_changes(request)['field_changes']
+            return sha256(json.dumps(changes, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+        scan_revision = runtime.field_changes.notification_revision()
+        prepared = await run_in_threadpool(visible_revision)
+
+        async def updates():
+            current, seen = prepared, scan_revision
+            yield f'event: field-changes\ndata: {current}\n\n'
+            for tick in range(1, 31):
+                await asyncio.sleep(2)
+                if await request.is_disconnected():
+                    return
+                revision = await run_in_threadpool(runtime.field_changes.notification_revision)
+                if revision != seen:
+                    seen = revision
+                    try:
+                        updated = await run_in_threadpool(visible_revision)
+                    except DomainError:
+                        return
+                    if updated != current:
+                        current = updated
+                        yield f'event: field-changes\ndata: {current}\n\n'
+                if tick % 8 == 0:
+                    yield ': heartbeat\n\n'
+
+        return StreamingResponse(updates(), media_type='text/event-stream',
+                                 headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
     @router.get('/catalog')
     def get_catalog(request:Request, include_relations:bool=False):

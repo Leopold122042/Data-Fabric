@@ -39,6 +39,12 @@
   background: #fff1ef;
   border: 1px solid #f0ccc7;
 }
+.source-scan-results { margin-bottom: 14px; border: 1px solid var(--source-border); border-radius: 8px; background: var(--source-surface); }
+.source-scan-results > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; }
+.source-scan-results ul { max-height: 250px; margin: 0; overflow: auto; padding: 0 14px 4px; list-style: none; }
+.source-scan-results li { display: grid; gap: 4px; padding: 9px 0; border-top: 1px solid var(--source-border); overflow-wrap: anywhere; }
+.source-scan-results small { color: var(--source-muted); }
+.source-scan-results .scan-failed small { color: #a02825; }
 .source-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .source-changes-dialog { --source-border: #dde5ec; --source-muted: #52697a; }
 .source-changes-dialog > [role="status"]:not(:empty) { margin: 10px 20px; color: var(--source-muted); }
@@ -47,6 +53,13 @@
 .source-change-event > summary { cursor: pointer; font-weight: 600; }
 .source-change-event > .mf-button { margin: 4px 0 0 6px; }
 .source-change-table p, .source-change-event p { margin: 6px 0; }
+.source-table-manager { display: grid; gap: 12px; }
+.source-table-manager > [role="status"]:empty { display: none; }
+.source-table-manager-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; }
+.source-managed-tables { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.source-managed-table { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.source-managed-table > button { flex-shrink: 0; }
+.source-managed-table-name { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .source-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -102,7 +115,7 @@
   align-items: center;
   padding: 0 20px 16px;
 }
-#sourcesWorkspace :is(.source-filters, .source-input) :is(input:not([type="checkbox"]), select) {
+#sourcesWorkspace :is(.source-filters, .source-input, .source-table-manager-filters) :is(input:not([type="checkbox"]), select) {
   min-width: 0;
   padding: 8px 11px;
   border: 1px solid #c5d4df;
@@ -132,6 +145,7 @@
 .source-status { display: inline-block; padding: 3px 8px; white-space: nowrap; border-radius: 6px; font-size: 12px; }
 .source-status-ready { background: #e7f5ed; color: #166445; }
 .source-status-metadata { background: #e9f2ff; color: #245f99; }
+.source-status-empty,
 .source-status-pending { background: #edf2f6; color: #4c6274; }
 .source-status-failed { background: #fcece9; color: #a02d23; }
 .source-status-running { background: #e9f2ff; color: #245f99; }

@@ -243,6 +243,8 @@ class LogicalTables:
         existing_fields = {item['id']: item for item in self.catalog.objects(kind='field', source_id=SOURCE)
                            if item['parent_id'] == oid}
         active = spec['status'] == 'active'
+        if active and self.catalog.source_removed(SOURCE):
+            raise DomainError('平台逻辑表目录已移除，暂不能发布或恢复逻辑表', 409)
         if active and not self.store.get('source', SOURCE):
             self.store.save('source', SOURCE, {'name': '平台逻辑表', 'connector': SOURCE},
                             0, actor, '登记逻辑表目录来源')

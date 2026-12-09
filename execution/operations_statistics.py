@@ -89,7 +89,7 @@ def _registered_path(runtime, table):
     path = source.get('path')
     if (catalog.store.environment != 'demo' or source.get('connector') != 'sqlite'
             or not isinstance(path, str) or path.replace('\\', '/') != SOURCE_FILE
-            or table in (source.get('hidden_tables') or ())):
+            or catalog.source_removed(SOURCE_ID) or table in catalog.hidden_tables(SOURCE_ID)):
         raise DomainError('合成医疗运营数据源登记不可用，请检查目录', 409)
     try:
         return catalog.sources.resolve_path(SOURCE_FILE)

@@ -59,12 +59,14 @@ class _SqliteAdapterBase:
         con = sqlite3.connect(os.path.join(medsim.DATA_DIR, self.dbname))
         return con
 
-    def snapshot(self):
+    def snapshot(self, *, hidden_tables=()):
         """返回 {tables: {table: {columns:[..], rows:int, hash:str}}}"""
         tables = {}
         con = self._con()
         names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
         for t in sorted(names):
+            if t in hidden_tables:
+                continue
             safe = t.replace('"', '""')
             schema = list(con.execute('PRAGMA table_info("%s")' % safe))
             cols = [r[1] for r in schema]
@@ -162,7 +164,9 @@ class EmrAdapter:
     def dir(self):
         return os.path.join(medsim.DATA_DIR, "emr")
 
-    def snapshot(self):
+    def snapshot(self, *, hidden_tables=()):
+        if 'dossier(病历文书)' in hidden_tables:
+            return {'tables': {}}
         files = [f for f in os.listdir(self.dir) if f.endswith(".json")] if os.path.isdir(self.dir) else []
         keys, samples = set(), {}
         sample_n = 0
@@ -217,7 +221,8 @@ def _build_adapters():
 
 # ---------------------------------------------------------------- 发现引擎
 class DiscoveryEngine:
-    def __init__(self):
+    def __init__(self, catalog=None):
+        self.catalog = catalog
         self.adapters = _build_adapters()
         self.last = {}                 # sid -> snapshot
         self.stats = {s["id"]: {"tables": 0, "rows": 0, "last_scan": None} for s in medsim.SOURCE_DEFS}
@@ -227,13 +232,14 @@ class DiscoveryEngine:
         self._anomaly_cooldown = {}    # (pid, ts分钟级key) -> True
 
     def _pids_in_source(self, sid):
-        a = self.adapters[sid]
         con_db = {"his": "his.db", "lis": "lis.db", "pacs": "pacs.db", "iot": "iot.db"}.get(sid)
         if not con_db:
             return set()
-        con = sqlite3.connect(os.path.join(medsim.DATA_DIR, con_db))
         col_tab = {"his": ("patient", "patient_id"), "lis": ("test_order", "patient_id"),
                    "pacs": ("study", "patient_id"), "iot": ("vitals", "patient_id")}[sid]
+        if not self.table_available(sid, col_tab[0]):
+            return set()
+        con = sqlite3.connect(os.path.join(medsim.DATA_DIR, con_db))
         rows = [r[0] for r in con.execute("SELECT DISTINCT %s FROM %s" % (col_tab[1], col_tab[0]))]
         con.close()
         return set(rows)
@@ -245,7 +251,7 @@ class DiscoveryEngine:
             sids_ = self._pids_in_source(sid)
             for pid in sids_:
                 all_sets.setdefault(pid, set()).add(sid)
-        if os.path.isdir(EmrAdapter("emr").dir):
+        if self.table_available('emr', 'dossier(病历文书)') and os.path.isdir(EmrAdapter("emr").dir):
             for fn in os.listdir(EmrAdapter("emr").dir):
                 if fn.endswith(".json"):
                     all_sets.setdefault(fn[:-5], set()).add("emr")
@@ -254,14 +260,15 @@ class DiscoveryEngine:
         for pid in sorted(new_multi):
             sources = sorted(all_sets[pid])
             name_row = None
-            try:
-                con = sqlite3.connect(os.path.join(medsim.DATA_DIR, "his.db"))
-                r = list(con.execute("SELECT name FROM patient WHERE patient_id=?", (pid,)))
-                if r:
-                    name_row = r[0][0]
-                con.close()
-            except Exception:
-                pass
+            if self.table_available('his', 'patient'):
+                try:
+                    con = sqlite3.connect(os.path.join(medsim.DATA_DIR, "his.db"))
+                    r = list(con.execute("SELECT name FROM patient WHERE patient_id=?", (pid,)))
+                    if r:
+                        name_row = r[0][0]
+                    con.close()
+                except Exception:
+                    pass
             title = "%s（%s）完成跨系统身份对齐" % (name_row, pid) if name_row else "患者%s 完成跨系统身份对齐" % pid
             detail = "该患者元数据已在以下数据源间建立关联：%s（共%d个）" % ("、".join(sources), len(sources))
             events.append({"source_id": "-", "etype": "semantic_link_discovered", "severity": "important",
@@ -269,10 +276,25 @@ class DiscoveryEngine:
         for pid in all_sets:
             self.linked.add(pid) if len(all_sets[pid]) >= 2 else None
 
+    def table_available(self, source_id, *tables):
+        return (self.catalog is None or (not self.catalog.source_removed(source_id)
+                and not self.catalog.hidden_tables(source_id).intersection(tables)))
+
+    def source_snapshot(self, sid):
+        if not self.table_available(sid):
+            return {'tables': {}}
+        adapter = self.adapters[sid]
+        hidden = self.catalog.hidden_tables(sid) if self.catalog is not None else set()
+        return adapter.snapshot(hidden_tables=hidden) if hidden else adapter.snapshot()
+
     def scan_source(self, sid):
+        if not self.table_available(sid):
+            self.last.pop(sid, None)
+            self.stats[sid] = {'tables': 0, 'rows': 0, 'last_scan': None}
+            return []
         a = self.adapters[sid]
         events = []
-        snap = a.snapshot()
+        snap = self.source_snapshot(sid)
         prev = self.last.get(sid)
         tinfo = snap["tables"]
         total_rows = sum(v["rows"] for v in tinfo.values())
@@ -308,7 +330,7 @@ class DiscoveryEngine:
                                    "detail": a.summarize(t, pt["rows"])})
 
         # IoT 质量异常检查（主动元数据 → 自动触发动作）
-        if sid == "iot":
+        if sid == "iot" and 'vitals' in tinfo:
             con = sqlite3.connect(os.path.join(medsim.DATA_DIR, "iot.db"))
             rows = list(con.execute("SELECT patient_id,ts,heart_rate,spo2 FROM vitals ORDER BY vital_id DESC LIMIT 40"))
             con.close()

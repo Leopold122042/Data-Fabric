@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
+from management.catalog.service import hidden_tables, source_removed
 from management.store import DomainError
 
 
@@ -122,24 +123,31 @@ class SourceRegistry:
         if sid in ('his','lis','pacs','iot','emr','logical-workbench') or sid.startswith('doris-'):raise DomainError('该数据源 ID 已保留')
         if kind not in self.factories:raise DomainError('连接器未安装')
         path=self.resolve_path(body.get('path',''));self.factories[kind](path).snapshot()
-        return self.store.save('source',sid,{'source_id':sid,'connector':kind,'path':str(path.relative_to(self.root)),
-            'name':body.get('name',sid)},body.get('expected_version',0),actor,'登记本地数据源')
+        with self.store.atomic():
+            if source_removed(self.store, sid):
+                raise DomainError('该数据源编号已移除，请使用新的编号', 409)
+            current = self.store.get('source', sid) or {}
+            data = {'source_id':sid,'connector':kind,'path':str(path.relative_to(self.root)),
+                    'name':body.get('name',sid)}
+            if current.get('hidden_tables'):
+                data['hidden_tables'] = current['hidden_tables']
+            return self.store.save('source',sid,data,body.get('expected_version',0),actor,'登记本地数据源')
     def adapters(self):
         class FailedSource:
             def __init__(self,error):self.error=error
             def snapshot(self):raise DomainError(self.error)
         result={}
         for source in self.store.list('source'):
-            if (source['connector'] in ('doris','logical-workbench') or source.get('imaging_profile')
+            if (source_removed(self.store, source['id']) or source['connector'] in ('doris','logical-workbench') or source.get('imaging_profile')
                     or source.get('managed_connector') or source.get('origin') or source.get('bundle_schema')):
                 continue
             try:
                 path=self.resolve_path(source['path'])
                 if source['id']=='openalex' and source['connector']=='sqlite' and source['path']=='openalex.sqlite':
                     from management.catalog.openalex import OpenAlexSource
-                    result[source['id']]=OpenAlexSource(path, source.get('hidden_tables',[]))
+                    result[source['id']]=OpenAlexSource(path, hidden_tables(self.store, source['id']))
                 elif source['connector']=='sqlite':
-                    result[source['id']]=SQLiteSource(path,source.get('hidden_tables',[]),
+                    result[source['id']]=SQLiteSource(path,hidden_tables(self.store, source['id']),
                                                       selected_tables=source.get('selected_tables'))
                 else:
                     result[source['id']]=self.factories[source['connector']](path)

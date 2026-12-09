@@ -15,9 +15,9 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from external_sources import MAX_BYTES, SourceError, file_extension, parse_file
 from management.catalog.sources import SQLiteSource, SourceUnavailable, sql_identifier
-from management.catalog.source_changes import (REVIEW, UNIT_RULES, breaking, config_minutes,
-    content_key, diff_tables, row_fingerprints, structural_fields)
-from management.catalog.tabular_bundle import read_bundle
+from management.catalog.source_changes import (REVIEW, UNIT_RULES, config_minutes,
+    content_key, diff_tables, row_fingerprints)
+from management.catalog.tabular_bundle import read_bundle, reconcile_bundle
 from management.store import DomainError
 from platform_core.storage import now
 
@@ -61,7 +61,7 @@ def _parsed_tables(filename, payload):
     return _parse_tables(filename, payload)[0]
 
 
-def _parse_tables(filename, payload):
+def _parse_tables(filename, payload, *, prepare_bundle=None):
     if (not isinstance(filename, str) or not 1 <= len(filename) <= 255
             or '/' in filename or '\\' in filename or any(ord(c) < 32 for c in filename)):
         raise DomainError('请提供有效的上传文件名')
@@ -69,7 +69,7 @@ def _parse_tables(filename, payload):
         raise DomainError('上传文件为空')
     if len(payload) > MAX_BYTES:
         raise DomainError('文件超过 20 MB', 413)
-    bundle = read_bundle(payload, filename)
+    bundle = read_bundle(payload, filename, prepare=prepare_bundle)
     if bundle is not None:
         return bundle
     try:
@@ -164,7 +164,8 @@ def define_bundle_fields(catalog, source_id, actor, *, public=False):
             catalog.annotate(field['id'], {'classification': classification,
                 'classification_basis': '公开数据包' if public else '本地数据包来源',
                 'expected_version': field['version']}, actor)
-        if not definition or definition.get('definition_origin') == 'admin' or definition['status'] == 'confirmed':
+        if (structure.get('inferred') or not definition or definition.get('definition_origin') == 'admin'
+                or definition['status'] == 'confirmed'):
             continue
         saved = library.save(field['id'], {'expected_version': definition['version'], 'label': field['name'],
             'definition': structure.get('comment') or f'来源字段 {field["name"]}',
@@ -245,17 +246,18 @@ def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor
             path.unlink(missing_ok=True)
     return {'id': source_id, 'status': 'ready', 'table_count': len(physical_tables)}
 
-def _map_selected(catalog, current, available, metadata):
-    bound = current.get('origin_tables') or {}
+def _map_selected(catalog, current, available, metadata, bindings):
+    bound = dict(bindings)
     if not bound:
         for table in catalog.objects(source_id=current['id'], kind='table', status='active'):
             matches = [key for key, entry in available.items() if entry[0] == table['meaning']]
             if len(matches) != 1:
                 raise DomainError('当前源表名称无法与旧版登记对应，请检查文件选表范围', 409)
             bound[table['table']] = matches[0]
-    selected = {alias: available[key] for alias, key in bound.items() if key in available}
-    mapped = mapped_metadata(metadata, {key: alias for alias, key in bound.items()})
-    return selected, mapped
+    visible = catalog.visible_source_tables(current['id'], bound)
+    selected = {alias: available[key] for alias, key in visible.items() if key in available}
+    mapped = mapped_metadata(metadata, {key: alias for alias, key in visible.items()})
+    return selected, mapped, bound
 
 
 def _unit_plan(changes, previous_targets, normalize):
@@ -324,13 +326,14 @@ def _github_file_version(origin):
     owner, repo, ref, file_path = unquote(urlsplit(origin).path).strip('/').split('/', 3)
     if re.fullmatch(r'[a-f0-9]{40}', ref):
         return origin, f'https://github.com/{owner}/{repo}/commit/{ref}'
+    cache_key = int(time() // 5)
     endpoint = ('https://api.github.com/repos/'+quote(owner,safe='')+'/'+quote(repo,safe='')+'/commits?'
-                +urlencode({'sha':ref, 'path':file_path, 'per_page':1}))
+                +urlencode({'sha':ref, 'path':file_path, 'per_page':1, '_':cache_key}))
     records = []
     try:
         with httpx.Client(timeout=4, follow_redirects=False) as client:
             response = client.get(endpoint,
-                                  headers={'Accept':'application/vnd.github+json'})
+                                  headers={'Accept':'application/vnd.github+json','Cache-Control':'no-cache'})
             response.raise_for_status()
             records = response.json()
     except (httpx.HTTPError, ValueError):
@@ -348,7 +351,27 @@ def _github_file_version(origin):
         location = quote('/'.join((owner,repo,sha,file_path)),safe='/')
         return 'https://raw.githubusercontent.com/'+location, f'https://github.com/{owner}/{repo}/commit/{sha}'
     # A cache-key change keeps branch reads useful when the public commits API is rate-limited.
-    return f'{origin}?t={int(time()//5)}', None
+    return f'{origin}?t={cache_key}', None
+
+
+def _sync_published_labels(catalog, source, scan, actor, *, commit=None):
+    tables = scan.get('tables', {})
+    changes = []
+    for table in catalog.objects(source_id=source['id'], kind='table', status='active'):
+        name = table['table']
+        incoming = tables.get(name, {}).get('logical_label')
+        if incoming and incoming != table.get('meaning'):
+            catalog.annotate(table['id'], {'meaning':incoming, 'expected_version':table['version']}, actor)
+            changes.append({'table':name, 'label':incoming, 'kind':'changed_table', 'fields':[],
+                            'table_renamed':{'before':table.get('meaning') or name, 'after':incoming}})
+    if not changes:
+        return
+    renames = {change['table']:change['table_renamed'] for change in changes}
+    event = catalog.record_scan(source['id'], {'status':'success', 'tables':tables}, revision=source['origin_digest'],
+                                origin=source['origin'], commit=commit, table_renames=renames)
+    if not event:
+        catalog.source_changes.add(source['id'], 'published', changes, source['origin_digest'],
+                                   source['origin'], actor=actor, commit=commit)
 
 
 def refresh_public_query(catalog, source, *, actor='system', for_scan=False, review=None):
@@ -356,6 +379,8 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
     from external_sources import SourceReadUnavailable, fetch, github_url
 
     source_id = source['id']
+    if catalog.source_removed(source_id):
+        raise DomainError('数据源已移除', 404)
     try:
         origin = github_url(source['origin'])
         location, commit = _github_file_version(origin) if for_scan or source.get('bundle_schema') else (origin, None)
@@ -366,10 +391,11 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
         raise DomainError(str(exc), 409) from None
     digest = hashlib.sha256(payload).hexdigest()
     store = catalog.store
-    pending = None
     path = None
     try:
         with store.atomic():
+            if catalog.source_removed(source_id):
+                raise DomainError('数据源已移除', 404)
             current = store.require('source', source_id)
             if current['origin'] != origin:
                 raise DomainError('公开文件地址已变化，请重新确认数据来源', 409)
@@ -384,66 +410,71 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
             same_published = (current.get('origin_digest') == digest
                               and (catalog.sources.root/current['path']).is_file())
             awaiting_review = prior_review and prior_review['status'] == 'pending'
-            if not review and same_published and (not awaiting_review or commit):
-                if prior_review and prior_review['status'] == 'pending' and commit:
+            if not review and same_published:
+                if awaiting_review:
                     store.save(REVIEW, source_id, {**prior_review, 'status': 'reverted'},
                                prior_review['version'], actor, '来源恢复已发布版本')
+                if for_scan:
+                    _sync_published_labels(catalog, current, published_scan, actor, commit=commit)
                 return current
-            if not review and awaiting_review and (
-                    prior_review['digest'] == digest and prior_review.get('baseline_version') == published_scan.get('version')
-                    or same_published and not commit):
-                pending = prior_review
-            else:
-                filename = PurePosixPath(unquote(urlsplit(origin).path)).name
-                available, metadata = _parse_tables(filename, payload)
-                physical, mapped = _map_selected(catalog, current, available, metadata)
-                raw = table_snapshot(physical, mapped)
-                observed = observed_rows(catalog, raw, physical)
-                old = published_scan.get('tables', {})
-                targets = current.get('unit_targets', {})
-                effective, effective_metadata, rules = _normalize_units(physical, mapped, targets)
-                changes = diff_tables(old, table_snapshot(effective, effective_metadata))
-                if review:
-                    targets = _unit_plan(changes, targets, review.get('decision') == 'normalize')
-                    effective, effective_metadata, rules = _normalize_units(physical, mapped, targets)
-                if not review and breaking(changes):
-                    event = catalog.source_changes.observe(source_id, observed, revision=digest,
-                                                           status='pending', origin=origin, commit=commit)
-                    pending = store.save(REVIEW, source_id, {
-                        'digest': digest, 'status': 'pending', 'changes': changes,
-                        'baseline_version': published_scan.get('version'),
-                        'event_id': event['id'] if event else (prior_review or {}).get('event_id'),
-                    }, (prior_review or {}).get('version', 0), actor, '候选版本需要复核')
-                else:
-                    directory = catalog.sources.root/'connector-snapshots'
-                    directory.mkdir(mode=0o700, exist_ok=True)
-                    if directory.is_symlink():
-                        raise DomainError('快照目录不可用', 503)
-                    fd, location = tempfile.mkstemp(prefix='source-', suffix='.sqlite', dir=directory)
-                    os.close(fd)
-                    path = Path(location)
-                    snapshot = with_bundle_schema(_make_snapshot(path, effective), effective_metadata)
-                    snapshot['domain'] = '公开数据'
-                    published = store.save('source', source_id, {**current, 'origin_digest': digest,
-                        'origin_read_at': now(), 'path': path.relative_to(catalog.sources.root).as_posix(),
-                        'bundle_schema': effective_metadata, 'unit_targets': targets},
-                        current['version'], actor, '发布来源的最新兼容数据版本')
-                    catalog.ingest(source_id, snapshot)
-                    if effective_metadata:
-                        define_bundle_fields(catalog, source_id, actor, public=True)
-                    catalog.record_scan(source_id, {'status':'success', 'tables':snapshot['tables']},
-                                        observed=observed, revision=digest, origin=origin, commit=commit)
-                    if prior_review and prior_review['status'] == 'pending':
-                        state = 'resolved' if review else 'superseded'
-                        store.save(REVIEW, source_id, {**prior_review, 'status': state},
-                                   prior_review['version'], actor, '处理来源版本变更')
-                    if review:
-                        catalog.source_changes.add(source_id, 'reviewed', changes, digest, origin,
-                                                   actor=actor, rules=rules, commit=commit)
-        if pending:
-            if for_scan:
-                return {**current, 'pending': pending}
-            raise SourceUnavailable('源端结构或字段语义有变化，待管理员复核后发布', source_id)
+
+            bindings = dict(current.get('origin_tables') or {})
+            aliases = dict(current.get('origin_table_aliases') or {})
+            field_aliases = dict(current.get('origin_field_aliases') or {})
+            renames, table_renames = {}, {}
+
+            def prepare(definitions):
+                nonlocal renames, table_renames
+                renames, table_renames = reconcile_bundle(definitions, bindings, current.get('bundle_schema', {}),
+                                                         aliases, field_aliases)
+
+            filename = PurePosixPath(unquote(urlsplit(origin).path)).name
+            available, metadata = _parse_tables(filename, payload, prepare_bundle=prepare)
+            physical, mapped, bound = _map_selected(catalog, current, available, metadata, bindings)
+            renames = {alias: fields for alias, fields in renames.items() if alias in physical}
+            table_renames = {alias: pair for alias, pair in table_renames.items() if alias in physical}
+            raw = table_snapshot(physical, mapped)
+            observed = observed_rows(catalog, raw, physical)
+            changes = diff_tables(published_scan.get('tables', {}), raw)
+
+            # Explicit normalization is supported for legacy reviews. Regular scans
+            # use the source's latest types, units and values directly.
+            targets, rules = {}, []
+            if review and review.get('decision') == 'normalize':
+                targets = _unit_plan(changes, current.get('unit_targets', {}), True)
+                physical, mapped, rules = _normalize_units(physical, mapped, targets)
+
+            directory = catalog.sources.root/'connector-snapshots'
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if directory.is_symlink():
+                raise DomainError('快照目录不可用', 503)
+            fd, location = tempfile.mkstemp(prefix='source-', suffix='.sqlite', dir=directory)
+            os.close(fd)
+            path = Path(location)
+            snapshot = with_bundle_schema(_make_snapshot(path, physical), mapped)
+            snapshot['domain'] = '公开数据'
+            snapshot['source_table_renames'] = table_renames
+            published = store.save('source', source_id, {**current, 'origin_digest': digest,
+                'origin_read_at': now(), 'path': path.relative_to(catalog.sources.root).as_posix(),
+                'origin_tables': bound, 'origin_table_aliases': aliases, 'origin_field_aliases': field_aliases,
+                'bundle_schema': mapped, 'unit_targets': targets},
+                current['version'], actor, '发布来源的最新数据版本')
+            catalog.ingest(source_id, snapshot, field_renames=renames, update_labels=True)
+            if mapped:
+                define_bundle_fields(catalog, source_id, actor, public=True)
+            event = catalog.record_scan(source_id, {'status':'success', 'tables':snapshot['tables']},
+                                        observed=observed, revision=digest, origin=origin, commit=commit,
+                                        field_renames=renames, table_renames=table_renames)
+            if awaiting_review:
+                matching = prior_review['digest'] == digest
+                state = 'resolved' if matching else 'superseded'
+                store.save(REVIEW, source_id, {**prior_review, 'status': state},
+                           prior_review['version'], actor, '发布来源后关闭旧版审核流程')
+                if matching and not event and changes and not review:
+                    catalog.source_changes.add(source_id, 'published', changes, digest, origin, actor=actor, commit=commit)
+            if review:
+                catalog.source_changes.add(source_id, 'reviewed', changes, digest, origin,
+                                           actor=actor, rules=rules, commit=commit)
         return published
     except BaseException:
         if path is not None:

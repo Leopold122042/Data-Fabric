@@ -249,9 +249,39 @@ class ConnectedSourcesTest(unittest.TestCase):
         self.endpoints({'demo':{'kind':'s3','url':'https://storage.example.test', 'classification':'internal'}})
         with patch('management.catalog.connectors.files.s3_objects', objects):
             discovery = self.onboard({'endpoint':'demo','database':'warehouse','scope':'incoming',
-                                      'username':'test','secret':'sample-secret'}, 'parquet-source')
+                                      'username':'test','secret':'sample-secret','publish_all':True}, 'parquet-source')
         self.assertEqual(discovery['ignored_objects'],1)
         self.assertEqual(len(discovery['tables']),1)
         query, view = self.view('parquet-source',['year','code','amount'])
         result, _ = query.execute(view,'object',min_group=0)
         self.assertEqual(sorted(result['rows']), [[2025,'001',8],[2026,'001',8]])
+
+        tables_path = '/api/management/data-sources/parquet-source/tables'
+        original, = self.client.get(tables_path).json()['items']
+        removed = self.client.request('DELETE', tables_path+'/'+original['id'],
+                                      json={'expected_version':original['version']})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(removed.json()['table_count'], 0)
+        with patch('management.catalog.connectors.files.s3_objects', objects):
+            refresh = self.client.post(BASE+'/parquet-source/refresh')
+            self.assertEqual(refresh.status_code, 200, refresh.text)
+            self.assertEqual((refresh.json()['status'], refresh.json()['table_count']), ('empty', 0))
+            files['shipping/year=2026/three.parquet'] = payload
+            refresh = self.client.post(BASE+'/parquet-source/refresh')
+            self.assertEqual(refresh.status_code, 200, refresh.text)
+            self.assertEqual((refresh.json()['status'], refresh.json()['table_count']), ('ready', 1))
+        current, = self.client.get(tables_path).json()['items']
+        self.assertNotEqual(current['id'], original['id'])
+
+        source_path = '/api/management/data-sources'
+        item = next(record for record in self.client.get(source_path).json()['items']
+                    if record['id']=='parquet-source')
+        removed = self.client.request('DELETE', source_path+'/parquet-source',
+                                      json={'expected_version':item['version']})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        with patch('management.catalog.connectors.files.s3_objects', side_effect=objects) as discover:
+            response = self.client.post(BASE+'/parquet-source/refresh')
+            self.assertEqual(response.status_code, 404, response.text)
+            discover.assert_not_called()
+        self.assertEqual(set(files), {'sales/year=2025/one.parquet','sales/year=2026/two.parquet',
+                                      'shipping/year=2026/three.parquet','notes.pdf'})

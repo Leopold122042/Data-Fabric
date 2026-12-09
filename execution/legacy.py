@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import FileResponse, StreamingResponse
 import medsim
+from platform_core.storage import DomainError
 from discovery import BUS, DiscoveryEngine
 from semantics import build_graph, catalog_payload
 from virtualization import VirtualLayer
@@ -54,9 +55,13 @@ class ExecutionHandlers:
         return sqlite3.connect(os.path.join(medsim.DATA_DIR, dbname))
 
     def patients(self, q: str='', limit: int=300):
+        if not self.engine.table_available('his', 'patient'):
+            raise DomainError('患者主表已从平台目录移除', 409)
         con = self._con('his.db')
         like = '%' + q.strip() + '%' if q and q.strip() else None
-        sql = 'SELECT p.patient_id,p.name,p.gender,p.birth_date,(SELECT dept FROM visit v WHERE v.patient_id=p.patient_id ORDER BY admission_time DESC LIMIT 1) AS last_dept FROM patient p'
+        dept = ('(SELECT dept FROM visit v WHERE v.patient_id=p.patient_id ORDER BY admission_time DESC LIMIT 1)'
+                if self.engine.table_available('his', 'visit') else 'NULL')
+        sql = f'SELECT p.patient_id,p.name,p.gender,p.birth_date,{dept} AS last_dept FROM patient p'
         args = ()
         if like:
             sql += ' WHERE p.name LIKE ? OR p.patient_id LIKE ?'
@@ -68,6 +73,8 @@ class ExecutionHandlers:
     async def patient_360(self, request: Request):
         body = await request.json() if await request.body() else {}
         pid = str((body or {}).get('patient_id', '')).strip().upper()
+        if not self.engine.table_available('his', 'patient'):
+            raise DomainError('患者主表已从平台目录移除', 409)
         con = self._con('his.db')
         exists = con.execute('SELECT 1 FROM patient WHERE patient_id=?', (pid,)).fetchone() is not None
         con.close()
@@ -79,6 +86,8 @@ class ExecutionHandlers:
         return self.vlayer.search(q or '')
 
     def _svc_lab_result(self, pid: str, limit_tests):
+        if not self.engine.table_available('lis', 'test_order', 'result'):
+            raise DomainError('检验服务所需的目录表已移除', 409)
         tests = self.engine.adapters['lis'].tests_by_pid(str(pid).upper())[:max(1, int(limit_tests or 3))]
         from semantics import lab_item_term
         out = []
@@ -91,6 +100,8 @@ class ExecutionHandlers:
         return {'patient_id': str(pid).upper(), 'tests': out}
 
     def _svc_img_search(self, modality, body_part, patient_id):
+        if not (self.engine.table_available('pacs', 'study') and self.engine.table_available('his', 'patient', 'visit')):
+            raise DomainError('影像服务所需的目录表已移除', 409)
         con = self._con('pacs.db')
         sql = 'SELECT s.study_uid,s.patient_id,p.name,s.modality,s.body_part,s.exam_date,s.files,(SELECT v.dept FROM visit v WHERE v.patient_id=s.patient_id ORDER BY admission_time DESC LIMIT 1) AS dept FROM study s LEFT JOIN patient p ON p.patient_id=s.patient_id'
         conds, args = ([], [])
@@ -109,6 +120,8 @@ class ExecutionHandlers:
         return {'studies': [dict(zip(['uid', 'patient_id', 'name', 'modality', 'body_part', 'date', 'files', 'dept'], r)) for r in rows]}
 
     def _svc_vitals(self, pid, points):
+        if not self.engine.table_available('iot', 'vitals'):
+            raise DomainError('生命体征表已从平台目录移除', 409)
         pid = str(pid or '').strip().upper()
         if not pid:
             con_iot = self._con('iot.db')
@@ -120,7 +133,9 @@ class ExecutionHandlers:
     def _svc_meta_catalog(self):
         payload = dict(catalog_payload(self.engine))
         views = self.vlayer.logical_views() if self.vlayer else []
-        return {'sources': [{k: s[k] for k in ('id', 'name', 'kind')} | {**self.engine.stats[s['id']]} for s in medsim.SOURCE_DEFS], 'entity_types': list(payload['entity_types'].keys()), 'logical_views_count': len(views), 'meta_events_total': len(BUS.events)}
+        sources = [{k: s[k] for k in ('id', 'name', 'kind')} | self.engine.stats[s['id']]
+                   for s in medsim.SOURCE_DEFS if self.engine.table_available(s['id'])]
+        return {'sources':sources, 'entity_types': list(payload['entity_types'].keys()), 'logical_views_count': len(views), 'meta_events_total': len(BUS.events)}
 
     def _dispatch(self, sid: str, params, request=None):
         from platform_core.storage import DomainError
@@ -208,6 +223,9 @@ class ExecutionHandlers:
 
     各数据源在原位计算，返回带 per-source 耗时瀑布与血缘说明的整合结果——零拷贝联邦访问能力演示。
     """
+        if not (self.engine.table_available('his', 'visit') and self.engine.table_available('lis', 'test_order', 'result')
+                and self.engine.table_available('pacs', 'study')):
+            raise DomainError('联邦统计所需的目录表已移除', 409)
         con = self._con('his.db')
         by_diag = str(group_by or '').lower() == 'diag'
         gcol = 'v.diagnosis_name' if by_diag else 'v.dept'

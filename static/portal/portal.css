@@ -65,6 +65,7 @@
 .field-change-table strong {font-size: 13px; color: var(--accent)}
 .field-change-table small {font-size: 11px; color: var(--muted)}
 .field-change-counts {display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px}
+.field-change-pending {color: var(--qj-warning, #7f4c16); font-weight: 650}
 .field-change-when {display: inline-flex; align-items: center; gap: 11px; color: var(--muted); font-size: 12px}
 .field-change-when .icon {width: 16px; height: 16px; color: var(--accent)}
 .field-change-more > summary {cursor: pointer; border-top: 1px solid var(--line); padding: 9px 24px; color: var(--accent); font-size: 12px}

@@ -318,21 +318,31 @@ class Queries:
         result=self.store.save('view',oid,data,body.get('expected_version',0),actor,'逻辑视图定义')
         self.management.register_design({'object_kind':'view','object_id':oid,'object_version':result['version'],'environment':self.store.environment,'definition':result,'dependencies':selected})
         return result
-    def sources(self,view,*,verify_only=False,fresh=False,previous=False):
+    def _view_field(self, oid, version):
+        field = self.management.store.require('object', oid)
+        if field['status']=='active' and field['version']==version:
+            return field
+        from management.catalog.service import field_rename_compatible
+
+        prior = self.management.store.get('object', oid, version)
+        if field['status']!='active' or not field_rename_compatible(prior, field):
+            raise DomainError('源结构版本变化，请重建视图并确认方案',409)
+        return field
+
+    def _verify_view_links(self, view):
         if view.get('join_validation')=='catalog':
             from management.catalog.query_links import executable_links
             _,_,edges=executable_links(self.management.store)
             if any(tuple(sorted(pair)) not in edges for pair in view['joins']):
                 raise DomainError('目录关联已变化，请重新核对查询路径',409)
-        fields=[]
-        for oid,version in view['field_versions'].items():
-            f=self.management.store.require('object',oid)
-            if f['version']!=version or f['status']!='active':raise DomainError('源结构版本变化，请重建视图并确认方案',409)
-            fields.append(f)
         for mid,version in view['mapping_versions'].items():
             m=self.management.store.require('mapping',mid)
             if m['version']!=version or m['status']!='confirmed':raise DomainError('概念映射需要重新确认',409)
             self.management.semantic.resolve(m['concept_id'])
+
+    def sources(self,view,*,verify_only=False,fresh=False,previous=False):
+        self._verify_view_links(view)
+        fields = [self._view_field(oid, version) for oid, version in view['field_versions'].items()]
         groups={}
         for f in fields:groups.setdefault((f['source_id'],f['table']),[]).append(f)
         sources=[]
@@ -364,9 +374,6 @@ class Queries:
                         if sid not in refreshed:
                             refreshed[sid]=connected.refresh(sid,'system',for_query=True)
                         registration=refreshed[sid]
-                        if any(self.management.store.require('object',field['id'])['version']!=field['version']
-                               for field in columns):
-                            raise DomainError('源端字段结构已变化，请核对目录并重新查询',409)
                     elif not previous and not verify_only:
                         connected.credentials(sid)
                         if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
@@ -377,6 +384,8 @@ class Queries:
                     if sid not in refreshed:
                         refreshed[sid]=refresh_public_query(self.management.catalog,registration)
                     registration=refreshed[sid]
+                if sid in refreshed:
+                    columns = [self._view_field(field['id'], view['field_versions'][field['id']]) for field in columns]
                 if not registration or registration.get('connector')!='sqlite':raise DomainError('此逻辑查询当前支持本地SQLite连接器')
                 path=(Path(medsim.DATA_DIR)/registration['path']).resolve()
             root=Path(medsim.DATA_DIR).resolve()
@@ -387,6 +396,8 @@ class Queries:
                 if sid!='emr' and not path.is_file():
                     raise SourceUnavailable('来源文件不可达',sid)
             sources.append((sid,table,path.resolve(),columns))
+        if refreshed:
+            self._verify_view_links(view)
         return sources
 
     def calculate(self,view,sources,constraints,min_group):

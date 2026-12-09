@@ -1,7 +1,9 @@
 """Source inventory and bounded catalog onboarding for the admin workspace."""
 
+import asyncio
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from collections import Counter
@@ -15,10 +17,14 @@ from fastapi.responses import JSONResponse
 
 import medsim
 from external_sources import MAX_BYTES, SUPPORTED_FORMATS, SourceError, fetch, github_url
+from management.catalog.service import SOURCE_SCOPE
 from management.catalog.sources import SQLiteSource
 from management.catalog.source_changes import REVIEW, config_minutes, content_key
 from platform_core.access import can_access_table, level_for, require_action, require_resource
 from platform_core.storage import DomainError
+
+
+LOG = logging.getLogger(__name__)
 
 
 def inventory(runtime, principal):
@@ -28,17 +34,22 @@ def inventory(runtime, principal):
     can_manage = full_scope and principal.get('role')=='platform'
     tables = Counter(obj['source_id'] for obj in catalog.objects(kind='table', status='active')
                      if can_access_table(principal, obj))
+    scopes = {item['id']:item for item in store.list(SOURCE_SCOPE)}
     records = {item['id']: item for item in store.list('source')}
     known = {item['id']: item['name'] for item in medsim.SOURCE_DEFS}
     doris = {item['id']: item for item in catalog.doris.statuses()} if catalog.doris and full_scope else {}
     openalex = runtime.openalex.status() if runtime.openalex else {}
     source_ids = set(tables)
     if full_scope:
-        source_ids.update(known.keys() | records.keys() | doris.keys())
+        source_ids.update(known.keys() | records.keys() | doris.keys() | scopes.keys()
+                          | {item['id'] for item in store.list('external_registration')})
     if openalex:
         source_ids.add('openalex')
     items = []
     for source_id in source_ids:
+        scope = scopes.get(source_id, {})
+        if scope.get('removed'):
+            continue
         record = records.get(source_id, {})
         scan = store.get('scan', source_id) or {}
         name = record.get('name', known.get(source_id, source_id))
@@ -97,6 +108,10 @@ def inventory(runtime, principal):
         elif source_id.startswith('cloud-'):
             kind, name = 'cloud', '云盘资源'
             status, detail = 'metadata', '已登记结构，读取取决于云盘会话和源端授权'
+        elif source_id == 'logical-workbench':
+            kind = 'logical'
+            status = 'ready' if tables[source_id] else 'empty'
+            detail = '平台中发布的逻辑表' if tables[source_id] else '当前没有已发布的逻辑表'
         elif record.get('upload_format'):
             kind = 'github' if str(record.get('origin', '')).startswith('https://') else 'upload'
             if kind=='github':
@@ -119,18 +134,22 @@ def inventory(runtime, principal):
                 catalog.sources.resolve_path(record['path'])
             except (DomainError, ValueError, OSError):
                 status, detail = 'failed', '找不到已登记的来源文件'
+        if (scope.get('hidden_tables') or record.get('hidden_tables')) and connected and not tables[source_id] and status != 'failed':
+            status, detail = 'empty', '当前范围内没有已发布的表'
         items.append({'id':source_id, 'name':name, 'kind':kind, 'status':status,
                       'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail,
                       **({'can_scan':kind!='cloud' and source_id!='logical-workbench',
+                          'can_remove_tables':bool(tables[source_id]),
+                          'can_remove_source':True, 'version':scope.get('version', 0),
                           'can_configure_scan':bool(record.get('origin') or record.get('managed_connector')),
                           'refresh_minutes': record.get('refresh_minutes', record.get('refresh_hours', 0)*60)}
                          if can_manage else {}),
                       **({'imaging':imaging} if imaging else {}),
                       **({'managed':True} if record.get('managed_connector') and can_manage else {})})
     return {'items': sorted(items, key=lambda item: (item['name'].casefold(), item['id'])),
-            'openalex': {'configured': bool(openalex.get('key_configured')),
+            'openalex': {'configured': bool(openalex.get('key_configured')) and not scopes.get('openalex', {}).get('removed'),
                          'last_success_at': openalex.get('last_success_at')},
-            'doris': {'configured': bool(doris)},
+            'doris': {'configured': any(not scopes.get(source_id, {}).get('removed') for source_id in doris)},
             'can_create': principal.get('role') == 'platform', 'can_upload': principal.get('role') == 'platform',
             'can_manage_imaging':can_manage, 'can_check_user_changes':can_manage}
 
@@ -195,7 +214,7 @@ def _prepare(catalog, connector, path):
 def _validated_publication(source_id, name, tables):
     if not isinstance(source_id, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,47}', source_id):
         raise DomainError('数据源编号使用 1 至 48 位字母、数字、下划线或连字符，首位为英文字母')
-    if source_id.casefold() in {'his','lis','pacs','iot','emr','openalex','connected-cloud'} or (
+    if source_id.casefold() in {'his','lis','pacs','iot','emr','openalex','connected-cloud','logical-workbench'} or (
             source_id.casefold().startswith(('doris-', 'cloud-'))):
         raise DomainError('该编号由内置数据源使用，请换一个编号')
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
@@ -328,13 +347,45 @@ def create_router(runtime, identity):
         return await run_in_threadpool(catalog.connected.refresh,source_id,actor)
 
     def source_exists(source_id):
+        if catalog.source_removed(source_id):
+            raise DomainError('数据源已移除', 404)
         store = catalog.store
         registered = store.get('source', source_id)
         known = {item['id'] for item in medsim.SOURCE_DEFS}
         if (registered or source_id in known or store.get('external_registration', source_id)
-                or source_id in catalog.doris.sources):
+                or (catalog.doris and source_id in catalog.doris.sources)
+                or (source_id == 'openalex' and runtime.openalex and runtime.openalex.status())
+                or store.get(SOURCE_SCOPE, source_id)
+                or catalog.objects(source_id=source_id, kind='table', status='active')):
             return registered or {}
         raise DomainError('未找到该数据源', 404)
+
+    @router.get('/{source_id}/tables')
+    def source_tables(source_id: str, request: Request):
+        connector_writer(request)
+        source_exists(source_id)
+        tables = catalog.objects(source_id=source_id, kind='table', status='active')
+        items = [{'id':table['id'], 'name':table['name'], 'label':table.get('meaning') or table['name'],
+                  'version':table['version']} for table in tables]
+        return {'items':sorted(items, key=lambda item: (item['label'].casefold(), item['name']))}
+
+    @router.delete('/{source_id}/tables/{table_id}')
+    def remove_source_table(source_id: str, table_id: str, request: Request, body: dict):
+        actor = connector_writer(request)
+        source_exists(source_id)
+        version = body.get('expected_version')
+        if type(version) is not int or version < 1:
+            raise DomainError('请刷新表清单后重试')
+        return catalog.remove_source_table(source_id, table_id, version, actor)
+
+    @router.delete('/{source_id}')
+    def remove_source(source_id: str, request: Request, body: dict):
+        actor = connector_writer(request)
+        source_exists(source_id)
+        version = body.get('expected_version')
+        if type(version) is not int or version < 0:
+            raise DomainError('请刷新数据源列表后重试')
+        return catalog.remove_source(source_id, version, actor)
 
     def scan_source(source_id, actor):
         source = source_exists(source_id)
@@ -361,9 +412,9 @@ def create_router(runtime, identity):
         adapters = {**getattr(runtime.engine, 'adapters', {}), **catalog.sources.adapters()}
         adapter = adapters.get(source_id)
         if source.get('bundle_schema'):
-            adapter = SQLiteSource(catalog.sources.resolve_path(source['path']))
+            adapter = SQLiteSource(catalog.sources.resolve_path(source['path']), catalog.hidden_tables(source_id))
         if source_id in {'his','lis','pacs','iot'}:
-            adapter = SQLiteSource(catalog.sources.root/(source_id+'.db'))
+            adapter = SQLiteSource(catalog.sources.root/(source_id+'.db'), catalog.hidden_tables(source_id))
         if adapter is None:
             raise DomainError('该来源暂不能通过这个入口扫描', 409)
         try:
@@ -384,9 +435,42 @@ def create_router(runtime, identity):
         return {'state':'ready'}
 
     @router.post('/user-field-changes/check')
-    def check_user_field_changes(request: Request):
-        connector_writer(request)
-        return runtime.field_changes.check_now()
+    async def check_user_field_changes(request: Request):
+        actor = connector_writer(request)
+        current = identity.principal(request)
+        sources = inventory(runtime, current)['items']
+        capacity = asyncio.Semaphore(3)
+
+        async def scan(item):
+            result = {'id':item['id'], 'name':item['name']}
+            async with capacity:
+                try:
+                    if item['kind'] == 'cloud':
+                        source_exists(item['id'])
+                        registration = catalog.store.require('external_registration',item['id'])
+                        tables = sorted(set(registration['table_ids']) - catalog.hidden_tables(item['id']))
+                        answer = (await run_in_threadpool(runtime.external_governance.scan_registered,
+                                                         registration, tables, actor) if tables else None)
+                        if answer is None:
+                            return {**result, 'state':'skipped',
+                                    'error':'云盘需要来源账户的有效监测连接' if tables else '已无接入表'}
+                        if answer['failed']:
+                            return {**result, 'state':'failed', 'error':'部分云盘表无法读取，已保留上次数据'}
+                        return {**result, 'state':'ready'}
+                    if not item['can_scan']:
+                        return {**result, 'state':'skipped', 'error':'逻辑表由上游来源更新'}
+                    state = await run_in_threadpool(scan_source, item['id'], actor)
+                    return {**result, **state}
+                except DomainError as error:
+                    return {**result, 'state':'failed', 'error':str(error)}
+                except Exception as error:
+                    LOG.warning('Source scan failed for %s (%s)', item['id'], type(error).__name__)
+                    return {**result, 'state':'failed', 'error':'未能读取来源新版'}
+
+        before = runtime.field_changes.notification_revision()
+        results = await asyncio.gather(*(scan(item) for item in sources))
+        comparison = await run_in_threadpool(runtime.field_changes.check_now)
+        return {**comparison, 'results':results, 'new_alerts':runtime.field_changes.count_since(before)}
 
     @router.get('/{source_id}/changes')
     def changes(source_id: str, request: Request):

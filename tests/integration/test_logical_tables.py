@@ -87,6 +87,24 @@ class LogicalTablesTest(unittest.TestCase):
         error = self.client.post(PATH+'/preview',headers=ADMIN,json=request)
         self.assertEqual(error.status_code,409,error.text)
 
+    def test_data_sources_removal_retires_workbench_table(self):
+        raw = next(field for field in self.m.catalog.objects(kind='field') if field['name']=='value')
+        published = self.post(PATH+'/publish', {'name':'观测逻辑表',
+                              'columns':[{'source':raw['id'],'label':'观测值'}]})
+        tables_path = '/api/management/data-sources/logical-workbench/tables'
+        response = self.client.get(tables_path, headers=ADMIN)
+        self.assertEqual(response.status_code, 200, response.text)
+        item, = response.json()['items']
+        self.assertEqual(item['id'], published['id'])
+        response = self.client.request('DELETE', tables_path+'/'+item['id'], headers=ADMIN,
+                                       json={'expected_version':item['version']})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['table_count'], 0)
+        self.assertEqual(self.m.store.require(DESIGN, item['id'])['status'], 'retired')
+        self.assertEqual(self.m.store.require('object', published['columns'][0]['id'])['status'], 'deleted')
+        self.assertEqual(self.m.store.require('object', raw['id'])['status'], 'active')
+        self.assertEqual(self.client.get(tables_path, headers=ADMIN).json()['items'], [])
+
     def test_derived_input_is_live_and_rejects_cycles(self):
         raw = next(field for field in self.m.catalog.objects(kind='field') if field['name']=='value')
         first = self.post(PATH+'/publish',{'name':'观测层',

@@ -5,6 +5,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from management.catalog.field_changes import FieldChangeMonitor, SHANGHAI
 from management.catalog.service import Catalog
@@ -36,7 +37,7 @@ class FieldChangeMonitorTest(unittest.TestCase):
     def _scan(self):
         self.catalog.scan_engine(self.runtime.engine)
 
-    def test_daily_check_orders_at_nine_and_deduplicates_across_restart(self):
+    def test_scan_alert_is_immediate_and_daily_check_deduplicates_across_restart(self):
         self._scan()
         earlier = self.first_check - timedelta(minutes=6)
         self.assertFalse(self.monitor.check_due(earlier))
@@ -44,9 +45,10 @@ class FieldChangeMonitorTest(unittest.TestCase):
         self.assertTrue(self.monitor.check_due(self.first_check))
         self.assertEqual(self.monitor.recent(self.first_check), [])
         self._replace_table('stable TEXT, converted TEXT, extra REAL')
-        self._scan()
         check = self.first_check + timedelta(days=1)
-        self.assertTrue(self.monitor.check_due(check))
+        with patch('management.catalog.field_changes.datetime', wraps=datetime) as clock:
+            clock.now.return_value = check
+            self._scan()
         alert, = self.monitor.recent(check)
         self.assertTrue(alert['id'].startswith('FIELDCHANGE-'))
         self.assertEqual(alert['table_id'], self.catalog.objects(kind='table', status='active')[0]['id'])
@@ -58,6 +60,8 @@ class FieldChangeMonitorTest(unittest.TestCase):
             'extra': ('added', None, 'REAL'),
             'missing': ('removed', 'TEXT', None),
         })
+        self.assertTrue(self.monitor.check_due(check))
+        self.assertEqual(self.monitor.recent(check), [alert])
 
         restarted = FieldChangeMonitor(self.runtime)
         self.assertFalse(restarted.check_due(check + timedelta(hours=2)))

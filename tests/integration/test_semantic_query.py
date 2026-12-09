@@ -511,6 +511,55 @@ class SemanticQueryTest(PortalTest):
             self.assertNotIn('job_id',retried)
             self.assertEqual(retried['service_versions'][SEARCH], adjusted['version'])
 
+    def test_removed_openalex_tables_disable_dependent_services_and_stay_out_of_sync(self):
+        from management.catalog.openalex import DETAIL, SEARCH, STATS
+
+        connector = self.runtime.openalex
+        headers = {'X-Demo-Role':'platform'}
+        base = '/api/management/data-sources'
+        table_path = base+'/openalex/tables'
+        work = {'id':'https://openalex.org/W101', 'display_name':'First fixture',
+                'publication_year':2026, 'publication_date':'2026-02-01', 'cited_by_count':7}
+        with patch.object(connector, '_request_page', return_value={'results':[work]}):
+            connector.refresh()
+        self.assertEqual(connector.invoke(SEARCH, {})['count'], 1)
+        self.assertEqual(connector.invoke(STATS, {})['items'][0]['citation_count'], 7)
+        listed = self.client.get(table_path,headers=headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        topics = next(table for table in listed.json()['items'] if table['name'] == 'openalex_topics')
+        removed = self.client.request('DELETE',table_path+'/'+topics['id'],headers=headers,
+                                      json={'expected_version':topics['version']})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        for service, params in [(SEARCH, {}), (DETAIL, {'identifier':'W101'})]:
+            with self.assertRaises(DomainError) as blocked:
+                connector.invoke(service, params)
+            self.assertEqual(blocked.exception.status, 409)
+        services = self.client.get('/api/portal/services',headers=headers)
+        self.assertEqual(services.status_code, 200, services.text)
+        tools = {tool['id'] for tool in services.json()['query_tools']}
+        self.assertNotIn(SEARCH, tools)
+        self.assertIn(STATS, tools)
+
+        updated = {**work, 'cited_by_count':12}
+        with patch.object(connector, '_request_page', return_value={'results':[updated]}):
+            connector.refresh()
+        self.assertEqual(connector.invoke(STATS, {})['items'][0]['citation_count'], 12)
+        self.assertNotIn('openalex_topics', connector.status()['logical_tables'])
+        self.assertNotIn('openalex_topics', {table['name'] for table in self.client.get(table_path,headers=headers).json()['items']})
+
+        source = next(item for item in self.client.get(base,headers=headers).json()['items'] if item['id'] == 'openalex')
+        removed = self.client.request('DELETE',base+'/openalex',headers=headers,json={'expected_version':source['version']})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        with patch.object(connector, '_request_page') as fetch:
+            self.assertEqual(connector.refresh(), 0)
+            fetch.assert_not_called()
+        with self.assertRaises(DomainError) as blocked:
+            connector.invoke(STATS, {})
+        self.assertEqual(blocked.exception.status, 409)
+        self.assertEqual(connector.status()['state'], 'removed')
+        with closing(SQLiteSource(connector.path).connection()) as db:
+            self.assertEqual(db.execute('SELECT cited_by_count FROM openalex_works').fetchall(), [(12,)])
+
     def test_openalex_yearly_service_normalizes_model_arguments(self):
         from management.catalog.openalex import SEARCH, STATS
 

@@ -6,7 +6,7 @@
   <title>数据源管理 · 灵织数据编织平台</title><link rel="icon" type="image/svg+xml" href="/static/shared/lingzhi-mark.svg?v=2">
   <link rel="stylesheet" href="/static/workspace.css">
   <link rel="stylesheet" href="/static/shared/platform-shell.css">
-  <link rel="stylesheet" href="/static/management/data-sources.css?v=0.1.119">
+  <link rel="stylesheet" href="/static/management/data-sources.css?v=0.1.122">
   <script src="/static/shared/platform-shell.js?v=0.1.91" defer></script>
 </head>
 <body class="mf-app">
@@ -21,11 +21,16 @@
             <p>接入数据库、公开数据和文件，查看连接及目录状态。</p>
           </div>
           <div class="sources-heading-actions">
-            <button type="button" class="mf-button" id="checkUserChanges" hidden>检查用户页变化</button>
+            <button type="button" class="mf-button" id="checkUserChanges" hidden>扫描全部数据源</button>
+            <button type="button" class="mf-button" id="manageSourceTables" hidden>管理接入表</button>
             <button type="button" class="mf-button mf-button-primary source-add" id="sourceAdd" hidden>添加数据源</button>
           </div>
         </header>
         <p id="sourceMessage" role="status" class="source-message" hidden></p>
+        <details id="sourceScanResults" class="source-scan-results" hidden>
+          <summary>各来源扫描结果</summary>
+          <ul></ul>
+        </details>
         <div id="sourceMetrics" class="source-metrics" aria-label="数据源概况"></div>
         <section class="source-panel" aria-labelledby="sourceListTitle">
           <div class="source-panel-heading">
@@ -40,6 +45,7 @@
             <select id="sourceStatus" aria-label="筛选来源状态">
               <option value="">全部状态</option>
               <option value="ready">可连接</option>
+              <option value="empty">范围内无数据表</option>
               <option value="metadata">仅目录</option>
               <option value="pending">待配置</option>
               <option value="failed">连接异常</option>
@@ -74,6 +80,6 @@
       </div>
     </main>
   </div>
-  <script type="module" src="/static/management/data-sources.js?v=0.1.120"></script>
+  <script type="module" src="/static/management/data-sources.js?v=0.1.126"></script>
 </body>
 </html>

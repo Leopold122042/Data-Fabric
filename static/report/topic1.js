@@ -3,6 +3,7 @@ import {mountGalaxySky} from './galaxy-sky.js?v=0.1.90';
 import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.94';
 import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.94';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
+import {watchFieldChanges} from '/static/shared/field-change-updates.js?v=1';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -30,7 +31,7 @@ function sourceLabel(table) {
 }
 const sessions = new WeakMap();
 const graphLoads = new WeakMap();
-const changeLabels = {added: '新增', removed: '已移除', type_changed: '类型变更'};
+const changeLabels = {added: '新增', removed: '已移除', renamed: '字段改名', type_changed: '类型变更', definition_changed: '字段口径变更'};
 const historyWindow = 7 * 24 * 60 * 60 * 1000;
 const changeDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
@@ -44,13 +45,10 @@ async function readGraphJSON(path, signal) {
   return response.json();
 }
 
-function nextCheckTime(status, now = Date.now()) {
-  const scheduled = Date.parse(status.next_check_at);
-  if (Number.isFinite(scheduled)) return scheduled > now ? scheduled : now + 30_000;
-  const next = new Date(now);
-  next.setUTCHours(1, 0, 0, 0); // 09:00 Asia/Shanghai
-  if (+next <= now) next.setUTCDate(next.getUTCDate() + 1);
-  return +next;
+function changeLabel(field) {
+  if (!field) return '';
+  const label = field.pending_review && field.kind === 'removed' ? '移除' : changeLabels[field.kind];
+  return field.pending_review ? '待发布 · ' + label : label;
 }
 
 const medicalSources = new Set(['his', 'lis', 'pacs', 'iot', 'emr', 'SRC-CLINICAL-OPERATIONS']);
@@ -113,7 +111,7 @@ export async function renderKnowledgeGraph(host) {
     previous?.controller.abort();
     previous?.observer?.disconnect();
     sessions.set(host, session);
-    mountGraph(host, session, [...tableMap.values()], relations, catalog.field_changes, catalog.field_change_status);
+    mountGraph(host, session, [...tableMap.values()], relations, catalog.field_changes);
   } catch (error) {
     if (load.signal.aborted) return false;
     if (previous && !previous.controller.signal.aborted) return false;
@@ -132,7 +130,7 @@ function sourceRank(source) {
   return index < 0 ? sourceOrder.length : index;
 }
 
-function mountGraph(host, session, tables, relations, changes = [], checkStatus = {}) {
+function mountGraph(host, session, tables, relations, changes = []) {
   const preferred = tables.find(table => table.source === 'his' && table.shortName === 'patient');
   const linked = new URLSearchParams(location.search);
   const view = session.view;
@@ -238,7 +236,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     t.name, t.physical_name, ...t.fields.flatMap(f => [f.name, f.label, f.definition])].join(' ').toLowerCase()]));
   let lastFocus, lastInspector, lastWidth, lastHeight;
   let resizeFrame = 0;
-  let expiryTimer = 0, refreshTimer = 0;
+  let expiryTimer = 0;
   let activeByTable = new Map();
 
   session.readView = () => ({...state, tableId: state.table?.id, search: search.value});
@@ -262,32 +260,20 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     if (redraw) draw(false);
   }
 
-  function scheduleRefresh(at = nextCheckTime(checkStatus) + 5_000, retryUntil = at + 5 * 60_000) {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => refreshChanges(retryUntil), Math.max(1, at - Date.now()));
-  }
-
-  async function refreshChanges(retryUntil) {
-    try {
-      const update = await readGraphJSON('/api/portal/field-changes', signal);
-      const next = update.field_changes || [];
-      const known = new Set(changes.map(event => event.id));
-      if (next.some(event => !known.has(event.id))) {
-        // A fresh catalog is needed to render any newly added or removed fields.
-        if (await renderKnowledgeGraph(host)) return;
-        throw new Error('星图暂时无法刷新');
-      }
-      const status = update.field_change_status || {};
-      const waitingForCheck = status.last_checked_at === checkStatus.last_checked_at;
+  async function refreshChanges() {
+    if (signal.aborted || graphLoads.has(host)) return;
+    const update = await readGraphJSON('/api/portal/field-changes', signal);
+    if (signal.aborted || graphLoads.has(host)) return;
+    const next = update.field_changes || [];
+    const knownPublished = new Set(changes.filter(event => !event.pending_review).map(event => event.id));
+    if (next.some(event => !event.pending_review && !knownPublished.has(event.id))) {
+      // Read the published catalog before displaying newly available fields.
+      await renderKnowledgeGraph(host);
+      return;
+    }
+    if (JSON.stringify(next) !== JSON.stringify(changes)) {
       changes = next;
-      checkStatus = status;
       updateHighlights();
-      if (waitingForCheck && Date.now() < retryUntil) scheduleRefresh(Date.now() + 30_000, retryUntil);
-      else scheduleRefresh();
-    } catch {
-      if (signal.aborted) return;
-      if (Date.now() < retryUntil) scheduleRefresh(Date.now() + 60_000, retryUntil);
-      else scheduleRefresh();
     }
   }
 
@@ -367,7 +353,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
           ry: Math.min(h * .46, w * .29), hue: group.hue, tilt});
         group.tables.forEach((t, index) => nodes.push(tableStar(t,
           {...points[index], cluster: group.id, x: x + points[index].x, y: y + points[index].y}, labelWidth,
-          {hasChange: activeByTable.has(t.id)})));
+          {alerts: activeByTable.get(t.id)})));
       });
       countText = `${groups.size} 个星系 · ${matched.length} 张逻辑表`;
       legend = '<span><i class="kg-legend-star"></i>逻辑表</span><span>星芒大小随字段数量变化</span>';
@@ -394,16 +380,17 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
       const linkedChange = changes.find(event => event.table_id === table.id && event.id === state.changeId);
       const history = linkedChange && !active.includes(linkedChange) ? [linkedChange, ...active] : active;
       const changedFields = new Map([...active].reverse().flatMap(event => event.fields
-        .filter(field => field.kind !== 'removed').map(field => [field.field_id, field])));
-      nodes = [tableStar(table, layout.center, layout.core.width, {core: true, hasChange: active.length > 0}),
+        .filter(field => field.field_id && (field.kind !== 'removed' || event.pending_review))
+        .map(field => [field.field_id, {...field, pending_review: event.pending_review}])));
+      nodes = [tableStar(table, layout.center, layout.core.width, {core: true, alerts: active}),
         ...table.fields.map((field, index) => ({...layout.fields[index], key: `f:${table.index}:${index}`,
           field: true, index, hue: table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
           label: field.label || field.name,
           caption: session.lingzhi && field.label && field.label !== field.name ? field.name : '',
           description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
-          changeLabel: changeLabels[changedFields.get(field.id)?.kind], selected: field.id === fieldId})),
+          changeLabel: changeLabel(changedFields.get(field.id)), selected: field.id === fieldId})),
         ...neighbours.map(([t, links], i) => {
-          const star = tableStar(t, layout.points[i], layout.labelWidth, {hasChange: activeByTable.has(t.id)});
+          const star = tableStar(t, layout.points[i], layout.labelWidth, {alerts: activeByTable.get(t.id)});
           const names = [...new Set(links.map(link => link.label))];
           star.caption = names.length === 1 ? names[0] : names.length + ' 组关联';
           star.description += ' · ' + names.join('、');
@@ -431,7 +418,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
       caption = neighbours.length ? `<div class="kg-relations-divider" style="top:${layout.relationTop}px"><span>关联表</span></div>` : '';
       countText = `${table.fields.length} 个字段 · ${neighbours.length} 张关联表`;
       legend = '<span><i class="kg-member-key"></i>字段归属</span><span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>';
-      const inspectorKey = JSON.stringify([table.id, fieldId, state.filter, active.map(event => event.id), linkedChange?.id]);
+      const inspectorKey = JSON.stringify([table.id, fieldId, state.filter, history]);
       if (lastInspector !== inspectorKey) {
         const sameTable = aside.dataset.table === table.id;
         const oldScroll = sameTable ? aside.scrollTop : 0;
@@ -452,7 +439,7 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
     stars.draw(nodes, previous, origin, motion);
     panel.querySelector('.kg-counts').textContent = countText;
     panel.querySelector('.kg-legend').innerHTML = legend + (nodes.some(node => node.changeLabel)
-      ? '<span><i class="kg-change-key"></i>24 小时内发现字段变化</span>' : '');
+      ? '<span><i class="kg-change-key"></i>24 小时内发现表或字段变化</span>' : '');
     lastFocus = focus ? table.id : null;
   }
 
@@ -548,21 +535,23 @@ function mountGraph(host, session, tables, relations, changes = [], checkStatus 
   window.addEventListener('resize', queueResize, {signal});
   signal.addEventListener('abort', () => {
     cancelAnimationFrame(resizeFrame);
-    clearTimeout(refreshTimer);
     clearTimeout(expiryTimer);
   }, {once: true});
   setFilters(view);
   relationFilter.value = state.filter;
   updateHighlights(false);
-  scheduleRefresh();
+  watchFieldChanges(refreshChanges, {signal});
   if (view?.paused) motionButton.click();
   draw(false);
 }
 
-function tableStar(table, point, width, {core = false, hasChange = false} = {}) {
+function tableStar(table, point, width, {core = false, alerts = []} = {}) {
+  const tableRename = alerts.some(event => event.table_renamed);
+  const fieldChange = alerts.some(event => event.fields?.length);
   return {...point, width, key: 't:' + table.index, index: table.index, core,
     size: table.starSize + (core ? 26 : 0), label: table.display, hue: table.galaxy.hue,
-    caption: core ? sourceLabel(table) : '', changeLabel: hasChange ? '字段有变化' : '',
+    caption: core ? sourceLabel(table) : '',
+    changeLabel: tableRename ? (fieldChange ? '表名与字段有变化' : '表名变更') : fieldChange ? '字段有变化' : '',
     description: `${table.display} · ${sourceLabel(table)} · ${table.fields.length} 个字段`};
 }
 
@@ -581,11 +570,15 @@ function neighboursFor(relations, visible, table, fieldId) {
 
 function changeHistory(events, active) {
   return events.map(event => `<section class="kg-change-history${active.includes(event) ? ' is-current' : ''}">
-    <h4>${active.includes(event) ? '字段变更' : '历史字段变更'}</h4>
+    <h4>${active.includes(event) ? '目录变更' : '历史目录变更'}${event.pending_review ? ' · 待发布' : ''}</h4>
     <time datetime="${esc(event.detected_at)}">${esc(changeDate.format(Date.parse(event.detected_at)))}</time>
-    <ul>${event.fields.map(field => {
-      const types = [field.before_type, field.after_type].filter(value => value != null).join(' → ');
-      return `<li><b>${esc(field.name)}</b><span>${esc(changeLabels[field.kind])}</span>${types ? `<small>${esc(types)}</small>` : ''}</li>`;
+    <ul>${event.table_renamed ? `<li><b>${esc(event.table_renamed.before)} → ${esc(event.table_renamed.after)}</b><span>表名变更</span></li>` : ''}${event.fields.map(field => {
+      const types = field.before_type === field.after_type ? '' :
+        [field.before_type, field.after_type].filter(value => value != null).join(' → ');
+      const label = event.pending_review && field.kind === 'removed' ? '移除' : changeLabels[field.kind];
+      const name = field.kind === 'renamed' && field.before_name && field.after_name ?
+        field.before_name + ' → ' + field.after_name : field.name;
+      return `<li><b>${esc(name)}</b><span>${esc(label)}</span>${types ? `<small>${esc(types)}</small>` : ''}</li>`;
     }).join('')}</ul></section>`).join('');
 }
 
@@ -607,7 +600,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
       <small>${esc(item.definition || '字段含义待补充')}</small>
       <span class="kg-field-status ${item.status === 'confirmed' ? 'confirmed' : ''}">
         ${count ? count + ' 组关联 · ' : ''}${item.status === 'confirmed' ? '已确认定义' : '定义待确认'}
-      </span>${change ? `<span class="kg-field-change-label">${esc(changeLabels[change.kind])}</span>` : ''}</button>`;
+      </span>${change ? `<span class="kg-field-change-label">${esc(changeLabel(change))}</span>` : ''}</button>`;
   }).join('');
   const selected = field ? links.filter(link => link.members.some(member => member.table.id === table.id && member.field.id === fieldId)) : links;
   const details = selected.map(relation => {

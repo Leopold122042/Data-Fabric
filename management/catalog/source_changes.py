@@ -54,7 +54,7 @@ def structural_fields(table):
             for field in details}
 
 
-def diff_tables(before, after):
+def diff_tables(before, after, *, field_renames=None, table_renames=None):
     output = []
     for name in sorted(before.keys() | after.keys()):
         previous, current = before.get(name), after.get(name)
@@ -65,20 +65,31 @@ def diff_tables(before, after):
                            'before_rows': (previous or {}).get('rows'), 'after_rows': (current or {}).get('rows')})
             continue
         old_fields, new_fields = structural_fields(previous), structural_fields(current)
+        renamed = {new:old for old,new in (field_renames or {}).get(name, {}).items()
+                   if old in old_fields and old not in new_fields and new in new_fields and new not in old_fields}
         fields = []
-        for field in sorted(old_fields.keys() | new_fields.keys()):
-            old, new = old_fields.get(field), new_fields.get(field)
+        for field in sorted((old_fields.keys() | new_fields.keys()) - set(renamed.values())):
+            old_name = renamed.get(field, field)
+            old, new = old_fields.get(old_name), new_fields.get(field)
             if old is None or new is None:
                 changes = ['added' if old is None else 'removed']
             else:
                 changes = [key for key in ('type', 'unit', 'description', 'key')
                            if (old[key].casefold() != new[key].casefold() if key == 'type' else old[key] != new[key])]
+            if old_name != field:
+                changes.insert(0, 'renamed')
             if changes:
-                fields.append({'name': field, 'kinds': changes, 'before': old, 'after': new})
+                fields.append({'name': field, 'kinds': changes, 'before': old, 'after': new,
+                               **({'before_name':old_name} if old_name != field else {})})
         rows = row_delta(previous, current, fields)
-        if fields or rows:
+        old_label, new_label = previous.get('logical_label', name), current.get('logical_label', name)
+        rename = (table_renames or {}).get(name)
+        if not rename and old_label != new_label:
+            rename = {'before':old_label, 'after':new_label}
+        if fields or rows or rename:
             output.append({'table': name, 'label': current.get('logical_label', name), 'kind': 'changed_table',
                            'fields': fields, 'rows': rows,
+                           **({'table_renamed':rename} if rename else {}),
                            'before_rows': previous.get('rows'), 'after_rows': current.get('rows')})
     return output
 
@@ -134,7 +145,8 @@ class SourceChanges:
             if not update:
                 continue
             fields = {field['name'] for field in update['fields'] if field['kinds'] != ['added']}
-            if (obj['kind'] == 'table' and (update['kind'] == 'removed_table' or fields)
+            if (update['kind'] == 'removed_table'
+                    or obj['kind'] == 'table' and fields
                     or obj['kind'] == 'field' and obj['name'] in fields):
                 targets.add(obj['id'])
         graph = {}
@@ -160,7 +172,8 @@ class SourceChanges:
                 result.append({'id': oid, 'kind': 'view', 'name': oid})
         return result
 
-    def observe(self, source_id, tables, *, revision=None, status='published', origin=None, commit=None):
+    def observe(self, source_id, tables, *, revision=None, status='published', origin=None, commit=None,
+                field_renames=None, table_renames=None):
         with self.store.atomic(), self.store.connection() as db:
             previous = self.baseline(source_id, db)
             old = json.loads(previous['snapshot']) if previous else None
@@ -173,15 +186,32 @@ class SourceChanges:
                         and entry.get('rows') == before.get('rows')):
                     observed[name]['content'] = before['content']
             content = json.dumps(observed, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-            if previous and content == previous['snapshot'] and revision == previous['revision']:
+            if previous and content == previous['snapshot'] and revision == previous['revision'] and not table_renames:
                 return None
-            changes = diff_tables(old, observed) if old is not None else []
+            changes = diff_tables(old, observed, field_renames=field_renames,
+                                  table_renames=table_renames) if old is not None else []
             result = self.add(source_id, status, changes, revision, origin, commit=commit) if changes else None
             db.execute('''INSERT INTO source_change_baseline (environment,source_id,snapshot,revision)
                 VALUES (?,?,?,?) ON CONFLICT(environment,source_id) DO UPDATE SET
                 snapshot=excluded.snapshot,revision=excluded.revision''',
                 (self.store.environment, source_id, content, revision))
             return result
+
+    def remove_tables(self, source_id, tables, *, actor, revision=None, origin=None, entire_source=False):
+        with self.store.atomic(), self.store.connection() as db:
+            if entire_source:
+                db.execute('DELETE FROM source_change_baseline WHERE environment=? AND source_id=?',
+                           (self.store.environment, source_id))
+            elif prior := self.baseline(source_id, db):
+                snapshot = json.loads(prior['snapshot'])
+                if snapshot.keys() & tables.keys():
+                    for name in tables:
+                        snapshot.pop(name, None)
+                    db.execute('UPDATE source_change_baseline SET snapshot=? WHERE environment=? AND source_id=?',
+                               (json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
+                                self.store.environment, source_id))
+            if tables:
+                return self.add(source_id, 'removed', diff_tables(tables, {}), revision, origin, actor=actor)
 
     def add(self, source_id, status, changes, revision, origin=None, *, actor='system', rules=None, commit=None):
         with self.store.atomic(), self.store.connection() as db:

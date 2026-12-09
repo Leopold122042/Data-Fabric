@@ -260,6 +260,8 @@ class OpenAlex:
         return payload
 
     def refresh(self):
+        if self.catalog.source_removed(SOURCE):
+            return 0
         started = datetime.now(timezone.utc).isoformat(timespec='seconds')
         with self.status_lock:
             self._status = {'state': 'syncing', 'started_at': started, 'last_error': None}
@@ -279,28 +281,11 @@ class OpenAlex:
             for work in works:
                 for table, records in _mapping(work, synced).items():
                     rows[table].extend(records)
-            with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
-                db.execute('BEGIN IMMEDIATE')
-                for table, fields in TABLES.items():
-                    db.execute('DROP TABLE IF EXISTS "' + table + '"')
-                    columns = ', '.join('"' + name + '" ' + dtype for name, (dtype, _) in fields.items())
-                    db.execute('CREATE TABLE "' + table + '" (' + columns + ')')
-                    if table == 'openalex_yearly':
-                        continue
-                    placeholders = ', '.join('?' for _ in fields)
-                    names = ', '.join('"' + name + '"' for name in fields)
-                    db.executemany('INSERT OR REPLACE INTO "' + table + '" (' + names + ') VALUES (' + placeholders + ')', rows[table])
-                db.execute('INSERT INTO openalex_yearly '
-                           'SELECT publication_year, COUNT(*), COALESCE(SUM(cited_by_count), 0), ? '
-                           'FROM openalex_works WHERE publication_year IS NOT NULL GROUP BY publication_year', (synced,))
-                db.execute('CREATE TABLE IF NOT EXISTS _openalex_sync (synced_at TEXT, source_filter TEXT)')
-                sync_columns = {row[1] for row in db.execute('PRAGMA table_info(_openalex_sync)')}
-                if 'record_count' not in sync_columns:
-                    db.execute('ALTER TABLE _openalex_sync ADD COLUMN record_count INTEGER')
-                db.execute('DELETE FROM _openalex_sync')
-                db.execute('INSERT INTO _openalex_sync (synced_at, source_filter, record_count) VALUES (?, ?, ?)',
-                           (synced, self.filters, len(works)))
-            self.register()
+            with self.catalog.store.atomic():
+                if self.catalog.source_removed(SOURCE):
+                    return 0
+                self._write_snapshot(rows, synced, len(works))
+                self.register()
             result = {'state': 'ready', 'last_success_at': synced, 'record_count': len(works),
                       'last_error': None}
             with self.status_lock:
@@ -321,6 +306,29 @@ class OpenAlex:
             message = 'OpenAlex sync failed (%s)' % type(exc).__name__
             self._failed(message)
             raise
+
+    def _write_snapshot(self, rows, synced, count):
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            for table, fields in TABLES.items():
+                db.execute('DROP TABLE IF EXISTS "' + table + '"')
+                columns = ', '.join('"' + name + '" ' + dtype for name, (dtype, _) in fields.items())
+                db.execute('CREATE TABLE "' + table + '" (' + columns + ')')
+                if table == 'openalex_yearly':
+                    continue
+                placeholders = ', '.join('?' for _ in fields)
+                names = ', '.join('"' + name + '"' for name in fields)
+                db.executemany('INSERT OR REPLACE INTO "' + table + '" (' + names + ') VALUES (' + placeholders + ')', rows[table])
+            db.execute('INSERT INTO openalex_yearly '
+                       'SELECT publication_year, COUNT(*), COALESCE(SUM(cited_by_count), 0), ? '
+                       'FROM openalex_works WHERE publication_year IS NOT NULL GROUP BY publication_year', (synced,))
+            db.execute('CREATE TABLE IF NOT EXISTS _openalex_sync (synced_at TEXT, source_filter TEXT)')
+            sync_columns = {row[1] for row in db.execute('PRAGMA table_info(_openalex_sync)')}
+            if 'record_count' not in sync_columns:
+                db.execute('ALTER TABLE _openalex_sync ADD COLUMN record_count INTEGER')
+            db.execute('DELETE FROM _openalex_sync')
+            db.execute('INSERT INTO _openalex_sync (synced_at, source_filter, record_count) VALUES (?, ?, ?)',
+                       (synced, self.filters, count))
 
     def _failed(self, message):
         self.log.warning('%s', message)
@@ -358,8 +366,11 @@ class OpenAlex:
     def register(self):
         from management.catalog.source_changes import content_key
 
+        if self.catalog.source_removed(SOURCE):
+            return
         store = self.catalog.store
-        snapshot = OpenAlexSource(self.path, ['_openalex_sync']).snapshot(content_key=content_key(store))
+        excluded = self.catalog.hidden_tables(SOURCE) | {'_openalex_sync'}
+        snapshot = OpenAlexSource(self.path, excluded).snapshot(content_key=content_key(store))
         observed = snapshot['tables']
         snapshot['tables'] = {name:{key:value for key,value in item.items() if key!='content'}
                               for name,item in observed.items()}
@@ -373,10 +384,11 @@ class OpenAlex:
         self.catalog.record_scan(SOURCE, {'status':'success','tables':snapshot['tables']}, observed=observed)
         objects = self.catalog.objects(source_id=SOURCE, status='active')
         self._define_fields(objects)
+        active_tables = {obj['table']:obj['id'] for obj in objects if obj['kind'] == 'table'}
         for sid, (name, description, params, tables) in SERVICES.items():
+            if not set(tables) <= active_tables.keys():
+                continue
             existing = store.get('service', sid)
-            source_objects = [obj['id'] for obj in objects
-                              if obj['kind'] == 'table' and obj['table'] in tables]
             if existing:
                 old_params = existing.get('params') or []
                 missing = [param for param in params if param['k'] not in {item['k'] for item in old_params}]
@@ -385,7 +397,7 @@ class OpenAlex:
                                existing['version'], 'openalex-connector', '补充发表年份范围参数')
                 continue
             store.save('service', sid, {'name': name, 'desc': description, 'description': description,
-                'params': params, 'source_objects': source_objects, 'handler_id': sid,
+                'params': params, 'source_objects': sorted(active_tables[table] for table in tables), 'handler_id': sid,
                 'service_type': 'metric' if sid == STATS else 'query', 'lifecycle': 'published',
                 'visibility': 'public', 'provider': 'openalex', 'update_period': '每日自动同步',
                 'tags': ['OpenAlex', '医学与健康科学', '公开元数据']}, 0,
@@ -419,7 +431,9 @@ class OpenAlex:
                   'state': memory.get('state', 'pending'), 'last_error': memory.get('last_error'),
                   'sync_interval_seconds': self.interval, 'max_records': self.max_records,
                   'scope': '医学与健康科学（OpenAlex Medicine field 27）',
-                  'logical_tables': list(TABLES)}
+                  'logical_tables': list(self.catalog.visible_source_tables(SOURCE, TABLES))}
+        if self.catalog.source_removed(SOURCE):
+            return {**status, 'state': 'removed', 'last_error': None}
         if self.path.is_file():
             try:
                 with closing(SQLiteSource(self.path).connection()) as db:
@@ -434,11 +448,16 @@ class OpenAlex:
                 pass
         return status
 
-    def invoke(self, sid, params):
-        params = validate_params(sid, params)
+    def _service_connection(self, sid):
+        if self.catalog.source_removed(SOURCE) or self.catalog.hidden_tables(SOURCE).intersection(SERVICES[sid][3]):
+            raise DomainError('OpenAlex 服务引用的表已从平台目录移除', 409)
         if not self.path.is_file():
             raise DomainError('OpenAlex 正在首次同步，请稍后重试', 503)
-        with closing(SQLiteSource(self.path).connection()) as db:
+        return SQLiteSource(self.path).connection()
+
+    def invoke(self, sid, params):
+        params = validate_params(sid, params)
+        with self.catalog.store.atomic(), closing(self._service_connection(sid)) as db:
             db.row_factory = sqlite3.Row
             status_row = db.execute('SELECT * FROM _openalex_sync LIMIT 1').fetchone()
             if status_row is None:

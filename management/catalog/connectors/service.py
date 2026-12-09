@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from management.catalog.connectors.files import discover_files
 from management.catalog.connectors.rest import discover_rest
 from management.catalog.connectors.sql import DRIVERS, SQLSource
+from management.catalog.service import SOURCE_SCOPE
 from management.catalog.source_uploads import _make_snapshot, observed_rows, refresh_public_query
 from management.catalog.source_changes import config_minutes, content_key
 from management.catalog.sources import SourceUnavailable
@@ -71,6 +72,14 @@ def validated_host(host, allow_local):
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def asset_alias(source_id, asset):
+    return 'src_' + re.sub('[^a-z0-9]', '_', source_id.casefold()) + '_' + fingerprint(asset)[:20]
+
+
+def visible_assets(assets, source_id, hidden):
+    return [asset for asset in assets if asset_alias(source_id, asset) not in hidden]
 
 
 def field_text(value, key, label, *, limit=256, required=True, strip=True):
@@ -347,8 +356,12 @@ class ConnectedSources:
 
     def commit(self, registration, discovered, physical, endpoint, actor, *, audited=None):
         source_id = registration['source_id']
-        stable = {asset:'src_' + re.sub('[^a-z0-9]', '_', source_id.casefold()) + '_' + fingerprint(asset)[:20]
-                  for asset in registration['selected_assets'] if asset in discovered['tables']}
+        scope = self.store.get(SOURCE_SCOPE, source_id) or {}
+        if scope.get('removed'):
+            raise DomainError('数据源已移除', 404)
+        stable = {asset:asset_alias(source_id, asset)
+                  for asset in visible_assets(registration['selected_assets'], source_id, self.catalog.hidden_tables(source_id))
+                  if asset in discovered['tables']}
         tables = {}
         for asset, alias in stable.items():
             entry = discovered['tables'][asset]
@@ -377,7 +390,11 @@ class ConnectedSources:
             registration = {**registration, 'selected_tables':list(tables)}
             with self.store.atomic():
                 current = self.store.get('source', source_id)
-                if (current or {}).get('version') != registration.get('version'):
+                current_scope = self.store.get(SOURCE_SCOPE, source_id) or {}
+                if current_scope.get('removed'):
+                    raise DomainError('数据源已移除', 404)
+                if ((current or {}).get('version') != registration.get('version')
+                        or current_scope.get('version') != scope.get('version')):
                     raise DomainError('来源配置已更新，请重新扫描', 409)
                 if not current or any(current.get(key) != value for key, value in registration.items()):
                     self.store.save('source', source_id, registration, (current or {}).get('version', 0), actor, '保存接入来源及版本')
@@ -414,6 +431,8 @@ class ConnectedSources:
 
     def status(self, source_id, state, *, observed=None, error=None, extra=None):
         with self.store.atomic():
+            if self.catalog.source_removed(source_id):
+                return
             old = self.store.get('connector_scan', source_id)
             self.store.save('connector_scan', source_id, {'status':state, 'last_attempt':time(),
                 'last_success_at':observed or (old or {}).get('last_success_at'), 'error':error,
@@ -421,6 +440,8 @@ class ConnectedSources:
                 (old or {}).get('version', 0), reason='更新连接器扫描状态')
 
     def refresh(self, source_id, actor, *, for_query=False):
+        if self.catalog.source_removed(source_id):
+            raise DomainError('数据源已移除', 404)
         registration = self.store.require('source', source_id)
         if not registration.get(MANAGED):
             raise DomainError('此来源未使用统一连接器', 404)
@@ -433,19 +454,25 @@ class ConnectedSources:
             raise DomainError('该来源正在扫描，请稍后重试', 409)
         try:
             registration=self.store.require('source',source_id)
+            if self.catalog.source_removed(source_id):
+                raise DomainError('数据源已移除', 404)
+            hidden = self.catalog.hidden_tables(source_id)
             endpoint, config = self.credentials(source_id)
             previous = (self.store.get('scan', source_id) or {}).get('tables', {})
             columns = next(iter(previous.values()), {}).get('column_details', ())
-            selected = None if registration.get('publish_all') and not for_query else registration['selected_assets']
+            selected = (None if registration.get('publish_all') and not for_query
+                        else visible_assets(registration['selected_assets'], source_id, hidden))
             discovered, physical = self.load(endpoint, config, selected, columns)
             if for_query and not set(selected)<=discovered['tables'].keys():
                 raise DomainError('源端已发布的表或文件发生变化，请重新扫描目录',409)
             if for_query:
                 discovered={**discovered,'tables':{asset:discovered['tables'][asset] for asset in selected}}
             if selected is None:
-                if len(discovered['tables']) > 100:
+                assets = sorted(visible_assets(discovered['tables'], source_id, hidden))
+                if len(assets) > 100:
                     raise DomainError('自动发布的表数量超过 100 张，请缩小登记范围', 422)
-                registration = {**registration, 'selected_assets':sorted(discovered['tables'])}
+                registration = {**registration, 'selected_assets':assets}
+                discovered = {**discovered, 'tables':{asset:discovered['tables'][asset] for asset in assets}}
             audited = None
             if config['kind'] in DRIVERS:
                 sql = SQLSource(endpoint, config)
@@ -496,7 +523,7 @@ class ConnectedSources:
             interval = registration.get('refresh_minutes', registration.get('refresh_hours', 0) * 60)
             if not registration.get(MANAGED) and not registration.get('origin'):
                 continue
-            if not interval:
+            if not interval or self.catalog.source_removed(registration['id']):
                 continue
             source_id = registration['id']
             current = self.store.get('connector_scan', source_id) or {}

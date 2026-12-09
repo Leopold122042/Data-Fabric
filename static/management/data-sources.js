@@ -1,5 +1,6 @@
 import {enterPage, readable, currentAccess, allowed} from '/static/shared/access.js?v=0.1.45';
 import {icon} from '/static/shared/icons.js';
+import {notifyFieldChanges} from '/static/shared/field-change-updates.js?v=1';
 
 const get = id => document.getElementById(id);
 const endpoint = '/api/management/data-sources';
@@ -16,7 +17,7 @@ const kinds = {
   sqlite: 'SQLite', csv: 'CSV', json: 'JSON', local: '服务器文件', upload: '上传文件',
   xls: 'Excel', xlsx: 'Excel', parquet: 'Parquet', github: 'GitHub 文件',
   doris: 'Doris', openalex: 'OpenAlex', cloud: '云盘',
-  synthetic: '演示数据', builtin: '内置来源',
+  synthetic: '演示数据', builtin: '内置来源', logical: '逻辑表',
   imaging: '远端影像目录',
   postgresql: 'PostgreSQL', mysql: 'MySQL / MariaDB', sqlserver: 'SQL Server', oracle: 'Oracle',
   s3: 'S3 / MinIO', sftp: 'SFTP', rest: '通用 REST API',
@@ -26,6 +27,8 @@ const routes = [
   {id: 'external', title: '外部数据源', icon: 'database', description: '接入数据库、对象存储、API、云盘和 GitHub'},
 ];
 const stepLabels = ['选择来源', '测试连接', '选表并预览', '发布到目录'];
+const scanStates = {ready: '已完成', queued: '已排队', running: '扫描中', failed: '扫描失败', skipped: '已跳过', review: '待发布', partial: '部分完成'};
+const scanInProgress = state => state === 'queued' || state === 'running';
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
 });
@@ -33,6 +36,8 @@ let inventory = {};
 let draft;
 let busy = false;
 let scanPoll;
+let inventoryRequest = 0;
+const queuedScans = new Set();
 const scanDrafts = new Map();
 const issuePages = new Map();
 const formatViews = new Map();
@@ -70,6 +75,11 @@ function setMessage(id, message, error = false) {
   target.classList.toggle('is-error', error);
 }
 
+function informScanResult(sourceId, state) {
+  if (scanInProgress(state)) queuedScans.add(sourceId);
+  else if (state !== 'failed' && state !== 'skipped') notifyFieldChanges();
+}
+
 async function request(path = '', options = {}) {
   const response = await fetch(endpoint + path, {
     credentials: 'same-origin', cache: 'no-store', ...options,
@@ -87,6 +97,12 @@ async function request(path = '', options = {}) {
 function post(path, payload) {
   return request(path, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+  });
+}
+
+function removeRegistration(path, version) {
+  return request(path, {
+    method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({expected_version: version}),
   });
 }
 
@@ -145,7 +161,7 @@ function renderInventory() {
     time.className = 'source-time';
     const note = element('td', item.detail || '—', 'source-detail');
     if (item.imaging) note.append(imagingProgress(item));
-    if (item.can_scan !== undefined) {
+    if (item.can_scan !== undefined || item.can_remove_tables || item.can_remove_source) {
       const actions = element('div', '', 'source-change-actions');
       if (item.can_scan) {
         const refresh = button('立即扫描', () => imagingAction(refresh, async () => {
@@ -156,14 +172,37 @@ function renderInventory() {
             await reloadInventory({keepMessage: true});
             throw error;
           }
+          informScanResult(item.id, result.state);
           setMessage('sourceMessage', result.state==='review'?'发现来源变化，打开变更记录即可复核。'
             :result.state==='queued'?'已加入扫描队列。':'扫描已完成。');
           await reloadInventory({keepMessage: true});
         }));
         actions.append(refresh);
       }
-      const changes = button('变更记录', () => imagingAction(changes, () => openSourceChanges(item)));
-      actions.append(changes);
+      if (item.can_scan !== undefined) {
+        const changes = button('变更记录', () => imagingAction(changes, () => openSourceChanges(item)));
+        actions.append(changes);
+      }
+      if (item.can_remove_tables) {
+        actions.append(button('管理数据表', () => openSourceTables(item.id)));
+      }
+      if (item.can_remove_source) {
+        const remove = button('移除数据源', () => {
+          const name = item.name || item.id;
+          if (!confirm('移除数据源「' + name + '」？平台将移除该来源的全部接入表并停止扫描。此操作仅处理平台内的接入登记。')) return;
+          return imagingAction(remove, async () => {
+            try {
+              await removeRegistration('/' + encodeURIComponent(item.id), item.version);
+            } catch (error) {
+              await reloadInventory({keepMessage: true});
+              throw error;
+            }
+            setMessage('sourceMessage', '已移除数据源「' + name + '」。');
+            await reloadInventory({keepMessage: true});
+          });
+        });
+        actions.append(remove);
+      }
       note.append(actions);
     } else if (item.managed) {
       const refresh = button('立即扫描', () => imagingAction(refresh, async () => {
@@ -173,6 +212,7 @@ function renderInventory() {
           await reloadInventory({keepMessage: true});
           throw error;
         }
+        notifyFieldChanges();
         setMessage('sourceMessage', '已刷新「' + item.name + '」');
         await reloadInventory({keepMessage: true});
       }));
@@ -181,6 +221,125 @@ function renderInventory() {
     row.append(title, element('td', sourceKind(item)), status, element('td', String(item.table_count ?? '—')), time, note);
     return row;
   }));
+}
+
+function openSourceTables(initialSourceId = '') {
+  const sources = (inventory.items || []).filter(source => source.can_remove_tables);
+  if (!sources.length) return;
+  const dialog = element('dialog', '', 'source-dialog');
+  dialog.setAttribute('aria-label', '管理接入表');
+  const title = element('header', '', 'source-dialog-heading');
+  const close = button('关闭', () => dialog.close());
+  title.append(element('h2', '管理接入表'), close);
+  const body = element('div', '', 'source-stage source-table-manager');
+  const filters = element('div', '', 'source-table-manager-filters');
+  const chooseSource = element('select');
+  chooseSource.setAttribute('aria-label', '数据源');
+  const placeholder = element('option', '请选择数据源');
+  placeholder.value = '';
+  chooseSource.append(placeholder, ...sources.map(source => {
+    const option = element('option', (source.name || source.id) + ' · ' + sourceKind(source));
+    option.value = source.id;
+    return option;
+  }));
+  chooseSource.value = sources.some(source => source.id === initialSourceId) ? initialSourceId : '';
+  const search = element('input');
+  search.type = 'search';
+  search.placeholder = '搜索表名';
+  search.setAttribute('aria-label', '搜索表名');
+  filters.append(chooseSource, search);
+  const feedback = element('p', '', 'source-form-note');
+  feedback.setAttribute('role', 'status');
+  const list = element('ul', '', 'source-managed-tables');
+  body.append(filters, feedback, list);
+  dialog.append(title, body);
+  dialog.addEventListener('close', () => dialog.remove(), {once: true});
+  get('sourcesWorkspace').append(dialog);
+
+  let tables = [];
+  let pending = false;
+  function setBusy(value) {
+    pending = value;
+    chooseSource.disabled = value;
+    search.disabled = value || !chooseSource.value;
+    list.setAttribute('aria-busy', String(value));
+    for (const control of list.querySelectorAll('button')) control.disabled = value;
+  }
+
+  function renderTables() {
+    const term = search.value.trim().toLocaleLowerCase();
+    const results = tables.filter(table => [table.label, table.name].some(value =>
+      String(value || '').toLocaleLowerCase().includes(term)));
+    list.replaceChildren(...results.map(table => {
+      const name = table.label || table.name;
+      const entry = element('li', '', 'source-preview-table source-managed-table');
+      const description = element('span', '', 'source-managed-table-name');
+      description.append(element('strong', name));
+      if (name !== table.name) description.append(element('small', table.name, 'source-form-note'));
+      const remove = button('移除', async () => {
+        if (!confirm('将「' + name + '」从平台目录移除？这项操作只影响平台目录。引用此表的查询、逻辑表和服务可能需要调整。')) return;
+        feedback.textContent = '';
+        const path = '/' + encodeURIComponent(chooseSource.value) + '/tables';
+        setBusy(true);
+        try {
+          await removeRegistration(path + '/' + encodeURIComponent(table.id), table.version);
+          tables = tables.filter(item => item.id !== table.id);
+          renderTables();
+          const message = '已移除「' + name + '」。';
+          setMessage('sourceMessage', message);
+          feedback.textContent = message;
+          await reloadInventory({keepMessage: true});
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          try {
+            await loadTables();
+            if (dialog.open) close.focus();
+          } catch {
+            feedback.textContent += ' 数据表列表暂时无法刷新。';
+          }
+          setBusy(false);
+        }
+      });
+      remove.disabled = pending;
+      remove.setAttribute('aria-label', '移除 ' + name);
+      entry.append(description, remove);
+      return entry;
+    }));
+    if (!results.length) list.append(element('li', tables.length ? '没有匹配的表。' : '该数据源暂无已接入的表。', 'source-form-note'));
+  }
+
+  async function loadTables() {
+    const {items} = await request('/' + encodeURIComponent(chooseSource.value) + '/tables');
+    tables = items;
+    renderTables();
+  }
+
+  async function selectSource() {
+    tables = [];
+    search.value = '';
+    list.replaceChildren();
+    if (!chooseSource.value) {
+      search.disabled = true;
+      feedback.textContent = '';
+      return;
+    }
+    setBusy(true);
+    feedback.textContent = '正在读取接入表…';
+    try {
+      await loadTables();
+      feedback.textContent = '';
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  dialog.showModal();
+  chooseSource.addEventListener('change', selectSource);
+  search.addEventListener('input', renderTables);
+  return selectSource();
 }
 
 function quantity(value) {
@@ -195,6 +354,9 @@ function describeSourceChange(change) {
   if (change.kind==='added_table' || change.kind==='removed_table') {
     item.append(element('p', change.kind==='added_table'?'新增数据表':'来源移除数据表'));
   }
+  if (change.table_renamed) {
+    item.append(element('p', '表名 ' + change.table_renamed.before + ' → ' + change.table_renamed.after));
+  }
   if (change.rows) {
     const row = change.rows;
     const count = row.mode==='count'?'记录总数变化 '+(row.difference>0?'+':'')+row.difference
@@ -208,6 +370,7 @@ function describeSourceChange(change) {
       const message = field.kinds.map(kind=>{
         if (kind==='added') return '新增字段';
         if (kind==='removed') return '移除字段';
+        if (kind==='renamed') return '字段改名 ' + field.before_name + ' → ' + field.name;
         const show = value => kind==='key'?(value?'是':'否'):(value||'未登记');
         return changedAttributes[kind]+' '+show(field.before?.[kind])+' → '+show(field.after?.[kind]);
       }).join(' · ');
@@ -245,6 +408,7 @@ async function openSourceChanges(item) {
     if (item.can_scan) {
       const scan = button('立即扫描',()=>run(scan,async()=>{
         const result = await post(path+'/scan',{});
+        informScanResult(item.id, result.state);
         await load();
         feedback.textContent=result.state==='review'?'来源版本等待复核。'
           :result.state==='queued'?'已加入扫描队列。':'扫描已完成。';
@@ -278,6 +442,7 @@ async function openSourceChanges(item) {
         const apply=button(label,()=>run(apply,async()=>{
           if (!confirm('确认'+label+'？')) return;
           await post(path+'/changes/review',{decision,digest:pending.digest});
+          notifyFieldChanges();
           await load();
           feedback.textContent='已发布来源版本，变更记录保留处理结果。';
           await reloadInventory({keepMessage:true});
@@ -290,7 +455,7 @@ async function openSourceChanges(item) {
     if (!result.items.length) body.append(element('p','暂无变化记录。首次成功扫描用作基线。'));
     for (const entry of result.items) {
       const event=element('details','','source-change-event');
-      const state={pending:'发现待复核版本',reviewed:'已审核发布',published:'发现变化并更新'}[entry.state] || entry.state;
+      const state={pending:'发现待复核版本',reviewed:'已审核发布',published:'发现变化并更新',removed:'管理员移除表'}[entry.state] || entry.state;
       event.append(element('summary',describeDate(entry.detected_at)+' · '+state));
       if (entry.digest) event.append(element('p','内容指纹 '+entry.digest));
       if (entry.commit) event.append(actionLink('查看 GitHub 提交',entry.commit,'mf-button'));
@@ -399,6 +564,7 @@ function imagingProgress(item) {
     issuePages.delete(item.id);
     formatViews.delete(item.id);
     await post('/imaging/' + source + '/scan', {});
+    informScanResult(item.id, 'queued');
     await reloadInventory({keepMessage: true});
   }));
   scan.disabled = ['queued','running'].includes(state.phase);
@@ -462,27 +628,78 @@ function routeCard(route, handler) {
 
 async function reloadInventory({keepMessage = false} = {}) {
   clearTimeout(scanPoll);
+  const generation = ++inventoryRequest;
   const refresh = get('sourceRefresh');
   refresh.disabled = true;
   if (!keepMessage) setMessage('sourceMessage', '');
   try {
-    inventory = await request();
+    const next = await request();
+    if (generation !== inventoryRequest) return;
+    inventory = next;
+    let completed = false;
+    for (const item of inventory.items || []) {
+      const phase = item.imaging?.phase;
+      if (!queuedScans.has(item.id) || !phase || scanInProgress(phase)) continue;
+      queuedScans.delete(item.id);
+      completed ||= phase === 'ready' || phase === 'partial';
+    }
+    if (completed) notifyFieldChanges();
     renderMetrics(inventory.items || []);
     renderInventory();
     get('sourceFilters').hidden = false;
     get('sourceCatalogLink').hidden = !readable('object');
     get('sourceAdd').hidden = !inventory.can_create;
     get('checkUserChanges').hidden = !inventory.can_check_user_changes;
+    get('manageSourceTables').hidden = !inventory.items?.some(source => source.can_remove_tables);
     get('sourceRoutesPanel').hidden = !inventory.can_create;
   } catch (error) {
-    if (!inventory.items) get('sourceListCount').textContent = '暂时无法读取来源状态';
-    const summary = keepMessage && get('sourceMessage').textContent;
-    setMessage('sourceMessage', summary ? summary + ' 列表暂时无法刷新。' : error.message, true);
-  } finally {
-    refresh.disabled = false;
-    if (inventory.items?.some(item => ['running','queued'].includes(item.imaging?.phase))) {
-      scanPoll = setTimeout(() => reloadInventory({keepMessage: true}), 5000);
+    if (generation === inventoryRequest) {
+      if (!inventory.items) get('sourceListCount').textContent = '暂时无法读取来源状态';
+      const summary = keepMessage && get('sourceMessage').textContent;
+      setMessage('sourceMessage', summary ? summary + ' 列表暂时无法刷新。' : error.message, true);
     }
+  } finally {
+    if (generation === inventoryRequest) {
+      refresh.disabled = false;
+      if (inventory.items?.some(item => scanInProgress(item.imaging?.phase))) {
+        scanPoll = setTimeout(() => reloadInventory({keepMessage: true}), 5000);
+      }
+    }
+  }
+}
+
+async function scanAllSources(control) {
+  const detail = get('sourceScanResults');
+  const label = control.textContent;
+  control.textContent = '扫描中…';
+  control.setAttribute('aria-busy', 'true');
+  detail.hidden = true;
+  setMessage('sourceMessage', '正在扫描全部已登记的数据源并检查字段变化…');
+  try {
+    const result = await post('/user-field-changes/check', {});
+    const entries = result.results || [];
+    const failed = entries.filter(item => item.state === 'failed').length;
+    const skipped = entries.filter(item => item.state === 'skipped').length;
+    const waiting = entries.filter(item => scanInProgress(item.state));
+    for (const item of waiting) queuedScans.add(item.id);
+    if (result.new_alerts || entries.some(item => ['ready', 'review', 'partial'].includes(item.state))) notifyFieldChanges();
+
+    detail.querySelector('ul').replaceChildren(...entries.map(item => {
+      const row = element('li', '', item.state === 'failed' ? 'scan-failed' : '');
+      row.append(element('strong', (item.name || item.id) + ' · ' + (scanStates[item.state] || item.state)));
+      if (item.error) row.append(element('small', item.error));
+      return row;
+    }));
+    detail.open = failed > 0;
+    detail.hidden = !entries.length;
+    const summary = '已检查 ' + result.checked_sources + ' 个来源，新增 ' + result.new_alerts + ' 条用户页变化提醒。';
+    setMessage('sourceMessage', summary + (waiting.length ? ' ' + waiting.length + ' 个来源将在后台继续扫描。' : '') +
+      (skipped ? ' 已跳过 ' + skipped + ' 个来源。' : '') +
+      (failed ? ' ' + failed + ' 个来源扫描失败，原因见下方。' : ''), failed > 0);
+    await reloadInventory({keepMessage: true});
+  } finally {
+    control.textContent = label;
+    control.removeAttribute('aria-busy');
   }
 }
 
@@ -890,7 +1107,9 @@ function previewView() {
     details.append(element('summary', '查看字段'));
     const columns = element('dl', '', 'source-columns');
     for (const field of table.columns) {
-      columns.append(element('dt', field.name), element('dd', field.type || '未识别'));
+      const type = field.type || '未识别';
+      const detail = field.inferred ? `${type} · 根据记录识别` : type;
+      columns.append(element('dt', field.name), element('dd', detail));
     }
     details.append(columns);
     row.append(label, details);
@@ -1009,15 +1228,10 @@ async function initialize() {
   }
   add.prepend(icon('database'));
   add.addEventListener('click', () => openWizard());
+  get('manageSourceTables').addEventListener('click', () => openSourceTables());
   get('sourceRefresh').addEventListener('click', () => reloadInventory());
   const check = get('checkUserChanges');
-  check.addEventListener('click', () => imagingAction(check, async () => {
-    setMessage('sourceMessage', '正在检查已发布目录的字段变化…');
-    const result = await post('/user-field-changes/check', {});
-    const failed = result.failed_sources.length;
-    setMessage('sourceMessage', '已检查 ' + result.checked_sources + ' 个来源，新增 ' +
-      result.new_alerts + ' 条用户页变化提醒。' + (failed ? failed + ' 个来源暂不可检查。' : ''));
-  }));
+  check.addEventListener('click', () => imagingAction(check, () => scanAllSources(check)));
   get('sourceSearch').addEventListener('input', renderInventory);
   get('sourceStatus').addEventListener('change', renderInventory);
   get('sourceClose').addEventListener('click', () => get('sourceDialog').close());

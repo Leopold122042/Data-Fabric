@@ -103,11 +103,28 @@ class ExternalGovernance:
         with self.lock:self.watches.pop(id(current),None)
         return {'enabled':False}
 
-    def scan(self,current,ids,actor):
+    def scan_registered(self, registration, ids, actor):
+        """Use an existing live source-account connection owned by this operator."""
+        from external_discovery import owner
+
+        with self.lock:
+            for watch in self.watches.values():
+                current = watch['session']
+                credentials = current.cloud_credentials
+                if (watch['actor'] == actor and credentials and time.monotonic()-current.touched <= 1800
+                        and owner(credentials[0]) == registration['owner_hash']):
+                    break
+            else:
+                return None
+        return self.scan(current, ids, actor, expected_owner=registration['owner_hash'])
+
+    def scan(self,current,ids,actor,*,expected_owner=None):
         import external_discovery as d
         from external_sources import fetch,box_url
-        changes=[]
+        changes, failed = [], 0
         with current.virtual_lock:
+            if expected_owner is not None and self.owner(current) != expected_owner:
+                raise DomainError('云盘账户已更新，请重新扫描', 409)
             records=self.records(current)
             ids=self.selected_tables(records,ids)
             username,token=current.cloud_credentials
@@ -128,6 +145,7 @@ class ExternalGovernance:
                     fields['profiles']=profile_columns(table[2],table[4])
                     error=None
                 except Exception:
+                    failed += 1
                     fields={k:before[k] for k in ('name','columns','types','rows','schema_hash','content_hash') if before and k in before}
                     fields.update(name=old_record.get('name',tid),state='unavailable')
                     error='无法读取来源，请检查连接、权限、文件路径或格式；未将不可用推断为删除。'
@@ -159,7 +177,7 @@ class ExternalGovernance:
 
         if changes:
             self.runtime.publish([{'source_id':'external','etype':'external_metadata_changed','severity':'warning' if c['change_type'] in ('schema','unavailable') else 'info','title':c['name']+' · '+c['change_type'],'detail':'外部元数据变化；详情见数据接入治理','table_id':c['table_id']} for c in changes])
-        return {'checked':len(ids),'changes':changes}
+        return {'checked':len(ids),'changes':changes,'failed':failed}
 
     def loop(self):
         while not self.stop.wait(1):

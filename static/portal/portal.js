@@ -1,6 +1,7 @@
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
+import {watchFieldChanges} from '/static/shared/field-change-updates.js?v=1';
 import '/static/portal/query-entry.js?v=0.1.93';
 
 const $=s=>document.querySelector(s);
@@ -15,11 +16,11 @@ const names={home:'总览',ask:'自然语言查询',query:'专业查询'};
 const states={metadata_completed:'目录核对已完成',awaiting_chain_confirmation:'需要补充查询意图',waiting_manual_spec_confirmation:'确认查询意图',waiting_field_classification:'待处理目录变化',awaiting_execution_plan:'准备查询方案',awaiting_plan_confirmation:'待确认方案',awaiting_authorization_request:'待处理授权',awaiting_platform_authorization:'等待审批',authorization_declined:'申请未通过',awaiting_query_submission:'可以运行',query_queued:'排队中',query_running:'查询中',query_completed:'已完成',query_failed:'查询未完成',attention:'需要处理',waiting_authorization:'等待连接',completed:'已完成'};
 let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,canEditQuery=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
-let fieldChangeTimer=null;
+let fieldChangeController=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
-async function api(path,body){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok)throw Error(result.error||result.detail||'请求未完成');return result;}
+async function api(path,body,signal){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok)throw Error(result.error||result.detail||'请求未完成');return result;}
 const queryAction=(id,action,body)=>api('/api/portal/queries/'+encodeURIComponent(id)+'/'+action,body);
 const isAssistantService=f=>f.query_mode==='assistant_service';
 const isAggregateService=f=>isAssistantService(f)&&f.draft?.execution_constraints?.output_mode==='aggregate';
@@ -78,24 +79,26 @@ function recentTable(rows) {
 const fieldChangeDate = new Intl.DateTimeFormat('zh-CN', {
  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-const fieldChangeKinds = {added: '新增', removed: '移除', type_changed: '类型变更'};
+const fieldChangeKinds = {added: '新增', removed: '移除', renamed: '字段改名', type_changed: '类型变更', definition_changed: '字段口径变更'};
 const fieldChangeHistoryMs = 7 * 24 * 60 * 60 * 1000;
 function fieldChangeTime(value) {
  const timestamp = Date.parse(value);
  return Number.isFinite(timestamp) ? `<time datetime="${esc(value)}">${fieldChangeDate.format(timestamp)}</time>` : '';
 }
 function fieldChangeRow(event) {
- const counts = {added: 0, removed: 0, type_changed: 0};
+ const counts = Object.fromEntries(Object.keys(fieldChangeKinds).map(kind => [kind, 0]));
  for (const field of event.fields || []) {
   if (Object.hasOwn(counts, field.kind)) counts[field.kind] += 1;
  }
  const details = Object.entries(counts).filter(([, count]) => count > 0)
   .map(([kind, count]) => `<span>${fieldChangeKinds[kind]} ${count}</span>`).join('');
+ const tableRename = event.table_renamed;
+ const renameLabel = tableRename ? `<span title="${esc(tableRename.before)} → ${esc(tableRename.after)}">表名变更</span>` : '';
  const query = new URLSearchParams({table: event.table_id});
  if (event.id) query.set('change', event.id);
  return `<li><a class="field-change-row" href="/static/portal/knowledge-graph.html?${esc(query)}">
   <span class="field-change-table"><strong>${esc(event.table_label || event.table_name)}</strong><small>${esc(event.source_label || event.source_id)}</small></span>
-  <span class="field-change-counts">${details}</span>
+  <span class="field-change-counts">${event.pending_review ? '<span class="field-change-pending">待发布</span>' : ''}${renameLabel}${details}</span>
   <span class="field-change-when">${fieldChangeTime(event.detected_at)}${icon('arrow')}</span>
  </a></li>`;
 }
@@ -112,37 +115,34 @@ function fieldChangePanel(data, expanded = false) {
  const visible = events.slice(0, previewCount);
  const more = events.slice(previewCount);
  return `<section class="panel field-change-panel" id="field-changes" aria-labelledby="field-changes-title">
-  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>最近 7 天的字段变更 · 北京时间</p></div></div>
+  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>随数据源扫描更新 · 保留最近 7 天 · 北京时间</p></div></div>
   ${failure}
-  ${visible.length ? `<ul class="field-change-list">${visible.map(fieldChangeRow).join('')}</ul>` : '<p class="field-change-empty">最近 7 天暂无字段变更记录。</p>'}
+  ${visible.length ? `<ul class="field-change-list">${visible.map(fieldChangeRow).join('')}</ul>` : '<p class="field-change-empty">最近 7 天暂无表或字段变更记录。</p>'}
   ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary data-press-feedback><span class="qj-hover-label">查看其余 ${more.length} 条记录</span></summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
   <div class="field-change-checks">${lastCheck ? `<span>上次检查 ${lastCheck}</span>` : '<span>等待首次自动检查</span>'}${nextCheck ? `<span>下次检查 ${nextCheck}</span>` : ''}</div>
  </section>`;
 }
-function scheduleFieldChanges(gen, data) {
- clearTimeout(fieldChangeTimer);
- const now = Date.now();
- const checkDelay = 60_000;
- const next = Date.parse(data.field_change_status?.next_check_at);
- const cutoffs = (data.field_changes || []).map(event => Date.parse(event.detected_at) + fieldChangeHistoryMs)
-  .filter(timestamp => timestamp > now);
- if (Number.isFinite(next)) cutoffs.push(Math.max(now + checkDelay, next + checkDelay));
- if (!cutoffs.length) return;
- fieldChangeTimer = setTimeout(async () => {
-  if (gen !== routeGeneration) return;
-  let current = data;
+function refreshFieldChanges(data, rendered, signal) {
+ watchFieldChanges(async () => {
   try {
-   current = await api('/api/portal/field-changes');
-  } catch {}
-  if (gen !== routeGeneration) return;
+   data = await api('/api/portal/field-changes', undefined, signal);
+  } catch { /* Keep the existing history for the next refresh. */ }
+  if (signal.aborted) return;
   const panel = $('#field-changes');
   if (!panel) return;
-  panel.outerHTML = fieldChangePanel(current, panel.querySelector('details')?.open);
-  scheduleFieldChanges(gen, current);
- }, Math.max(1, Math.min(...cutoffs) - now));
+  const next = fieldChangePanel(data);
+  if (next !== rendered) panel.outerHTML = panel.querySelector('details')?.open ? fieldChangePanel(data, true) : next;
+  rendered = next;
+ }, {signal, delay: () => {
+  const now = Date.now();
+  const cutoffs = (data.field_changes || []).map(event => Date.parse(event.detected_at) + fieldChangeHistoryMs)
+   .filter(timestamp => timestamp > now);
+  return Math.min(...cutoffs) - now;
+ }});
 }
 async function home(gen){
  const data=await api('/api/portal/overview');if(gen!==routeGeneration)return;
+ const fieldChanges = fieldChangePanel(data);
  $('#main').innerHTML=`
   <section class="hero" aria-labelledby="home-title">
    <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1><span class="workspace-name" lang="en">Workspace</span></div>
@@ -164,10 +164,11 @@ async function home(gen){
   <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database','当前可用的来源'],[data.tables,'可见数据表','table','当前角色可查看的目录'],[data.fields,'目录字段','grid','已登记的可见字段'],[data.query_count,'查询记录','chart',data.scope]].map(([n,l,i,s])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div><small>${esc(s)}</small></div>`).join('')}</section>
   <div class="activity">
    <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
-   ${fieldChangePanel(data)}
+   ${fieldChanges}
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
- scheduleFieldChanges(gen, data);
+ fieldChangeController = new AbortController();
+ refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
 }
 function modelName(id){return ({qwen:'通义千问',deepseek:'DeepSeek',ollama:'Ollama'})[id]||id||'AI';}
 const defaultQuestionPlaceholder='例如：查询唐军的性别和就诊科室…';
@@ -1630,7 +1631,7 @@ function renderBuilder() {
  });
 }
 async function renderRoute(askDraft){
- clearTimeout(fieldChangeTimer);
+ fieldChangeController?.abort();
  clearTimeout(poll);
  voiceInput?.dispose();
  voiceInput = null;

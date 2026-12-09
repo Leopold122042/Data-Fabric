@@ -7,6 +7,7 @@ import random
 import threading
 import time
 from collections import deque
+from contextlib import closing
 from pathlib import Path
 from fastapi import Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -99,7 +100,7 @@ class PlatformHandlers:
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise RuntimeError('Local sources are missing or incomplete. Run python initialize_data.py '
                                'with the same MEDFABRIC_DATA_DIR before starting; existing data is preserved.') from exc
-        self.engine = DiscoveryEngine()
+        self.engine = DiscoveryEngine(self.management.catalog)
         self.vlayer = VirtualLayer(self.engine)
         self.sim = medsim.StreamingSim() if self.simulate else None
         self.orch_global_init()
@@ -129,6 +130,8 @@ class PlatformHandlers:
     def _source_status(self):
         out = []
         for s in medsim.SOURCE_DEFS:
+            if self.management.catalog.source_removed(s['id']):
+                continue
             st = self.engine.stats.get(s['id'], {}) if self.engine else {}
             last = st.get('last_scan') or '-'
             ok = not str(last).endswith('(失败)')
@@ -138,16 +141,24 @@ class PlatformHandlers:
     def health(self):
         return {'ok': True, 'ts': time.strftime('%H:%M:%S')}
 
+    def _builtin_rows(self, source_id, tables, sql):
+        if not self.engine.table_available(source_id, *tables):
+            return []
+        with closing(self._con(source_id + '.db')) as connection:
+            return connection.execute(sql).fetchall()
+
+    def _builtin_count(self, source_id, table):
+        rows = self._builtin_rows(source_id, (table,), f'SELECT COUNT(*) FROM {table}')
+        return rows[0][0] if rows else 0
+
     def overview(self):
-        con_his = self._con('his.db')
-        con_lis = self._con('lis.db')
-        con_pacs = self._con('pacs.db')
-        con_iot = self._con('iot.db')
-        counts = {'patients': con_his.execute('SELECT COUNT(*) FROM patient').fetchone()[0], 'visits': con_his.execute('SELECT COUNT(*) FROM visit').fetchone()[0], 'lab_tests': con_lis.execute('SELECT COUNT(*) FROM test_order').fetchone()[0], 'studies': con_pacs.execute('SELECT COUNT(*) FROM study').fetchone()[0], 'emr_docs': len([f for f in os.listdir(os.path.join(medsim.DATA_DIR, 'emr')) if f.endswith('.json')]), 'vitals_points': con_iot.execute('SELECT COUNT(*) FROM vitals').fetchone()[0]}
+        counts = {label:self._builtin_count(source, table) for label, source, table in (
+            ('patients', 'his', 'patient'), ('visits', 'his', 'visit'), ('lab_tests', 'lis', 'test_order'),
+            ('studies', 'pacs', 'study'), ('vitals_points', 'iot', 'vitals'))}
+        counts['emr_docs'] = (len([f for f in os.listdir(os.path.join(medsim.DATA_DIR, 'emr')) if f.endswith('.json')])
+                              if self.engine.table_available('emr', 'dossier(病历文书)') else 0)
         counts['meta_events'] = BUS.since(0, 1) and len(BUS.events) or 0
         recent = list(reversed(BUS.since(0, 8)))
-        for c in (con_his, con_lis, con_pacs, con_iot):
-            c.close()
         return {'sources': self._source_status(), 'counts': counts, 'recent_events': recent}
 
     def events(self, after: int=0, limit: int=200):
@@ -176,27 +187,26 @@ class PlatformHandlers:
         with self.SERVICE_STATS_LOCK:
             svc_calls = sum((v['calls'] for v in self.SERVICE_STATS.values()))
             svc_ms = sum((v['total_ms'] for v in self.SERVICE_STATS.values()))
-        con_his = self._con('his.db')
-        patients_n = con_his.execute('SELECT COUNT(*) FROM patient').fetchone()[0]
-        visits_n = con_his.execute('SELECT COUNT(*) FROM visit').fetchone()[0]
-        top_diags = [dict(zip(['name', 'n'], r)) for r in con_his.execute("SELECT diagnosis_name, COUNT(*) n FROM visit WHERE diagnosis_name IS NOT NULL AND TRIM(diagnosis_name) != '' GROUP BY 1 ORDER BY n DESC LIMIT 8")]
-        dept_rows = list(con_his.execute("SELECT COALESCE(NULLIF(TRIM(dept), ''), '未归类科室'), COUNT(*) visits, COUNT(DISTINCT patient_id) patients FROM visit GROUP BY 1 ORDER BY visits DESC"))
+        patients_n = self._builtin_count('his', 'patient')
+        visits_n = self._builtin_count('his', 'visit')
+        top_diags = [dict(zip(['name', 'n'], r)) for r in self._builtin_rows('his', ('visit',),
+            "SELECT diagnosis_name, COUNT(*) n FROM visit WHERE diagnosis_name IS NOT NULL AND TRIM(diagnosis_name) != '' GROUP BY 1 ORDER BY n DESC LIMIT 8")]
+        dept_rows = self._builtin_rows('his', ('visit',),
+            "SELECT COALESCE(NULLIF(TRIM(dept), ''), '未归类科室'), COUNT(*) visits, COUNT(DISTINCT patient_id) patients FROM visit GROUP BY 1 ORDER BY visits DESC")
         dept_pids = {}
-        for dept, pid in con_his.execute("SELECT COALESCE(NULLIF(TRIM(dept), ''), '未归类科室'), patient_id FROM visit"):
+        for dept, pid in self._builtin_rows('his', ('visit',),
+                "SELECT COALESCE(NULLIF(TRIM(dept), ''), '未归类科室'), patient_id FROM visit"):
             dept_pids.setdefault(dept, set()).add(pid)
-        con_lis = self._con('lis.db')
-        abn_by_pid = {r[0]: int(r[1] or 0) for r in con_lis.execute("SELECT t.patient_id, SUM(CASE WHEN r.flag IN ('H','L') THEN 1 ELSE 0 END) FROM test_order t JOIN result r ON r.test_no=t.test_no GROUP BY t.patient_id")}
-        con_lis.close()
-        con_pacs = self._con('pacs.db')
-        studies_by_pid = {r[0]: int(r[1] or 0) for r in con_pacs.execute('SELECT patient_id, COUNT(*) FROM study GROUP BY patient_id')}
-        con_pacs.close()
+        abn_by_pid = {r[0]:int(r[1] or 0) for r in self._builtin_rows('lis', ('test_order', 'result'),
+            "SELECT t.patient_id, SUM(CASE WHEN r.flag IN ('H','L') THEN 1 ELSE 0 END) FROM test_order t JOIN result r ON r.test_no=t.test_no GROUP BY t.patient_id")}
+        studies_by_pid = {r[0]:int(r[1] or 0) for r in self._builtin_rows('pacs', ('study',),
+            'SELECT patient_id, COUNT(*) FROM study GROUP BY patient_id')}
         dept_distribution = []
         for dept, visits, patients in dept_rows:
             pids = dept_pids.get(dept, set())
             abnormal = sum((abn_by_pid.get(pid, 0) for pid in pids))
             studies = sum((studies_by_pid.get(pid, 0) for pid in pids))
             dept_distribution.append({'name': dept, 'patients': int(patients), 'visits': int(visits), 'abnormal_items': abnormal, 'studies': studies, 'data_points': int(visits + abnormal + studies)})
-        con_his.close()
         g = build_graph(self.engine, limit_patients=100) if self.engine else {'nodes': [], 'edges': []}
         ev_by_type = {}
         for e in BUS.events:

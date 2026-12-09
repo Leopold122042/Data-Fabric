@@ -251,7 +251,7 @@ class ImagingSources:
 
     def _source(self,source_id):
         source=self.store.get('source',source_id)
-        if not source or not source.get('imaging_profile'):
+        if not source or not source.get('imaging_profile') or self.catalog.source_removed(source_id):
             raise DomainError('影像数据源不存在',404)
         return source
 
@@ -351,6 +351,8 @@ class ImagingSources:
                     continue
                 oid=source['id']
                 with self.store.atomic():
+                    if self.catalog.source_removed(oid):
+                        continue
                     current=self.store.get(IMAGING_JOB,oid) or {}
                     today=local.date().isoformat()
                     due=local.strftime('%H:%M')>=source['imaging_daily_time'] and current.get('scheduled_day')!=today
@@ -371,6 +373,8 @@ class ImagingSources:
 
     def scan(self,source,token,*,reuse_inventory=False):
         oid=source['id']
+        if self.catalog.source_removed(oid):
+            return
         profile=self.profile(source['imaging_profile'])
         path=self.workdir(oid)
         salt_path=path/'scope.key'
@@ -469,9 +473,11 @@ class ImagingSources:
         target_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
         path,tables,snapshot=index_tables(db,token,oid,salt,target_dir,cancelled=self.stop.is_set,**options)
         try:
-            definitions=generate_definitions(self.store,oid,snapshot)
+            definitions=generate_definitions(self.store,oid,{**snapshot,
+                'tables':self.catalog.visible_source_tables(oid, snapshot['tables'])})
             with self.store.atomic():
                 current=self._source(oid)
+                tables = list(self.catalog.visible_source_tables(oid, snapshot['tables']))
                 conflicts={row['table'].casefold() for row in self.catalog.objects(kind='table',status='active')
                            if row['source_id']!=oid}
                 if conflicts & {table.casefold() for table in tables}:

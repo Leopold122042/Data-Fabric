@@ -87,6 +87,9 @@ def lab_item_term(item_code, item_name):
 
 def build_graph(engine, limit_patients=100):
     """以患者为核心构建知识图谱（限幅实例，边带置信度）"""
+    available = engine.table_available
+    if not available('his', 'patient', 'visit'):
+        return {'nodes':[], 'edges':[]}
     nodes, edges = [], []
     seen_nodes = set()
 
@@ -102,9 +105,10 @@ def build_graph(engine, limit_patients=100):
         """SELECT p.patient_id, p.name FROM visit v JOIN patient p ON p.patient_id=v.patient_id
            GROUP BY v.patient_id ORDER BY MAX(v.admission_time) DESC LIMIT ?""", (int(limit_patients),)))
 
-    con_lis = sqlite3.connect(os.path.join(medsim.DATA_DIR, "lis.db"))
-    con_pacs = sqlite3.connect(os.path.join(medsim.DATA_DIR, "pacs.db"))
-    iot_dir_ok = os.path.exists(os.path.join(medsim.DATA_DIR, "iot.db"))
+    con_lis = sqlite3.connect(os.path.join(medsim.DATA_DIR, 'lis.db')) if available('lis', 'test_order') else None
+    con_pacs = sqlite3.connect(os.path.join(medsim.DATA_DIR, 'pacs.db')) if available('pacs', 'study') else None
+    iot_dir_ok = available('iot', 'vitals') and os.path.exists(os.path.join(medsim.DATA_DIR, 'iot.db'))
+    emr_available = available('emr', 'dossier(病历文书)')
     emr_dir = os.path.join(medsim.DATA_DIR, "emr")
 
     for pid, pname in recent_pids:
@@ -116,13 +120,13 @@ def build_graph(engine, limit_patients=100):
             edges.append({"s": "patient:%s" % pid, "t": "visit:%s_%s" % (pid, vid), "rel": "就诊于", "conf": 0.99})
 
         labs = list(con_lis.execute(
-            "SELECT test_no FROM test_order WHERE patient_id=? ORDER BY collect_time DESC LIMIT 2", (pid,)))
+            "SELECT test_no FROM test_order WHERE patient_id=? ORDER BY collect_time DESC LIMIT 2", (pid,))) if con_lis else []
         for tno, in labs:
             add_node("lab:%s" % tno, "检验单%s" % tno[-6:], "lab_test")
             edges.append({"s": "patient:%s" % pid, "t": "lab:%s" % tno, "rel": "检验关联", "conf": 0.97})
 
         studies = list(con_pacs.execute(
-            "SELECT study_uid,modality FROM study WHERE patient_id=? ORDER BY exam_date DESC LIMIT 1", (pid,)))
+            "SELECT study_uid,modality FROM study WHERE patient_id=? ORDER BY exam_date DESC LIMIT 1", (pid,))) if con_pacs else []
         for uid, mod in studies:
             add_node("img:%s" % pid + "_" + str(uid[-8:]), "%s影像(%s)" % (mod, uid[:9] + "…"), "imaging_study")
             edges.append({"s": "patient:%s" % pid, "t": "img:%s_%s" % (pid, uid[-8:]), "rel": "影像检查", "conf": 0.96})
@@ -139,11 +143,13 @@ def build_graph(engine, limit_patients=100):
             except Exception:
                 pass
 
-        if os.path.exists(os.path.join(emr_dir, "%s.json" % pid)):
+        if emr_available and os.path.exists(os.path.join(emr_dir, "%s.json" % pid)):
             add_node("emr:%s" % pid, "%s病历文书" % pid, "emr_doc")
             edges.append({"s": "patient:%s" % pid, "t": "emr:%s" % pid, "rel": "病案归档", "conf": 0.95})
 
-    con_his.close(); con_lis.close(); con_pacs.close()
+    for connection in (con_his, con_lis, con_pacs):
+        if connection is not None:
+            connection.close()
     return {"nodes": nodes, "edges": edges}
 
 
@@ -151,6 +157,8 @@ def catalog_payload(engine):
     """目录页数据：实体类型 + 字段语义映射（按实体分组）"""
     by_entity = {}
     for src, table, col, ent, attr in FIELD_MAP:
+        if engine is not None and not engine.table_available(src, 'dossier(病历文书)' if src == 'emr' else table):
+            continue
         by_entity.setdefault(ent, []).append({"source": src, "table": table, "column": col, "attr": attr})
     return {
         "entity_types": ENTITY_TYPES,
