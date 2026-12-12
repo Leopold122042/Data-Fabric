@@ -80,6 +80,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 retire_dataset_quality_demo(runtime)
                 from management.catalog.operations_statistics import register_operations_services
                 register_operations_services(runtime)
+                from management.catalog.grading import start as start_grading
+                start_grading(runtime)
                 runtime.start_background()
                 runtime.execution.start()
                 runtime.external_governance.start()
@@ -116,6 +118,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
 
     @app.middleware('http')
     async def account_gate(request:Request,call_next):
+        from platform_core.resource_acl import state
+        state.set({'runtime':runtime})
         path=request.url.path
         test_client=bool(request.client and request.client.host=='testclient')
         if download_network is not None and not test_client:
@@ -144,7 +148,9 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                                         status_code=303,headers={'Cache-Control':'no-store'})
             if user and user.get('must_change_password') and path.startswith('/api/'):
                 return JSONResponse({'error':'首次登录后请先修改临时密码'},status_code=403,headers={'Cache-Control':'no-store'})
-            if user and int(user.get('level',1))<4:
+            if user and int(user.get('level',1))<5:
+                if path.startswith(('/static/management/','/static/platform/')) and path.endswith('.html') or path=='/admin' or path.startswith('/admin/'):
+                    return RedirectResponse('/user',status_code=303)
                 legacy_private=path.startswith(('/api/external/','/api/patients','/api/search','/api/query/',
                     '/api/services/','/api/data-services','/api/circulation/','/api/tasks','/api/security/'))
                 legacy_private = legacy_private or path in {
@@ -159,8 +165,12 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     install(app)
     @app.exception_handler(DomainError)
     async def domain_error(request:Request,exc:DomainError):
-        return JSONResponse({'error':str(exc)},status_code=exc.status)
+        from platform_core.resource_acl import Missing
+        details={'resources':exc.resources,'operation':exc.action,'operations':getattr(exc,'operations',[exc.action])} if isinstance(exc,Missing) else {}
+        return JSONResponse({'error':str(exc),**details},status_code=exc.status)
     from api.auth import create_router as auth_router
+    from api.resource_permissions import create_router as resource_router
+    app.include_router(resource_router(runtime,app.state.identity))
     app.include_router(file_router(runtime,app.state.identity))
     for router in (auth_router(),platform_routes.create_router(runtime),management_legacy.create_router(runtime,app.state.identity),
                    execution_legacy.create_router(runtime),create_router(runtime,identity or LocalDemoIdentity())):
@@ -173,6 +183,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     app.include_router(source_center_router(runtime,app.state.identity))
     from api.portal import create_router as portal_router
     app.include_router(portal_router(runtime,app.state.identity))
+    from api.data_access import create_router as data_access_router
+    app.include_router(data_access_router(runtime,app.state.identity))
     from api.topic3_routes import create_router as topic3_router
     app.include_router(topic3_router(runtime,app.state.identity))
     app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')

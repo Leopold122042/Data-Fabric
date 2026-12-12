@@ -89,7 +89,7 @@ if(aside){
 
 document.querySelector('#role')?.closest('label')?.remove();
 const topbar=document.querySelector('.topbar-right');
-if(topbar){const badge=document.createElement('span');badge.className='permission-pill';badge.id='permission-pill';badge.textContent='核对账户权限…';topbar.prepend(badge);}
+if(topbar){const badge=document.createElement('button');badge.type='button';badge.className='permission-pill';badge.id='permission-pill';badge.textContent='核对账户权限…';topbar.prepend(badge);}
 
 fetch('/api/access',{credentials:'same-origin',cache:'no-store'}).then(async response=>{
  if(response.status===401){location.replace(loginURL(location));return null;}
@@ -98,13 +98,34 @@ fetch('/api/access',{credentials:'same-origin',cache:'no-store'}).then(async res
 }).then(data=>{
  if(!data)return;
  const principal=data.principal||{},level=Number(principal.level||1),tables=principal.dataset_tables||[];
- const text=`${level}级 · ${tables[0]==='全部13张表'?'全部13张表':tables.length+'张表'} · ${principal.visibility||'按等级控制查看范围'}`;
+ const text=`${level}级 · ${principal.visibility||'按授权范围使用'}`;
  const name=principal.display_name||principal.username||'当前账户';
  const identity=document.querySelector('#identity'),avatar=document.querySelector('#avatar'),scope=document.querySelector('#identity-scope');
  if(identity)identity.textContent=name;if(avatar)avatar.textContent=name.slice(0,1);if(scope)scope.textContent=text;
- const badge=document.querySelector('#permission-pill');if(badge){badge.textContent=text;badge.title=`当前账户：${name}；数据范围：${tables.join('、')}`;}
+ const badge=document.querySelector('#permission-pill');if(badge){badge.textContent='A'+level+' · 我的权限';badge.title=`当前账户：${name}；数据范围：${tables.join('、')}`;}
 }).catch(error=>{const badge=document.querySelector('#permission-pill');if(badge)badge.textContent=error.message;});
 
 document.querySelector('#logout-button')?.addEventListener('click',async()=>{
  try{await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'}});}finally{location.replace(loginURL(location,false));}
 });
+
+const permissionEntry=document.querySelector('#permission-pill')||document.querySelector('.profile');
+if(permissionEntry){
+ const open=async(ctx={})=>(await import('./permissions.js?v=1')).permissions(ctx);
+ permissionEntry.style.cursor='pointer';
+ permissionEntry.onclick=()=>open();
+ const refresh=async()=>{
+  if(document.hidden)return;
+  try{
+   const r=await fetch('/api/portal/permissions/notice',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   if(!r.ok)return;
+   const info=await r.json();
+   permissionEntry.textContent='A'+info.level+' · 我的权限'+(info.pending?' · '+info.pending+' 待审批':'')+(info.recent?' · '+info.recent+' 条更新':'');
+  }catch{}
+ };
+ if(permissionEntry.id==='permission-pill'){refresh();setInterval(refresh,60000)}
+ document.addEventListener('click',e=>{
+  const item=e.target.closest('[data-permission-resource]');
+  if(item){e.preventDefault();open({apply:true,resources:[item.dataset.permissionResource]})}
+ });
+}

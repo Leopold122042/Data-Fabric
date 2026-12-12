@@ -736,6 +736,15 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(owner.get(url).json()['flow']['state'],'query_completed')
         delivery=owner.post(url+'/result',json={}).json()
         self.assertTrue(delivery['can_download'] and delivery['can_share'])
+        issued=owner.post('/api/portal/data-access/issue',json={'flow':flow['id'],
+            'delivery':delivery['delivery_id'],'mode':'read','calls':1})
+        self.assertEqual(issued.status_code,200,issued.text)
+        with TestClient(self.app,client=('127.0.0.1',21001)) as caller:
+            auth={'Authorization':'Bearer '+issued.json()['token']}
+            response=caller.post('/data-access/v1/use',json={},headers=auth)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()['rows'],delivery['result']['rows'])
+            self.assertEqual(caller.post('/data-access/v1/use',json={},headers=auth).status_code,403)
         expected={'delivery_id':delivery['delivery_id']}
         self.assertEqual(guest.get(url+'/download',params=expected).status_code,401)
         attached=owner.get(url+'/download',params=expected)
@@ -895,6 +904,16 @@ class SemanticQueryTest(PortalTest):
             library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'Fixture reviewed'},
                          'demo-platform',confirm=True)
 
+    def test_isolated_coverage_returns_single_visit_without_identifiers(self):
+        from execution.cohort_coverage import run_coverage
+        self._install_coverage_demo()
+        params = {'diagnosis_prefix':'E11', 'lab_code':'HBA1C', 'department':'外科'}
+        result = run_coverage(self.runtime, params, min_group_size=0)
+        self.assertEqual(result['rows'][0][1], 1)
+        self.assertEqual(result['columns'], ['statistic','value','unit'])
+        self.assertNotIn('P15', str(result))
+        self.assertIsNone(run_coverage(self.runtime, params, min_group_size=5)['rows'][0][1])
+
     def test_assistant_coverage_uses_same_visit_and_delivers_aggregate(self):
         from management.catalog.cohort_coverage import COVERAGE_SERVICE, register_coverage_service
 
@@ -943,7 +962,7 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(flow['state'],'query_queued')
         plan=self.e.get(flow['execution_plan_id'],flow['execution_plan_version'])
         self.assertEqual(plan['output_mode'],'aggregate')
-        self.assertEqual(plan['execution_policy']['min_group_size'],5)
+        self.assertEqual(plan['execution_policy']['min_group_size'],0)
         job=self.e.run(self.e.store.require('job',flow['job_id']))
         self.assertEqual(job['state'],'success',job.get('error'))
         self.client.get(url,headers={'X-Demo-Role':'platform'})

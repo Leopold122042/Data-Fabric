@@ -280,9 +280,21 @@ class Execution:
         timeline=list(job['timeline']);previous=self.store.get('job',job.get('retry_of','')) if job.get('retry_of') else None
         try:
             grant=self.guard(job,plan,'begin_read')
-            live_key=fallback.version_key(self,plan,grant)
+            from management.catalog.grading import decide
+            grade=decide(self.runtime,plan)
+            metadata_only=grade['level']==5 and (plan.get('output_policy') or {}).get('origin')=='catalog'
+            if metadata_only and grant.get('account_level'):
+                from platform_core.resource_acl import explicit_view
+                account=self.runtime.account_store.account(job['actor'])
+                metadata_only=not (account and explicit_view(self.runtime,account,plan))
+            live_key=None if metadata_only else fallback.version_key(self,plan,grant)
             failure=None
-            for nid in plan['order']:
+            if metadata_only:
+                data_read={'mode':'metadata_only','read_at':now()}
+                timeline.append({'stage':'metadata_only','time':now()})
+                for nid in plan['order']:
+                    node_states[nid]={'status':'skipped','reason':'仅提供资源说明，未读取来源明细'}
+            for nid in ([] if metadata_only else plan['order']):
                 node=next(n for n in plan['nodes'] if n['id']==nid);grant=self.guard(job,plan,'node:'+nid)
                 timeline.append({'stage':'node_started','node':nid,'time':now()})
                 node_status='success'
@@ -321,7 +333,7 @@ class Execution:
                                     service_snapshot=synced_at or service_snapshot
                                     trace.update(scope=result.get('scope'),synced_at=synced_at,
                                                  row_count=len(result['rows']))
-                            elif node['operation']=='medical':result=aggregate(grant['min_group_size']);trace={'fixture':'reconstructed-fictional','suppression':True}
+                            elif node['operation']=='medical':result=aggregate(grant['min_group_size']);trace={'fixture':'reconstructed-fictional','suppression':bool(grant['min_group_size'])}
                             elif node['operation']=='view':
                                 view=self.get_view(plan,node)
                                 constraints=compile_node(plan['execution_policy'],node,view)
@@ -357,7 +369,12 @@ class Execution:
                     active=self.store.require('job',job['id']);self.update('job',active,{'nodes':node_states,'timeline':timeline})
             if failure and not live_key:
                 raise failure
-            if failure:
+            if metadata_only:
+                output={'columns':grade['fields'],'rows':[]}
+                if plan['execution_policy'].get('complete_dataset'):
+                    from contracts.execution.constraints import COMPLETE_DATASET_NOTICE
+                    output['notice']=COMPLETE_DATASET_NOTICE
+            elif failure:
                 self.guard(job,plan,'fallback_read')
                 previous_delivery=fallback.prior(self,live_key,job['actor'])
                 output,trace,data_read=fallback.recover(self,plan,grant,previous_delivery,failure)

@@ -42,7 +42,7 @@ CONTENT_PATTERNS = (
 )
 METADATA_VALUES = {
     'notice': {
-        '部分分组未满足输出条件', '部分分组可能未满足输出条件',
+        '按实际记录汇总', '部分分组未满足输出条件', '部分分组可能未满足输出条件',
         '本地对象级结果',
         '源库实时读取',
         COMPLETE_DATASET_NOTICE,

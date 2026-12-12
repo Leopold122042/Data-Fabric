@@ -1221,7 +1221,7 @@ async function perform(control, label, handler) {
 async function initialize() {
   if (!await enterPage('source')) return;
   const add = get('sourceAdd');
-  if(Number(currentAccess().principal?.level)===4&&allowed('relation.create')){
+  if(Number(currentAccess().principal?.level)===5&&allowed('relation.create')){
     const review = element('a', '关联待办', 'mf-button');
     review.href = '/static/management/catalog.html?relations=review';
     add.before(review);

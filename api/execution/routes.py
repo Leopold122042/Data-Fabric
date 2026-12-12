@@ -29,6 +29,7 @@ def create_router(runtime,identity):
         except ValueError:raise DomainError('请求必须为JSON对象')
         if not isinstance(value,dict):raise DomainError('请求必须为JSON对象')
         return value
+    from management.catalog.grading import direct
     def owned(kind,oid,user):
         value=e.store.require(kind,oid)
         if not can_read_execution(runtime,kind,value,user):raise DomainError('无权访问该记录',403)
@@ -125,7 +126,7 @@ def create_router(runtime,identity):
             return {'job':job,'grant':{'id':grant['id'],'expires_at':grant['expires_at']},
                     'authorization':{'basis':'account_level','level':level_for(user),'status':'approved'},
                     'note':'已按当前账户权限自动登记限期授权并提交执行；运行阶段会再次核验账户等级、数据范围、方案版本和期限。'}
-        if level_for(user)<4:
+        if level_for(user)<5:
             raise DomainError('请先核对本次方案用途和执行步骤，再一次确认意图并执行。',409)
         return e.submit(oid,data.get('version'),data.get('grant_id',''),user['id'],data.get('retry_of'),data.get('priority',0))
     @router.post('/jobs/{oid}/cancel')
@@ -137,7 +138,7 @@ def create_router(runtime,identity):
         user=who(request,action='delivery.read');d=owned('delivery',oid,user);p=e.get(d['plan_id'],d['plan_version']);e.current(p)
         with e.lock,e.management.store.lock:
             e.current(p)
-            value=e.delivery.read(oid,user['id'],p)
+            value=e.delivery.read(oid,user['id'],p);direct(runtime,p,user)
             if p['circulation_mode']=='api':
                 return {**{k:v for k,v in value.items() if k!='result'},'reference':'/api/execution/deliveries/'+oid+'/data'}
             grant=e.store.require('grant',value['grant_id'])
@@ -148,7 +149,7 @@ def create_router(runtime,identity):
         user=who(request,action='delivery.reference');d=owned('delivery',oid,user);p=e.get(d['plan_id'],d['plan_version'])
         if p['circulation_mode']!='api':raise DomainError('该方案不是API引用交付',409)
         with e.lock,e.management.store.lock:
-            e.current(p);value=e.delivery.read(oid,user['id'],p)
+            e.current(p);value=e.delivery.read(oid,user['id'],p);direct(runtime,p,user)
             grant=e.store.require('grant',value['grant_id'])
             return project_result(value['result'],user,grant.get('min_group_size',5))
     portal_exports=APIRouter(prefix='/api/portal',tags=['用户工作台'],route_class=ExecutionRoute)
@@ -160,7 +161,9 @@ def create_router(runtime,identity):
         user=who(request,action='delivery.download');d=owned('delivery',oid,user);p=e.get(d['plan_id'],d['plan_version'])
         if p['circulation_mode']!='download':raise DomainError('方案未确认下载交付模式',403)
         with e.lock,e.management.store.lock:
-            e.current(p);result=e.delivery.read(oid,user['id'],p)
+            from management.catalog.grading import permit
+            permit(runtime,p,'download',user)
+            e.current(p);result=e.delivery.read(oid,user['id'],p);direct(runtime,p,user)
             grant=e.store.require('grant',result['grant_id'])
             result={**result,'result':project_result(result.get('result'),user,grant.get('min_group_size',5))}
             return Response(json.dumps(result,ensure_ascii=False),media_type='application/json',headers={'Content-Disposition':'attachment; filename="delivery.json"','Cache-Control':'no-store'})

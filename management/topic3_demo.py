@@ -20,7 +20,7 @@ SERVICE_CATALOG = {
     'T3-SVC-FEATURES': ('特征提取服务', '仅提取 T0 之前且位于约定时间窗内的合成特征。'),
     'T3-SVC-RISK': ('风险计算服务', '使用固定规则演示计算风险分层；不作为临床模型。'),
     'T3-SVC-AGGREGATE': ('域内聚合服务', '在来源域内按风险分层聚合合成记录。'),
-    'T3-SVC-SUPPRESS': ('小样本抑制服务', '按已确认最小分组规模抑制小样本结果。'),
+    'T3-SVC-SUPPRESS': ('汇总结果校验服务', '核验分组及计数后交付汇总结果。'),
     'T3-SVC-QUALITY': ('质量验收服务', '按逐字段缺失率、单位和时点检查数据集。'),
     'T3-SVC-SNAPSHOT': ('固定版本生成服务', '将合成数据结果、质量报告和血缘绑定为版本。'),
     'T3-SVC-REVIEW': ('交付复核服务', '核对用途、对象范围、输出粒度和交付条件。'),
@@ -120,7 +120,7 @@ class Topic3Demo:
     def _project_result_for_user(result, user):
         from platform_core.access import level_for, project_result
         level = level_for(user)
-        if level >= 4:
+        if level >= 5:
             return result
         if level < 2:
             return {'columns': [], 'rows': [], 'message': '当前账户仅可发起服务，不能查看结果明细。'}
@@ -150,7 +150,7 @@ class Topic3Demo:
         common = {
             'purpose': '', 'scope_id': '', 'fields': ['age_years', 'bmi', 'fasting_glucose', 'hba1c', 'family_history'],
             'feature_window_days': 90, 'outcome_window_days': 365, 'quality_min_complete': 0.95,
-            'min_group_size': 5, 'expires_at': expires, 'circulation_mode': 'source_domain_compute',
+            'min_group_size': 0, 'expires_at': expires, 'circulation_mode': 'source_domain_compute',
             'delivery_methods': ['controlled_access', 'api_reference', 'approved_file'],
             'delivery_method': 'controlled_access', 'output_mode': 'aggregate',
         }
@@ -215,7 +215,7 @@ class Topic3Demo:
         visible_runs = []
         for run in runs:
             clean = {k: v for k, v in run.items() if k not in ('result', 'output')}
-            if level >= 4:
+            if level >= 5:
                 clean['result_preview'] = run.get('result')
                 clean['output_preview'] = run.get('output')
             elif level >= 2 and run.get('result'):
@@ -228,7 +228,7 @@ class Topic3Demo:
         visible_datasets = []
         for item in datasets:
             clean = {k: v for k, v in item.items() if k != 'rows'}
-            if level >= 4:
+            if level >= 5:
                 clean['rows'] = item.get('rows', [])
             visible_datasets.append(clean)
         return {
@@ -240,7 +240,7 @@ class Topic3Demo:
             'improvement': self.store.get('improvement', case.get('improvement_id', '')) if case.get('improvement_id') else None,
             'services': [s for s in self.store.list('topic3_service') if s.get('lifecycle') == 'published'],
             'permission': {'level': level, 'can_view_rows': level >= 2,
-                           'can_view_source_values': level >= 4},
+                           'can_view_source_values': level >= 5},
         }
 
     def interpret(self, case_id, body, user):
@@ -297,15 +297,12 @@ class Topic3Demo:
             feature_days = int(spec.get('feature_window_days', 90))
             outcome_days = int(spec.get('outcome_window_days', 365))
             quality = float(spec.get('quality_min_complete', .95))
-            min_group = int(spec.get('min_group_size', 5))
         except (TypeError, ValueError):
-            raise DomainError('时间窗、质量阈值或最小分组数格式无效')
+            raise DomainError('时间窗或质量阈值格式无效')
         if not 1 <= feature_days <= 365 or not 1 <= outcome_days <= 1095:
             raise DomainError('时间窗须在允许的演示范围内')
         if quality < .95 or quality > 1:
             raise DomainError('本案例质量约定固定为缺失率不高于5%；不能通过降低阈值验收')
-        if min_group < 5 or min_group > 100:
-            raise DomainError('最小分组人数不得低于5')
         circulation = spec.get('circulation_mode')
         delivery = spec.get('delivery_method')
         delivery_methods = spec.get('delivery_methods', ['controlled_access', 'api_reference', 'approved_file'])
@@ -323,7 +320,7 @@ class Topic3Demo:
         normalized = {
             'purpose': purpose, 'scope_id': scope, 'fields': fields,
             'feature_window_days': feature_days, 'outcome_window_days': outcome_days,
-            'quality_min_complete': quality, 'min_group_size': min_group,
+            'quality_min_complete': quality, 'min_group_size': 0,
             'circulation_mode': circulation, 'delivery_method': delivery,
             'delivery_methods': delivery_methods, 'output_mode': output_mode,
             'expires_at': expires.isoformat(), 'cohort_age_min': 40 if case['scenario'] == 'dataset' else None,
@@ -407,7 +404,7 @@ class Topic3Demo:
             'object': ['对象范围明确为 S001，保留查询、特征、风险和交付复核四个必要节点。',
                        '对象级输出与院内职责场景相配；不进入人群聚合节点。'],
             'group': ['复用对象级需求的查询、特征和风险基础服务。',
-                      '新增来源域内聚合与小样本抑制，跨机构只交付汇总结果。'],
+                      '新增来源域内聚合与结果校验，跨机构只交付汇总结果。'],
             'dataset': ['按 P-DEMO-01 年龄队列与首次合格 T0 去重。',
                         '随访结局服务补齐后才生成完整图；质量不达标时快照节点被阻断。'],
         }[sid]
@@ -604,6 +601,8 @@ class Topic3Demo:
             return {'groups': [{'risk_band': k, 'count': v} for k, v in sorted(counts.items())],
                     'denominator': len(data['rows']), 'location': 'A医院来源域（合成演示）'}
         if handler == 'T3-SVC-SUPPRESS':
+            if any(type(x.get('count')) is not int or x['count'] < 0 for x in data['groups']):
+                raise DomainError('分组计数格式无效')
             min_group = spec['min_group_size']
             groups = [{'risk_band': x['risk_band'], 'count': x['count']} for x in data['groups'] if x['count'] >= min_group]
             return {'columns': ['risk_band', 'count'], 'rows': [[x['risk_band'], x['count']] for x in groups],
@@ -837,7 +836,7 @@ class Topic3Demo:
             rows = source.get('rows', [])
             columns = list(source.get('field_dictionary', {}).keys())
             raw = {'columns': columns, 'rows': [[row.get(name) for name in columns] for row in rows]}
-            if level_for(user) >= 4:
+            if level_for(user) >= 5:
                 projected = raw
             elif level_for(user) >= 2:
                 projected = project_result(raw, user, 5)
@@ -850,10 +849,10 @@ class Topic3Demo:
                 dataset['message'] = projected['message']
         elif level_for(user) < 2:
             result = {'columns': [], 'rows': [], 'message': '当前账户仅可发起服务，不能查看结果明细。'}
-        elif level_for(user) < 4 and isinstance(result, dict):
+        elif level_for(user) < 5 and isinstance(result, dict):
             result = self._project_result_for_user(result, user)
         self._record_event(case_id, user['id'], '读取交付结果', delivery['id'],
-                           '已按账户等级投影结果' if level_for(user) < 4 else '按4级账户权限读取合成结果')
+                           '已按账户等级投影结果' if level_for(user) < 5 else '按5级账户权限读取合成结果')
         return {'delivery': delivery, 'result': result, 'dataset': dataset, 'synthetic_only': True}
 
     def action(self, case_id, action, body, user):

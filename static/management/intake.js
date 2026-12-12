@@ -250,12 +250,12 @@ setConstraintsButton=action('设置执行条件',async()=>{
   ['all_rows','已明确允许全部对象（仍限制时间窗）','checkbox'],['time_field','数据时间字段（ISO日期或带时区时间）','select',options],
   ['output_mode','输出粒度','select',[['aggregate','汇总统计'],['object','对象级（受字段分类检查）']]],
   ['allow_controlled','允许受控查看','checkbox'],['allow_api','允许API引用','checkbox'],['allow_download','允许下载','checkbox'],
-  ['quality_min_complete','完整率下限（0至1，1表示无缺失）','number',[],1],['max_rows','最大交付行数（1至200）','number',[],200],['min_group_size','最小分组记录数（0 表示无门槛）','number',[],0]
+  ['quality_min_complete','完整率下限（0至1，1表示无缺失）','number',[],1],['max_rows','最大交付行数（1至200）','number',[],200]
  ],{...old,scope_kind:scope.kind||'rows',scope_field:first.field||'',scope_op:first.op||'=',scope_value:first.value??'',scope_value_type:typeof first.value==='number'?'number':'text',all_rows:scope.all_rows||false,allow_controlled:old.circulation_modes?old.circulation_modes.includes('controlled_compute'):true,allow_api:old.circulation_modes?.includes('api')||false,allow_download:old.circulation_modes?.includes('download')||false});
  if(!b)return;
  const filters=b.scope_field?[{field:b.scope_field,op:b.scope_op,value:b.scope_value_type==='number'?Number(b.scope_value):b.scope_value}]:[];
  if(b.scope_value_type==='number'&&b.scope_field&&(b.scope_value.trim()===''||!Number.isFinite(Number(b.scope_value))))throw Error('请填写有效数值');
- const execution_constraints={scope:b.scope_kind==='metadata'?{kind:'metadata'}:{kind:'rows',filters,all_rows:b.all_rows},time_field:b.scope_kind==='rows'?b.time_field:null,output_mode:b.output_mode,circulation_modes:[...(b.allow_controlled?['controlled_compute']:[]),...(b.allow_api?['api']:[]),...(b.allow_download?['download']:[])],quality_min_complete:b.quality_min_complete,max_rows:b.max_rows,min_group_size:b.min_group_size};
+ const execution_constraints={scope:b.scope_kind==='metadata'?{kind:'metadata'}:{kind:'rows',filters,all_rows:b.all_rows},time_field:b.scope_kind==='rows'?b.time_field:null,output_mode:b.output_mode,circulation_modes:[...(b.allow_controlled?['controlled_compute']:[]),...(b.allow_api?['api']:[]),...(b.allow_download?['download']:[])],quality_min_complete:b.quality_min_complete,max_rows:b.max_rows,min_group_size:0};
  const saved=await api('/demands',{...r,expected_version:r.version,execution_constraints,quality:b.quality_min_complete===1?'完整':'完整率',delivery:b.output_mode==='aggregate'?'汇总':'对象级'});await load();show(saved,'执行条件已保存，需重新确认规格');
 });
 specConfirmButton=action('人工确认规格',async()=>{if(kind!=='demand')throw Error('请切换到需求单');const r=need();const flows=(await api('/demands/'+r.id+'/flows')).items;if(flows.length)activeFlow=flows[0];if(!activeFlow)throw Error('请先生成需求链路');renderFlow(activeFlow,activeFlow.state==='waiting_manual_spec_confirmation'?'待你确认任务规格':'需求流程详情');},'#actions',{key:'demand.confirm',tabs:['demand'],selected:true});

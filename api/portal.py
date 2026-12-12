@@ -69,6 +69,27 @@ def create_router(runtime, identity):
         principal=identity.principal(request)
         if action: require_action(principal,action)
         return principal
+    def check_shape(principal,shape):
+        from platform_core.resource_acl import current,Missing
+        require_table_scope(principal,shape['tables'])
+        if level_for(principal)==5:return
+        scope=current(runtime)
+        fields=shape.get('fields',[])
+        scope.require(principal,fields,'discover')
+        checks=['overview']
+        if len(shape['tables'])>1:checks.append('join')
+        if shape.get('calculation'):checks.append('compute')
+        missing={a:[k for k in fields if a not in scope.rights(principal,k)] for a in checks}
+        if not shape.get('calculation') and fields:
+            rights=set.intersection(*(scope.rights(principal,k) for k in fields))
+            if not rights & {'view','mask','compute','sandbox'}:
+                missing['view']=[k for k in fields if 'view' not in scope.rights(principal,k)]
+        missing={a:keys for a,keys in missing.items() if keys}
+        if missing:
+            err=Missing(scope,principal,[k for keys in missing.values() for k in keys],next(iter(missing)))
+            err.operations=list(missing)
+            raise err
+
     def owned(flow_id, principal):
         flow=store.require('intake_flow',flow_id)
         demand=store.require('demand',flow['demand_id'])
@@ -84,7 +105,7 @@ def create_router(runtime, identity):
         permission=account_permission(principal)
         return {'level':permission['level'],'visibility':permission['visibility'],
                 'allowed_tables':[table['name'] for table in available_tables],
-                'scope_limited':permission['level']<4}
+                'scope_limited':permission['level']<5}
 
     def can_recount(flow,principal):
         shape=flow.get('professional_preview') or {}
@@ -170,7 +191,7 @@ def create_router(runtime, identity):
                 try:
                     require_object_scope(principal,store,source_objects)
                 except DomainError:in_scope=False
-            elif level_for(principal)<4:in_scope=False
+            elif level_for(principal)<5:in_scope=False
             publishable=item.get('lifecycle')=='published' and can_read_management(runtime,'service',item,principal) and in_scope
             if item.get('dataset_definition'):
                 reason=None
@@ -225,7 +246,7 @@ def create_router(runtime, identity):
                 'description':'选择数据集，在医疗数据中统计去重患者，在 OpenAlex 中统计去重作者。',
                 'status':'可调用' if any(option[:2] in connected_tables for option in people_options) else '待连接',
                 'input':'选择数据集和人员口径','query_text':'统计人数'})
-        if level==4 and doris:
+        if level==5 and doris:
             for source,alias,service_id in doris.services():
                 _, table=source.tables[alias]
                 registered.append({'id':service_id,'name':f'{table} 记录数',
@@ -299,8 +320,8 @@ def create_router(runtime, identity):
                 'query_tools':query_tools,
                 'can_prepare_custom_service':can_prepare,
                 'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
-                'doris_sources':doris.statuses() if level==4 and doris else [],
-                'doris_config_error':doris.config_error if level==4 and doris else None,
+                'doris_sources':doris.statuses() if level==5 and doris else [],
+                'doris_config_error':doris.config_error if level==5 and doris else None,
                 'permission':{'level':level,'label':f'{level}级 · '+principal.get('visibility','按账户权限提供服务'),
                               'dataset_tables':principal.get('dataset_tables',[])},
                 'composition':{'enabled':True,'message':'确认查询意图后，自动按账户等级和数据范围执行；每一步保留来源、版本和运行记录。'}}
@@ -329,7 +350,7 @@ def create_router(runtime, identity):
     @router.post('/services/{service_id}/run-live')
     def run_live_service(service_id:str,request:Request):
         principal=user(request,'demand.create')
-        if level_for(principal)!=4:
+        if level_for(principal)!=5:
             raise DomainError('当前账户等级无权调用此实时数据服务',403)
         doris=runtime.management.catalog.doris
         service=next((item for item in doris.services() if item[2]==service_id),None) if doris else None
@@ -350,7 +371,7 @@ def create_router(runtime, identity):
         try:
             count=source.count(alias)
             current=user(request)
-            if current['id']!=principal['id'] or level_for(current)!=4:
+            if current['id']!=principal['id'] or level_for(current)!=5:
                 raise DomainError('账户权限已变化，未返回服务结果',403)
             latest=store.require('object',table['id'])
             if latest['version']!=table['version'] or latest['status']!='active':
@@ -363,6 +384,10 @@ def create_router(runtime, identity):
         return {'service_id':service_id,'count':count,'suppressed':count is None,
                 'source_id':source.id,'evidence_id':record['id']}
     def catalog(principal, objects=None):
+        from platform_core.resource_acl import current
+        scope=current(runtime)
+        from management.catalog.grading import catalog_rows
+        grades={r['id']:r['level'] for r in catalog_rows(store)}
         definitions={r['field_id']:r for r in FieldLibrary(store).items() if r['status']!='retired'}
         source_names={source['id']:source['name'].strip() or None for source in store.list('source')
                       if isinstance(source.get('name'), str)}
@@ -378,12 +403,14 @@ def create_router(runtime, identity):
             if table.get('kind')!='table' or not can_access_table(principal,table):continue
             fields=[]
             for field in fields_by_table[table['id']]:
+                allowed=scope.rights(principal,field['id'])
+                if 'discover' not in allowed:continue
                 definition=definitions.get(field['id'],{})
-                fields.append({'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
+                fields.append({'permissions':sorted(allowed),'grade':grades.get(field['id'],3),'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
                     'definition':definition.get('definition',''),'aliases':definition.get('aliases',[]),
                     'status':definition.get('status','draft'),
                     'classification':field_classification(field),'type':field.get('structure',{}).get('type','unknown')})
-            tables.append({'id':table['id'],'name':table.get('table') or table['name'],'source':table.get('source_id'),
+            tables.append({'permissions':sorted(scope.rights(principal,table['id'])),'grade':max((f['grade'] for f in fields),default=3),'id':table['id'],'name':table.get('table') or table['name'],'source':table.get('source_id'),
                 'source_label':source_names.get(table.get('source_id')),
                 'connected':intake._source_connection_status(table)=='connected','fields':fields,
                 'label':table.get('meaning') or table['name'],
@@ -404,24 +431,28 @@ def create_router(runtime, identity):
             table = visible_tables.get(change['table_id'])
             if not table or table['source'] != change['source_id']:
                 continue
+            if level_for(principal)<5:
+                from platform_core.resource_acl import current
+                scope=current(runtime)
+                if not all(scope.visible(principal,f) for f in scope.children.get(table['id'],[])):continue
             changes.append({**change, 'table_label': table['label'],
                             'source_label': source_names.get(table['source'], table['source'])})
         visible_sources = {table['source'] for table in tables}
         status = monitor.status()
         failed = [source for source in status['failed_sources']
-                  if level_for(principal) == 4 or source['source_id'] in visible_sources]
+                  if level_for(principal) == 5 or source['source_id'] in visible_sources]
         return {'field_changes': changes, 'field_change_status': {**status, 'failed_sources': failed}}
 
     @router.get('/skills')
     def list_skills(request:Request):
         principal=user(request,'demand.understand')
-        can_manage=level_for(principal)==4
+        can_manage=level_for(principal)==5
         return {'skills':skills.definitions(store,can_manage),'can_manage':can_manage}
 
     def skill_admin(request):
         principal=user(request,'service.update')
-        if level_for(principal)!=4:
-            raise DomainError('只有 4 级账户可以维护 Skill',403)
+        if level_for(principal)!=5:
+            raise DomainError('只有 5 级账户可以维护 Skill',403)
         return principal
 
     @router.post('/skills/{skill_id}/draft')
@@ -591,7 +622,7 @@ def create_router(runtime, identity):
             except DomainError as exc:
                 flow={**flow,'state':'attention','query_error':str(exc),'user_guidance':None}
         if (flow.get('query_mode')=='semantic' and flow['state']=='awaiting_chain_confirmation'
-                and flow.get('created_by')==principal['id'] and level_for(principal)==4
+                and flow.get('created_by')==principal['id'] and level_for(principal)==5
                 and 'clarification_answers' not in flow and '\n用户补充：' in flow.get('request_text','')):
             from management.intake.semantic_query import prepare, query_dialogue, legacy_diabetes_choice
             available=catalog(principal)
@@ -621,14 +652,20 @@ def create_router(runtime, identity):
                     flow={**flow,'assistant_plan':{**assistant_plan,'steps':[step]}}
         elif flow.get('query_draft'):
             shape=professional_shape(flow['query_draft'],store,complete_dataset=bool(flow.get('dataset_service')))
-            require_table_scope(principal,shape['tables'])
+            check_shape(principal,shape)
         timing=skill_execution(flow,principal,plan) if flow.get('skill') else None
         if timing:
             flow={**flow,'skill_execution':timing}
+        from management.catalog.grading import decide, switches
+        grade=decide(runtime,plan) if plan else None
+        from platform_core.resource_acl import plan_rights,verified_admin
+        downloads=bool(plan and 'download' in plan_rights(runtime,principal,plan) and (
+            switches(store,grade['level'])['download'] or (verified_admin(runtime,principal)
+            and not store.get('grade_switches',str(grade['level'])))))
         return {'flow':flow,'can_recount':can_recount(flow,principal),
                 'can_edit_query':can_edit_query(flow,principal),
                 'can_register_dataset_service':can_register_dataset(flow,principal),
-                'can_download':bool(plan and plan.get('circulation_mode')=='download'
+                'can_download':bool(downloads and plan.get('circulation_mode')=='download'
                 and can_read_execution(runtime,'plan',plan,principal)),
                 'demand':store.require('demand',flow['demand_id'])}
 
@@ -690,6 +727,10 @@ def create_router(runtime, identity):
                 raise DomainError('上一版交付已失效或不可用',410)
             plan=execution.get(previous['plan_id'],previous['plan_version'])
             require_plan_scope(principal,runtime,plan)
+            from management.catalog.grading import direct
+            from platform_core.resource_acl import plan_rights
+            plan_rights(runtime,principal,plan,'view')
+            direct(runtime,plan,principal)
             previous=execution.delivery.read(previous['id'],principal['id'],plan)
             result=project_result(previous['result'],principal,grant['min_group_size'],
                                   calculation=(plan.get('execution_policy') or {}).get('calculation'))
@@ -713,6 +754,18 @@ def create_router(runtime, identity):
         principal=user(request,'delivery.read')
         with runtime.execution.lock, store.lock:
             result=read_version(context_for(runtime,flow_id,delivery_id,principal),product_id)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @router.post('/federation/{action}')
+    def federation(action:str, body:dict, request:Request):
+        from execution.federation import handle
+        result=handle(runtime,user(request,'delivery.read'),action,body)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
+    @router.post('/research/{action}')
+    def research(action:str, body:dict, request:Request):
+        from execution.research import handle
+        result=handle(runtime,user(request,'delivery.read'),action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @router.post('/queries/{flow_id}/dataset-quality/{action}')
@@ -886,8 +939,6 @@ def create_router(runtime, identity):
         return allowed,tools
 
     def candidate_output_blocker(card, principal):
-        if level_for(principal)==1 and card['status']=='ready' and not card['plan'].get('scalar_count'):
-            return '当前账户只能查看单值计数，无法查看这项候选的输出。'
         return None
 
     @router.get('/service-discovery')
@@ -901,7 +952,15 @@ def create_router(runtime, identity):
         can_manage=principal.get('role')=='platform'
         cards=[card for row in store.list(discovery.CANDIDATE)
                if (card:=discovery.candidate_card(row,snapshot,allowed,tools,can_review_all=can_manage))]
+        from management.catalog.grading import catalog_rows, ROUTES
+        ratings={(row['meta']['source'],row['meta']['table'],row['meta']['field']):row['level']
+                 for row in catalog_rows(store)}
         for card in cards:
+            candidate=store.require(discovery.CANDIDATE,card['id'])
+            tables=[store.require('object',t) for t in candidate['table_ids']]
+            used={(t['source_id'],t.get('table') or t['name']) for t in tables}
+            high=max((v for (sid,table,_),v in ratings.items() if (sid,table) in used),default=3)
+            card['grading_hint']='来源最高 L'+str(high)+' · '+ROUTES[high]+'，按最终输出重新判定'
             if blocker:=candidate_output_blocker(card,principal):
                 card.update(status='restricted',gap=blocker)
         cards.sort(key=lambda item:(item['status']!='ready',item['name']))
@@ -1235,7 +1294,8 @@ def create_router(runtime, identity):
                                      complete_dataset=dataset,skill=skill,
                                      template_parameters=body.get('template_parameters'),candidate_query=binding)
         shape=flow.get('professional_preview') or {}
-        require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
+        if shape.get('tables') and shape.get('fields'):check_shape(principal,shape)
+        else:require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return {'flow':flow}
 
     @router.post('/queries/{flow_id}/clarify')
@@ -1278,7 +1338,8 @@ def create_router(runtime, identity):
                                         selected_intent=selected_intent,clarifications=history,
                                         tools=tools)
         shape=updated.get('professional_preview') or {}
-        require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
+        if shape.get('tables') and shape.get('fields'):check_shape(principal,shape)
+        else:require_table_scope(principal,shape.get('tables') or ([shape['table']] if shape.get('table') else []))
         return {'flow':updated}
 
     @router.post('/queries/{flow_id}/retry-understanding')
@@ -1321,7 +1382,7 @@ def create_router(runtime, identity):
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:raise DomainError('请选择是否返回完整查询结果')
         shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
-        require_table_scope(principal,shape['tables'])
+        check_shape(principal,shape)
         definitions=FieldLibrary(store).confirmed()
         calculation=shape.get('calculation')
         outputs=([{'name':'count','label':CALCULATION_LABELS[calculation['kind']],'classification':'aggregate'}]
@@ -1329,7 +1390,16 @@ def create_router(runtime, identity):
                     'classification':field_classification(f)} for f in shape['output_fields']])
         if shape.get('analysis_columns'):
             outputs=shape['analysis_columns']
-        return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,
+        from management.catalog.grading import decide
+        preview_rules={f['name']:{'classification':field_classification(f),'source_fields':[{'id':f['id']}]}
+                       for f in shape['output_fields']}
+        if calculation and not preview_rules:
+            preview_rules={'count':{'classification':'aggregate','transform':'count'}}
+        preview_grade=decide(runtime,{'output_policy':{'origin':'catalog','columns':preview_rules},
+              'execution_policy':{'scope':{'filters':shape['filters'],'kind':'aggregate_lookup' if calculation else 'lookup'},
+                                  'calculation':calculation},
+              'output_mode':'aggregate' if calculation else 'object'})
+        return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,'grading':preview_grade,
             'filters':shape['filters'],'max_rows':shape['max_rows'],'tables':[t['name'] for t in shape['tables']],
             'order_by':shape['order_by'],'complete_dataset':dataset}
 
@@ -1341,7 +1411,7 @@ def create_router(runtime, identity):
         if body.get('expected_version')!=flow['version'] or not can_recount(flow,principal):
             raise DomainError('请刷新后重新核对统计范围及账户权限',409)
         shape=professional_shape(flow['query_draft'],store)
-        require_table_scope(principal,shape['tables'])
+        check_shape(principal,shape)
         if flow['query_mode']=='semantic':
             require_action(principal,'demand.understand')
             from management.intake.semantic_query import prepare, compile_intent, query_dialogue
@@ -1369,7 +1439,7 @@ def create_router(runtime, identity):
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:raise DomainError('请选择是否返回完整查询结果')
         shape=professional_shape(body.get('sql'),store,complete_dataset=dataset)
-        require_table_scope(principal,shape['tables'])
+        check_shape(principal,shape)
         if dataset:
             info=dataset_metadata(shape,store,name='完整查询结果',grain='每行是一条满足筛选和关联条件的结果')
             return {'flow':save_professional_flow(shape,principal,True,dataset_info=info)}
@@ -1624,8 +1694,6 @@ def create_router(runtime, identity):
                 raise DomainError('执行方案的来源已超出候选范围，请重新提交。',403)
             candidate_templates.require_selected_scope(binding,flow)
             calculation=shape.get('calculation') or {}
-            if level_for(principal)==1 and (not calculation or calculation.get('groups') or calculation.get('measures')):
-                raise DomainError('当前账户只能查看单值计数，无法查看本次选定的输出。',403)
             require_candidate_skill(flow,plan,principal)
         require_plan_scope(principal,runtime,plan)
         plan=runtime.execution.store.require('plan',plan['id'],plan['version'])

@@ -13,7 +13,7 @@ from platform_core.storage import DomainError
 
 OPERATIONS_COLUMNS = {'campus': 'string', 'category': 'string', 'status': 'string', 'count': 'integer'}
 OPERATIONS_COLUMN_LABELS = {'campus': '院区', 'category': '分类', 'status': '状态或时段', 'count': '记录数'}
-MIN_GROUP_SIZE = 5
+MIN_GROUP_SIZE = 0
 
 
 def validate_operations_params(service_id, params):
@@ -155,6 +155,12 @@ def run_operations(runtime, service_id, params, *, min_group_size):
     checked = validate_operations_params(service_id, params)
     recipe = OPERATIONS_RECIPES[service_id]
     source_path = _registered_path(runtime, recipe['source_table'])
+    from execution.aggregate_worker import compute
+    return compute('operations', [source_path], checked, min_group_size, service_id)
+
+
+def compute_operations(source_path, service_id, checked, min_group_size):
+    recipe = OPERATIONS_RECIPES[service_id]
     deadline = time.monotonic() + 6
     try:
         with closing(sqlite3.connect(source_path.as_uri() + '?mode=ro', uri=True, timeout=3)) as db:

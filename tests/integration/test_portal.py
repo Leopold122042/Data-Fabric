@@ -69,6 +69,10 @@ class PortalTest(unittest.TestCase):
         self.assertNotIn(registration['path'], str(graph))
         self.assertTrue(any(member['table_id'] == sensor['id'] for relation in graph['relations']
                             for member in relation['members']))
+        for n,names in enumerate([['vitals'],['vitals','visit'],['vitals','visit','patient']],1):
+            for table in graph['tables']:
+                self.post('/api/portal/permissions/rule',{'resource':table['id'],'subject':'level:'+str(n),
+                    'mode':'allow' if table['name'] in names else 'deny','actions':['discover'],'reason':'按资源控制可见范围'})
         for role, expected in [('requester', {'vitals'}), ('provider', {'vitals', 'visit'}),
                                ('auditor', {'vitals', 'visit', 'patient'})]:
             with self.subTest(role=role):
@@ -84,6 +88,8 @@ class PortalTest(unittest.TestCase):
         self.m.catalog.ingest('iot', {'tables': {'vitals': {'columns': ['pulse']}}})
         public_table = self.m.catalog.objects(source_id='iot', kind='table')[0]
         private_table = self.m.catalog.objects(source_id='his', kind='table')[0]
+        self.post('/api/portal/permissions/rule',{'resource':public_table['id'],'subject':'level:1',
+                'mode':'allow','actions':['discover'],'reason':'授权查看本表变化'})
         events = [
             {'id': f'change-{row["id"]}', 'table_id': row['id'], 'table_name': row['name'],
              'source_id': row['source_id'], 'detected_at': '2026-11-30T01:00:00+00:00',
@@ -119,7 +125,9 @@ class PortalTest(unittest.TestCase):
         f=self.post(prefix+'/submit-query',{'confirmed':True,'expected_version':f['version']})['flow']
         job=self.e.run(self.e.store.require('job',f['job_id']))
         self.assertEqual(job['state'],'success',job.get('error'))
-        current=self.client.get('/api/portal/queries/'+f['id']).json()['flow']
+        # The query was created by platform. Requests without the header use the requester fixture.
+        self.assertEqual(self.client.get('/api/portal/queries/'+f['id']).status_code,403)
+        current=self.client.get('/api/portal/queries/'+f['id'],headers={'X-Demo-Role':'platform'}).json()['flow']
         self.assertEqual(current['state'],'query_completed')
         result=self.post(prefix+'/read-delivery',{})
         return result['result']['rows']
@@ -280,7 +288,7 @@ class PortalTest(unittest.TestCase):
         self.e.security.revoke(running['grant_id'],'demo-platform')
         self.assertEqual(self.client.post(endpoint,json={},headers=headers).status_code,403)
 
-    def test_diabetes_service_delivers_zero_and_other_small_counts_to_level_four(self):
+    def test_diabetes_service_delivers_zero_and_other_small_counts_to_level_five(self):
         from management.intake.calculations import DIABETES_COUNTS
         from platform_core.access import project_result
 
@@ -320,7 +328,7 @@ class PortalTest(unittest.TestCase):
                 self.assertEqual(f['draft']['execution_constraints']['min_group_size'],0)
                 f=self.post(url+'/execute',{'expected_version':f['version'],'confirmed':True})['flow']
                 grant=self.e.store.require('grant',f['grant_id'])
-                self.assertEqual((grant['min_group_size'],grant['account_level']),(0,4))
+                self.assertEqual((grant['min_group_size'],grant['account_level']),(0,5))
                 job=self.e.run(self.e.store.require('job',f['job_id']))
                 self.assertEqual(job['state'],'success',job.get('error'))
                 headers={'X-Demo-Role':'platform'}
@@ -412,5 +420,8 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(self.e.get(failed['plan_id'],failed['plan_version'])['quality_min_complete'],1)
 
     def test_provider_cannot_start_query(self):
-        response=self.client.post('/api/portal/queries',json={'text':'test'},headers={'X-Demo-Role':'provider'})
+        # The demo account named provider now represents a level-2 requester.
+        provider={'id':'provider-test','level':2,'role':'provider'}
+        with patch.object(self.app.state.identity,'principal',return_value=provider):
+            response=self.client.post('/api/portal/queries',json={'text':'test'})
         self.assertEqual(response.status_code,403)

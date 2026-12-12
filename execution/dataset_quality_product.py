@@ -41,7 +41,7 @@ def unavailable_reason(plan, result, principal):
     return None
 
 
-def context_for(runtime, flow_id, delivery_id, principal):
+def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False):
     from execution.result_downloads import read_active_delivery
 
     require_action(principal,'delivery.read')
@@ -49,10 +49,17 @@ def context_for(runtime, flow_id, delivery_id, principal):
     flow=store.require('intake_flow',flow_id)
     if not can_read_management(runtime,'demand',store.require('demand',flow['demand_id']),principal):
         raise DomainError('当前账户无权读取此结果',403)
-    plan,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal)
-    result=project_result(delivery['result'],principal,grant['min_group_size'],
+    plan,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal,controlled=sandbox)
+    if sandbox:
+        from platform_core.resource_acl import plan_rights
+        plan_rights(runtime,principal,plan,'sandbox')
+        from management.catalog.grading import permit
+        from platform_core.resource_acl import verified_admin
+        if permit(runtime,plan,'sandbox',principal)['level']>=5 and not verified_admin(runtime,principal):
+            raise DomainError('该资源仅支持专项授权或已登记的源端服务',403)
+    result=project_result(delivery['result'],principal,grant['min_group_size'],authorized=True,
                           calculation=(plan.get('execution_policy') or {}).get('calculation'))
-    if not available(plan,result,principal):
+    if not available(plan,result,{**principal,'level':2} if sandbox and level_for(principal)==1 else principal):
         raise DomainError('数据集质量检查需要当前账户有权查看的单份明细结果',403)
     return cleaner.CleaningInput(runtime,flow,plan,delivery,result,principal)
 

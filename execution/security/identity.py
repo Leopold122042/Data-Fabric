@@ -4,7 +4,7 @@ from platform_core.access import account_permission
 from platform_core.storage import DomainError
 
 DEMO_USERS = {
-    'platform': {'id': 'demo-platform', 'role': 'platform', 'level': 4, 'display_name': '平台管理员'},
+    'platform': {'id': 'demo-platform', 'role': 'platform', 'level': 5, 'display_name': '平台管理员'},
     'provider': {'id': 'demo-provider', 'role': 'requester', 'level': 2, 'display_name': '供给方演示账户'},
     'requester': {'id': 'demo-requester', 'role': 'requester', 'level': 1, 'display_name': '需求方演示账户'},
     'auditor': {'id': 'demo-auditor', 'role': 'requester', 'level': 3, 'display_name': '数据管理演示账户'},

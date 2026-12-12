@@ -3,7 +3,7 @@ import {allowed,ready} from '/static/shared/access.js?v=0.1.28';
 import {relationshipWorkspace} from '/static/management/join-review.js?v=0.1.116';
 import {logicalTableWorkspace} from '/static/management/logical-tables.js?v=0.1.118';
 const access=await ready();
-const relationships=Number(access.principal.level)===4&&allowed('relation.create')
+const relationships=Number(access.principal.level)===5&&allowed('relation.create')
  ?relationshipWorkspace({onSaved:status}):null;
 const workbench=relationships&&allowed('object.annotate')?logicalTableWorkspace(async()=>{
  const id=selected?.id;

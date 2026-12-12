@@ -1,0 +1,29 @@
+dialog.research-dialog{width:min(590px,94vw);max-height:86vh;overflow:auto;border:1px solid #d9e5e2;border-radius:18px;padding:0;color:#173632;background:white;box-shadow:0 24px 85px #0f352e25}
+.research-dialog::backdrop{background:#112c3160}
+.research-dialog header,.research-dialog article{display:flex;align-items:center;gap:10px;padding:15px 22px;border-bottom:1px solid #e2ebe7}
+.research-dialog header strong,.research-dialog article div{flex:1;overflow-wrap:anywhere}
+.research-dialog section{padding:20px 24px}
+.research-dialog section[aria-busy=true]{opacity:.65}
+.research-dialog h2{font-size:20px;margin:12px 0;overflow-wrap:anywhere}
+.research-dialog p,.research-dialog small{display:block;color:#526c69;line-height:1.7;font-size:14px;margin:8px 0 16px}
+.research-dialog article{padding:12px 0}
+.research-dialog article small{margin:0}
+.research-dialog label{font-size:14px;flex:1;min-width:0}
+.research-dialog select,.research-dialog input{display:block;width:100%;padding:10px;border-radius:8px;background:white;border:1px solid #bfd6d1;margin:6px 0 14px}
+.research-dialog .rs-fields{display:flex;gap:14px}
+.research-dialog dl{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.research-dialog dl div{padding:12px;background:#eef7f3;border-radius:10px}
+.research-dialog dt{font-size:13px;color:#496961}
+.research-dialog dd{margin:4px 0 0;font-size:19px;font-weight:600}
+.research-dialog [role=alert]{color:#ae382b;margin:0 24px 14px}
+.research-dialog [role=alert]:empty{display:none}
+.research-dialog [hidden]{display:none!important}
+.research-dialog textarea{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid #bfd6d1;border-radius:8px;margin:6px 0;resize:vertical;font:inherit}
+.research-dialog .rs-table{max-height:290px;overflow:auto;margin:0 0 16px;border:1px solid #e2ebe7;border-radius:10px}
+.research-dialog .rs-table table{width:100%;min-width:0;border-collapse:collapse;font-size:14px}
+.research-dialog .rs-table :is(td,th){padding:9px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;border-bottom:1px solid #e2ebe7}
+.research-dialog .rs-table th{position:sticky;top:0;background:#eef7f3}
+.research-dialog .rs-table tr>:nth-last-child(-n+2){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dg-tag{display:inline-block;border-radius:6px;padding:4px 8px;font-size:13px;background:#edf1f4;color:#355665}
+.dg-1{background:#e0f4eb;color:#11634b}.dg-2{background:#e6f0fc;color:#225a96}.dg-3{background:#fff5ce;color:#795509}.dg-4{background:#ffebda;color:#994003}.dg-5{background:#ffe8e9;color:#a52130}
+.dg-stats{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}.dg-stats div{flex:1;padding:15px;border:1px solid #dae6e1;border-radius:12px;color:#536963}.dg-stats b{display:block;font-size:24px;color:#164a3c}

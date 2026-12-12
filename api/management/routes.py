@@ -29,15 +29,21 @@ def create_router(runtime,identity):
     def can_read(kind,item,user):
         return can_read_management(runtime,kind,item,user)
     def in_data_scope(kind,item,user):
-        if level_for(user)>=4:return True
+        if level_for(user)>=5:return True
         store=m.store
         try:
             if kind=='object':
+                from platform_core.resource_acl import current
+                if not current(runtime).visible(user,item['id']):return False
                 table_ids=table_ids_for_fields(store,[item['id']])
                 return all(can_access_table(user,store.require('object',oid)) for oid in table_ids)
             if kind=='field_definition':
                 field=store.get('object',item.get('field_id',''))
                 return bool(field and in_data_scope('object',field,user))
+            if kind in ('mapping','relation'):
+                from platform_core.resource_acl import current
+                ids=item.get('fields',[]) if kind=='mapping' else [item.get('source'),item.get('target')]
+                if not all(current(runtime).visible(user,k) for k in ids):return False
             if kind=='mapping':
                 ids=table_ids_for_fields(store,item.get('fields',[]))
                 return all(can_access_table(user,store.require('object',oid)) for oid in ids)
@@ -244,7 +250,7 @@ def create_router(runtime,identity):
         target=m.store.require('object',oid)
         if not in_data_scope('object',target,user):raise DomainError('当前权限下无法查看此目录对象',403)
         result=m.catalog.impact(oid)
-        if level_for(user)<4:
+        if level_for(user)<5:
             hidden={item['id'] for item in m.catalog.objects() if not in_data_scope('object',item,user)}
             result['upstream']=[item for item in result['upstream'] if item not in hidden]
             result['downstream']=[item for item in result['downstream'] if item not in hidden]
@@ -270,7 +276,7 @@ def create_router(runtime,identity):
 
     def relationship_admin(request):
         principal=who(request,action='relation.create')
-        if level_for(principal)!=4:
+        if level_for(principal)!=5:
             raise DomainError('关联设置和待办需要目录管理员权限',403)
         return principal
 
@@ -1173,23 +1179,69 @@ def create_router(runtime,identity):
                 raise DomainError('二维码对应的查询结果已不可用，请从原查询获取当前结果。',410)
             if flow.get('state')!='query_completed' or not flow.get('delivery_id'):
                 raise DomainError('当前流程还没有可读取的查询结果',409)
-            plan,delivery,grant=read_active_delivery(runtime,flow,flow['delivery_id'],user)
+            plan,delivery,grant=read_active_delivery(runtime,flow,flow['delivery_id'],user,controlled=True)
             flow=m.store.save('intake_flow',flow_id,{**flow,'delivery_result_read_at':datetime.now(timezone.utc).isoformat()},
                 flow['version'],user['id'],'用户读取受控查询交付结果')
         response.headers['Cache-Control']='no-store'
+        from management.catalog.grading import decide,switches
+        grade=decide(runtime,plan)
+        from platform_core.resource_acl import plan_rights
+        rights=plan_rights(runtime,user,plan)
+        flags=grade['channels']={k:v and k in rights for k,v in switches(m.store,grade['level']).items()}
+        from platform_core.resource_acl import verified_admin,explicit_view
+        if grade['restricted'] and explicit_view(runtime,user,plan) and (delivery['receipt'].get('data_read') or {}).get('mode')!='metadata_only':
+            grade['restricted']=False
+        if verified_admin(runtime,user) and (delivery['receipt'].get('data_read') or {}).get('mode')!='metadata_only':
+            grade['restricted']=False
+            if not m.store.get('grade_switches',str(grade['level'])):
+                flags.update(download=True,sandbox=True,token=True,qr=True)
+        if plan.get('output_mode')!='aggregate' and 'view' not in rights:
+            grade['restricted']=True
+        if grade['restricted']:
+            raw=delivery['result']
+            if grade['level']==5:
+                from execution.source_count import recipe
+                try:
+                    grade['source_count']=bool(recipe(runtime,plan))
+                except DomainError:
+                    grade['source_count']=False
+            eligible=(flags['sandbox'] and grade['level']<5 and flow.get('created_by')==user['id']
+                      and dataset_quality_reason(plan,raw,{**user,'level':max(2,level_for(user))}) is None)
+            summary={'fields':raw['columns'],'rows':None,'completeness':None}
+            definitions=(plan.get('output_policy') or {}).get('columns') or {}
+            summary['schema']=[{'name':key,'type':definitions.get(key,{}).get('type','unknown'),
+                                'missing':sum(row[i] is None or row[i]=='' for row in raw['rows'])
+                                    if grade['level']<5 and level_for(user)>=2 else None}
+                               for i,key in enumerate(raw['columns'])]
+            if grade['level']<5:
+                cells=[v for row in raw['rows'] for v in row]
+                summary.update(rows=len(raw['rows']),completeness=round(100*sum(v is not None and v!='' for v in cells)/len(cells),1) if cells else None)
+            if level_for(user)<2:
+                summary['completeness']=None
+            if grade['level']<=3 and 'mask' in rights:
+                summary['preview']=[['—' if v is None else '•••' for v in row] for row in raw['rows'][:3]]
+            return {'flow':flow,'delivery_id':delivery['id'],'grading':grade,'overview':summary,
+                    'result':{'columns':[],'rows':[],'suppressed':True},'can_research':eligible,
+                    'can_download':False,'can_share':False,'can_qr_download':False,
+                    'can_clean':False,'can_build_dataset':False,'expires_at':delivery['receipt']['expires_at']}
         permissions=download_permissions(plan,user)
+        if grade['level']!=1:
+            permissions['can_share']=False
+        elif (plan.get('output_policy') or {}).get('origin')=='catalog' and permissions['can_download']:
+            permissions['can_share']=True
         if has_skill_workbook(flow):
             permissions['can_share']=False
         permissions['can_qr_download']=(permissions['can_download']
                                        or account_qr_download_allowed(runtime,plan,grant,user))
-        if flow.get('dataset_service'):
-            permissions={**permissions,'can_download':permissions['can_download'] and level_for(user)>=2,
-                         'can_qr_download':permissions['can_qr_download'] and level_for(user)>=2,
-                         'can_share':False}
+        if flow.get('dataset_service'):permissions['can_share']=False
+        if not flags['download'] or 'download' not in rights:
+            permissions.update(can_download=False,can_share=False,can_qr_download=False)
+        if not flags['qr']:
+            permissions.update(can_share=False,can_qr_download=False)
         from management.catalog.imaging_delivery import image_columns
         from management.intake.skills import result_summary
         from execution.skill_report import build_skill_report
-        result=project_result(delivery['result'],user,grant.get('min_group_size',5),
+        result=project_result(delivery['result'],user,grant.get('min_group_size',5),authorized=True,
                               calculation=plan.get('execution_policy',{}).get('calculation'))
         quality_reason=dataset_quality_reason(plan,result,user)
         summary=result_summary(flow,result)
@@ -1202,9 +1254,10 @@ def create_router(runtime,identity):
                 source = m.store.get('source', coverage['source_id']) or {}
                 coverage = {**coverage, 'source_label':source.get('name') or coverage['source_id']}
         return {'flow':flow,'delivery_id':delivery['id'],
-                'image_columns':list(image_columns(runtime,plan)) if level_for(user)==4 else [],
+                'grading':grade,
+                'image_columns':list(image_columns(runtime,plan)) if level_for(user)==5 else [],
                 **permissions,
-                'can_clean':can_clean(plan,result,user),
+                'can_clean':can_clean(plan,result,user), 'can_research':flags['sandbox'] and dataset_quality_reason(plan,result,{**user,'level':max(2,level_for(user))}) is None,
                 'can_build_dataset':quality_reason is None,
                 'dataset_quality_reason':quality_reason,
                 'join_coverage':coverage,

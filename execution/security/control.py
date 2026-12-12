@@ -31,7 +31,7 @@ class Security:
             if not required:return None
             supplied=supplied if isinstance(supplied,dict) else {}
             expected_ids=set(required);supplied_ids=supplied.get('field_ids')
-            account_policy=(account_level in (1,2,3,4)
+            account_policy=(account_level in (1,2,3,4,5)
                 and supplied.get('approver_role')=='account_level'
                 and supplied.get('account_level')==account_level
                 and supplied.get('approver_id')==actor and actor==body.get('subject'))
@@ -69,7 +69,7 @@ class Security:
         data={k:body[k] for k in ('subject','purpose','plan_id','plan_version','expires_at')}
         data.update(mode=mode,status='active',scope='local-demo',min_group_size=min_group,max_rows=max_rows,
                     execution_policy_digest=plan['execution_policy_digest'],plan_digest=fingerprint(plan))
-        if account_level in (1,2,3,4):
+        if account_level in (1,2,3,4,5):
             data['authorization_basis']='account_level'
             data['account_level']=account_level
         if consent:
@@ -83,18 +83,28 @@ class Security:
             contract=self.store.require('contract',data['contract_id'])
             if (contract['plan_id'],contract['plan_version'])!=(data['plan_id'],data['plan_version']):raise DomainError('合约与方案版本不匹配')
         note=('账户等级策略批准范围内字段使用并登记本地授权；结果按账户等级投影；绑定方案版本与用途'
-              if account_level in (1,2,3,4) and (consent or identifier_consent) else
+              if account_level in (1,2,3,4,5) and (consent or identifier_consent) else
               '平台方批准需求方指定健康信息字段申请并登记本地授权；绑定方案版本与用途'
               if consent else '本地授权登记；跨机构授权适配器尚未接入')
         return self.store.save('grant',new_id('GRANT'),data,0,actor,note)
 
     def grant_for_account_level(self,body,actor,level):
-        if type(level) is not int or level not in (1,2,3,4):
+        if type(level) is not int or level not in (1,2,3,4,5):
             raise DomainError('账户权限等级无效',403)
         plan=self.store.require('plan',body.get('plan_id',''),body.get('plan_version'))
         from execution.security.output_policy import output_authorization_requirements
         requirements=output_authorization_requirements(plan)
         if requirements is None:raise DomainError('当前方案输出分类不完整，不能按账户等级授权',403)
+        from platform_core.access import require_computation_only
+        from platform_core.resource_acl import current,plan_rights
+        scope=current()
+        if scope and level<5:
+            from platform_core.resource_acl import state
+            rights=plan_rights(state.get()['runtime'],{'id':actor,'level':level},plan,'overview')
+            if not rights & {'sandbox','view','mask','compute'}:
+                require_computation_only(level,plan)
+        else:
+            require_computation_only(level,plan)
         request_id=new_id('LEVEL-AUTH')
         def approval(fields):
             if not fields:return None

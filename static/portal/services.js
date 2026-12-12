@@ -110,6 +110,7 @@ function discoveryCard(item,canRun) {
   const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
   const lines=[
     ['数据来源',item.sources?.join('、')],
+    ['使用范围',item.grading_hint],
     ['筛选范围',plan.all_records?'当前授权范围内的全部记录':(plan.filters||[])
       .map(filter=>filter.field+' '+filter.op+' '+filter.value).join('；')],
     ['分组字段',plan.groups?.join('、')],

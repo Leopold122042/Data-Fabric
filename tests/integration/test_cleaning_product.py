@@ -71,7 +71,7 @@ class CleaningProductTest(unittest.TestCase):
         self.assertEqual(unauthorized.status_code,403)
         accounts = self.app.state.accounts
         accounts.register_account('demo-platform','Fixture-Cleaning-Workbook!','清洗文件验收')
-        accounts.update_account('demo-platform',level=4)
+        accounts.update_account('demo-platform',level=5)
         token, _ = accounts.authenticate('demo-platform','Fixture-Cleaning-Workbook!')
         with TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token}) as owner:
             link = owner.post(path+'/download-link',json={'delivery_id':original_id,'cleaning_id':cleaned['id']})

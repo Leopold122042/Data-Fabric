@@ -14,7 +14,7 @@
  const sidebar=document.querySelector('.mf-sidebar');if(!sidebar)return;
  const intakeDock=document.querySelector('#intake-flow-dock');
  const access=await import('/static/shared/access.js?v=0.1.45');
- const {visibleNavigation}=await import('/static/shared/access-model.js?v=0.1.45');
+ const {visibleNavigation}=await import('/static/shared/access-model.js?v=0.1.47');
  const {icon}=await import('/static/shared/icons.js');
  access.bindRole();
  sidebar.replaceChildren();sidebar.classList.add('platform-sidebar');sidebar.setAttribute('aria-label','平台导航');

@@ -1,0 +1,110 @@
+import {init,$,esc,message} from './ui.js?v=0.1.28';
+const desk=$('#desk'), dialog=$('#grade-dialog');
+const tabs={home:'总览',resources:'资源授权',accounts:'账号授权',requests:'权限审批',templates:'权限模板',rules:'授权记录',audit:'操作审计'};
+let data,tab='home',account='',index={},query='',page=0;
+const date=x=>x?new Date(x).toLocaleString('zh-CN'):'长期';
+const names=ids=>ids.map(id=>index[id]?.name||id).join('、');
+const labels=ids=>ids.map(id=>data.actions[id]).join('、');
+const option=(id,name,sel=false)=>`<option value="${esc(id)}" ${sel?'selected':''}>${esc(name)}</option>`;
+const button=(action,label,id='')=>`<button type="button" class="mf-button" data-op="${action}" data-id="${esc(id)}">${label}</button>`;
+const accounts=()=>data.accounts.filter(a=>a.level<5).map(a=>option(a.id,a.display_name+' · '+a.id+' · A'+a.level,account===a.id)).join('');
+const box=(name,id,label,on)=>`<label><input type="checkbox" name="${name}" value="${esc(id)}" ${on?'checked':''}> ${esc(label)}</label>`;
+const checks=(keys,active=[])=>'<div class="rights">'+keys.map(k=>box('actions',k,data.actions[k],active.includes(k))).join('')+'</div>';
+const template=()=>'<select id="preset">'+option('','套用权限模板')+Object.keys(data.templates).map(n=>option(n,n)).join('')+'</select>';
+const duration=d=>`<label>有效天数（0 为长期） <input type="number" name="days" value="${d}" min="0" max="3650" required></label>`;
+async function call(action,body={}){
+ const res=await fetch('/api/portal/permissions/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const r=await res.json();if(!res.ok)throw Error(r.error||'操作失败');return r;
+}
+async function load(){
+ try{data=await call('center',{account});index=Object.fromEntries(data.resources.map(r=>[r.id,r]));paint()}
+ catch(e){message(e.message,true)}
+}
+function paint(){
+ const pending=data.requests.filter(x=>x.status==='待审批').length;
+ $('#subtabs').innerHTML=Object.entries(tabs).map(([k,v])=>button('tab',v+(k==='requests'?' '+pending:''),k)).join('')+
+ '<a class="mf-button" href="accounts.html">账户管理</a><a class="mf-button" href="grading.html">分级与专项审批</a>';
+ $('#subtabs [data-id="'+tab+'"]').classList.add('mf-button-primary');
+ let rows=[],headers=[],before='';
+ if(tab==='home'){
+  const counts=[['accounts','平台账户',data.accounts.length],['resources','登记资源',data.resources.length],['requests','待处理',pending],['rules','即将到期',[...data.rules,...data.requests.filter(x=>x.status==='已批准')].filter(x=>!x.expired&&Date.parse(x.expires)<Date.now()+7*86400000).length]];
+  desk.innerHTML='<div class="grade-summary">'+counts.map(([id,k,v])=>button('tab',k+' · '+v,id)).join('')+'</div><h2>授权规则</h2><p>五级管理员拥有平台全部资源权限。其他账户继承来源、逻辑表和字段策略，个人授权可补充权限，明确禁止优先。</p><p>字段变化后重新检查分级。签名变化或风险升级时，历史授权暂停适用于相关字段，请核验后重新保存。原交付合同仍有效。</p>';
+  message('当前有 '+pending+' 条权限申请待处理');return;
+ }
+ if(tab==='resources'||tab==='accounts'){
+  if(tab==='accounts')before='<label>查看账户实际权限 <select id="target">'+option('','选择账号')+accounts()+'</select></label>';
+  headers=['资源','敏感度',tab==='accounts'?'当前有效权限':'建议开放等级','操作'];
+  rows=data.resources.map(r=>[r.name,'L'+r.grade+(r.review?' · 待复核':''),tab==='accounts'?(account?labels(r.rights)||'无':'请先选择账号'):Object.keys(r.suggested).filter(k=>r.suggested[k].length).map(k=>'A'+k).join('、'),button('edit','权限设置',r.id)]);
+ }else if(tab==='templates'){
+  before=button('new','新增模板');headers=['模板','允许操作',''];
+  rows=Object.entries(data.templates).map(([k,v])=>[k,labels(v),'']);
+ }else if(tab==='requests'){
+  headers=['申请人','资源与用途','操作范围','状态','操作'];
+  rows=data.requests.slice().reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'']);
+ }else if(tab==='rules'){
+  headers=['对象','资源','权限','有效至','操作'];
+  rows=data.rules.map(r=>[r.subject,names([r.resource]),(r.mode==='deny'?'禁止 ':'允许 ')+labels(r.actions),date(r.expires),button('rule','调整或撤销',r.id)]);
+  rows.push(...data.requests.filter(r=>r.status==='已批准').map(r=>[r.owner,names(r.approved),labels(r.actions),date(r.expires),r.expired?'已到期':button('revoke','撤销',r.id)]));
+ }else{
+  headers=['时间','操作人','事件','操作'];rows=data.audit.map((r,i)=>[date(r.time),r.actor,r.event,button('history','历史',String(i))]);
+ }
+ rows=rows.filter(row=>row.slice(0,-1).join(' ').toLowerCase().includes(query));
+ page=Math.min(page,Math.max(0,Math.ceil(rows.length/30)-1));
+ desk.innerHTML=before+'<div class="grade-table"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.slice(page*30,page*30+30).map(row=>'<tr>'+row.map((s,i)=>'<td>'+(i===row.length-1?s:esc(s))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(page?button('prev','上一页'):'')+(rows.length>(page+1)*30?button('next','下一页'):'');
+ if($('#target'))$('#target').onchange=e=>{account=e.target.value;page=0;load()};
+ message('共 '+rows.length+' 项 · 第 '+(page+1)+' 页');
+}
+function form(title,html,submit){
+ dialog.innerHTML='<form><h2>'+esc(title)+'</h2>'+html+(submit?'<textarea name="reason" required maxlength="300" placeholder="填写用途或处理说明"></textarea>':'')+'<p role="alert"></p><footer>'+button('close','关闭')+(submit?'<button class="mf-button mf-button-primary">确认保存</button>':'')+'</footer></form>';
+ dialog.querySelector('[data-op=close]').onclick=()=>dialog.close();
+ const preset=$('#preset');
+ if(preset)preset.onchange=()=>{if(preset.value)dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=data.templates[preset.value].includes(c.value))};
+ dialog.querySelector('form').onsubmit=async e=>{
+  e.preventDefault();if(!submit)return;
+  const f=new FormData(e.target),b=Object.fromEntries(f);
+  try{await submit({...b,actions:f.getAll('actions'),resources:f.getAll('resources'),days:Number(b.days)});dialog.close();await load()}
+  catch(err){dialog.querySelector('[role=alert]').textContent=err.message}
+ };
+ dialog.showModal();
+}
+function edit(id,subject){
+ const r=index[id];if(!r)throw Error('资源已停用');
+ const options=[1,2,3,4].map(n=>option('level:'+n,'A'+n+' 等级')).join('')+data.accounts.filter(a=>a.level<5).map(a=>option('user:'+a.id,a.id+' · A'+a.level)).join('');
+ form('资源授权',`<p>${esc(r.name)} · L${r.grade}</p><p>${esc(r.reason||'按下级字段综合判断')}。等级配置替换继承权限，账号授权补充权限。数据交付仍受来源合同和分级开关限制。</p><select name="subject" id="subject">${options}</select><select name="mode" id="mode">${option('allow','允许')+option('deny','明确禁止')+option('inherit','撤销本条配置，恢复继承')}</select><p id="suggest"></p>${template()+checks(Object.keys(data.actions))+duration(0)}`,b=>call('rule',{...b,resource:id,version:existing()?.version||0}));
+ const select=$('#subject'),existing=()=>data.rules.find(v=>v.resource===id&&v.subject===select.value);
+ function redraw(){
+  const old=existing(),level=select.value.startsWith('level:')?select.value.slice(6):data.accounts.find(a=>'user:'+a.id===select.value)?.level;
+  $('#mode').value=old?.mode||'allow';
+  $('#suggest').textContent='建议 · '+(labels(r.suggested[level])||'不开放')+(old?' ｜ 原授权至 '+date(old.expires):'');
+  dialog.querySelector('[name=days]').value=old?.expires?Math.max(1,Math.ceil((Date.parse(old.expires)-Date.now())/86400000)):0;
+  dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=(old?.actions||r.suggested[level]).includes(c.value));
+ }
+ if(subject)select.value=subject;
+ select.onchange=redraw;redraw();
+}
+async function click(e){
+ const b=e.target.closest('[data-op]');if(!b)return;
+ const {op,id}=b.dataset;
+ try{
+  if(op==='tab'){tab=id;page=0;query=$('#search').value='';paint()}
+  if(op==='prev'||op==='next'){page+=op==='prev'?-1:1;paint()}
+  if(op==='edit')edit(id,tab==='accounts'&&account?'user:'+account:null);
+  if(op==='rule'){const r=data.rules.find(x=>x.id===id);edit(r.resource,r.subject)}
+  if(op==='new')form('新增模板','<input required name="name" placeholder="模板名称">'+checks(Object.keys(data.actions)),v=>call('template',v));
+  if(op==='history'){
+   const r=await call('history',data.audit[+id]);
+   form('变更历史',r.items.map(x=>'<p>'+esc([date(x.updated_at),x.updated_by,x.change_reason,x.reply||x.reason,labels(x.actions||[])].join(' · '))+'</p>').join(''));
+  }
+  const r=data.requests.find(x=>x.id===id);
+  if(op==='revoke')form('撤销 '+r.owner+' 的权限','<p>'+esc(names(r.approved))+'</p>',v=>call('revoke',{...v,id,version:r.version}));
+  if(op==='review'){
+   const resources=r.resources.length?r.resources:Object.keys(index);
+   form('审核申请 · '+r.owner,'<p>'+esc(r.reason)+'</p><select name="decision" required>'+option('','选择处理方式')+option('yes','批准勾选范围')+option('no','拒绝')+'</select><h3>授权范围</h3><div class="rights">'+resources.map(k=>box('resources',k,index[k]?.name||'已失效',r.resources.length>0)).join('')+'</div>'+checks(r.requested,r.requested)+(r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):'')+duration(r.days),v=>call('review',{...v,approve:v.decision==='yes',mask:v.mask==='yes',id,version:r.version}));
+  }
+ }catch(err){message(err.message,true)}
+}
+if(await init('数据权限中心','管理资源、账号和申请。对权限的修改在下一次访问时生效。')){
+ $('#subtabs').onclick=desk.onclick=click;$('#refresh').onclick=load;
+ $('#search').oninput=e=>{query=e.target.value.toLowerCase();page=0;paint()};
+ await load();
+}

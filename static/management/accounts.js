@@ -1,13 +1,10 @@
 import {ready} from '/static/shared/access.js?v=0.1.45';
 const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const levelNames={1:'1级 · 查询使用者',2:'2级 · 范围分析者',3:'3级 · 数据管理者',4:'4级 · 平台管理员'};
+const levelNames={1:'1级 · 查询使用者',2:'2级 · 范围分析者',3:'3级 · 科研用户',4:'4级 · 高级用户',5:'5级 · 平台管理员'};
 const auditNames={'login.succeeded':'登录成功','login.failed':'登录失败','logout':'退出登录',
  'password.changed':'密码已修改','password.reset':'密码已重置','account.created':'账户已建立','account.updated':'账户权限已调整'};
-const levelText={1:'限定5张表；可运行查询，返回授权范围内的记录数。',
- 2:'限定11张表；可查看授权范围内的脱敏明细。',
- 3:'全部13张表；可查看脱敏明细和跨表关联。',
- 4:'全部13张表及原始字段；可查看完整数据并管理账户。'};
+const levelText={1:'公开资源，可申请额外授权',2:'内部业务资源',3:'科研分析与沙箱',4:'高级数据服务，不含管理权限',5:'管理账户、数据资源、授权与审批'};
 const levelGuide=$('#level-guide');
 levelGuide.innerHTML=Object.entries(levelNames).map(([level,name])=>`<article class="level-card"><strong>${esc(name)}<span>等级 ${level}</span></strong><p>${esc(levelText[level])}</p></article>`).join('');
 
@@ -22,7 +19,7 @@ function row(item){
  const status=item.enabled?'启用中':'已停用';
  return `<div class="account-row" data-account="${esc(item.username)}">
   <div class="account-name"><strong>${esc(item.display_name)}</strong><small>${esc(item.username)}${item.must_change_password?' · 首次登录需改密':''}</small></div>
-  <div><select class="level-select" aria-label="${esc(item.username)}权限等级">${[1,2,3,4].map(n=>`<option value="${n}" ${item.level===n?'selected':''}>${esc(levelNames[n])}</option>`).join('')}</select></div>
+  <div><select class="level-select" aria-label="${esc(item.username)}权限等级">${[1,2,3,4,5].map(n=>`<option value="${n}" ${item.level===n?'selected':''}>${esc(levelNames[n])}</option>`).join('')}</select></div>
   <div class="account-status ${item.enabled?'':'off'}">${status}</div>
   <div class="account-status">${item.last_login?esc(new Date(item.last_login).toLocaleString()):'尚未登录'}</div>
   <div class="account-actions"><button type="button" data-action="save">保存</button><button type="button" data-action="reset">重置密码</button><button type="button" data-action="toggle" class="${item.enabled?'danger':''}">${item.enabled?'停用':'启用'}</button></div>
@@ -72,5 +69,5 @@ $('#create-form').addEventListener('submit',async event=>{
 });
 $('#refresh').addEventListener('click',load);
 const access=await ready();
-if(access.principal?.level!==4){$('#accounts-list').innerHTML='<p class="empty">当前账户不是4级管理员。</p>';throw Error('只有4级管理员可以管理账户。');}
+if(access.principal?.level!==5){$('#accounts-list').innerHTML='<p class="empty">当前账户不是5级管理员。</p>';throw Error('只有5级管理员可以管理账户。');}
 load();

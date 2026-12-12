@@ -42,8 +42,8 @@ def detail_output(plan):
 
 def delivery_assets(runtime,principal,flow_id,delivery_id,column,keys,*,export=False):
     require_action(principal,'delivery.read')
-    if level_for(principal)!=4:
-        raise DomainError('影像预览和文件交付需要 4 级账户',403)
+    if level_for(principal)!=5:
+        raise DomainError('影像预览和文件交付需要 5 级账户',403)
     if not keys or len(keys)>(5 if export else 1) or any(not KEY.fullmatch(key) for key in keys):
         raise DomainError('请选择结果中的影像记录')
     store=runtime.management.store
@@ -63,6 +63,8 @@ def delivery_assets(runtime,principal,flow_id,delivery_id,column,keys,*,export=F
         source,kind=image_columns(runtime,plan).get(column,(None,None))
         if not source or (export and kind!='series_key'):
             raise DomainError('请在影像明细查询中返回序列标识或切片标识',422)
+        from management.catalog.grading import direct
+        direct(runtime,plan,principal)
         delivery=execution.delivery.read(delivery_id,principal['id'],plan)
         result=delivery['result']
         index=result['columns'].index(column)

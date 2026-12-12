@@ -40,6 +40,56 @@ class DatasetQualityTest(unittest.TestCase):
         return test_cleaning_product.CleaningProductTest.query(self,
             "SELECT cohort, value, observed_at FROM observations WHERE cohort >= 'A' ORDER BY cohort, value LIMIT 100")
 
+    def test_research_non_numeric_delivery(self):
+        path,delivery=test_cleaning_product.CleaningProductTest.query(self,
+            "SELECT cohort, observed_at FROM observations WHERE cohort >= 'A' ORDER BY cohort LIMIT 100")
+        base='/api/portal/research/'
+        project=self.post(base+'save',{'name':'分类日期','flow':path.split('/')[-1],
+                                      'delivery':delivery['delivery_id']})
+        self.assertNotIn('summary',project['methods'])
+        self.assertNotIn('cross',project['methods'])
+        for method,x in [('frequency','cohort'),('month','observed_at'),('weekday','observed_at'),
+                         ('season','observed_at'),('day','observed_at'),('year','observed_at'),
+                         ('classify','cohort')]:
+            with self.subTest(method=method):
+                result=self.post(base+'run',{'id':project['id'],'method':method,'x':x,'rules':'甲：A'})
+                self.assertEqual(result['metrics']['有效行数'],4)
+                self.assertEqual(sum(r[-2] for r in result['table']['rows']),4)
+                if method=='frequency':
+                    self.assertEqual(result['table']['rows'],[['A',3,75],['B',1,25]])
+        self.assertEqual(self.client.post(base+'run',json={'id':project['id'],'method':'summary','x':'cohort'},
+                                         headers=ADMIN).status_code,422)
+
+    def test_research_reference(self):
+        path, delivery = self.prepare_date_query()
+        base='/api/portal/research/'
+        saved=self.post(base+'save',{'name':'demo','flow':path.split('/')[-1],
+                                      'delivery':delivery['delivery_id']})
+        self.assertIn('value',saved['fields'])
+        key={'id':saved['id']}
+        self.assertEqual(self.post(base+'open',key),saved)
+        self.assertNotIn('rows',self.e.store.require('research_reference',saved['id']))
+        spec={**key,'method':'summary','x':'value'}
+        result=self.post(base+'run',spec)
+        self.assertIn('metrics',result)
+        self.assertNotIn('rows',result)
+        self.assertEqual(self.client.post(base+'run',json=spec,headers={'X-Demo-Role':'requester'}).status_code,403)
+        self.post(base+'archive',key)
+        self.assertFalse(self.post(base+'list',{})['items'])
+        self.assertEqual(self.client.post(base+'run',json=spec,headers={'X-Demo-Role':'platform'}).status_code,403)
+
+    def test_research_revocation(self):
+        path, delivery = self.prepare_date_query()
+        base='/api/portal/research/'
+        flow_id=path.split('/')[-1]
+        saved=self.post(base+'save',{'name':'test','flow':flow_id,'delivery':delivery['delivery_id']})
+        flow=self.m.store.require('intake_flow',flow_id)
+        self.e.security.revoke(flow['grant_id'],'demo-platform')
+        for action in ('open','run','export'):
+            response=self.client.post(base+action,json={'id':saved['id'],'method':'summary','x':'value'},
+                                      headers={'X-Demo-Role':'platform'})
+            self.assertIn(response.status_code,[403,409,410],response.text)
+
     def test_automatic_version_uses_the_same_rules_as_manual_editor(self):
         path,delivery=self.prepare_date_query()
         endpoint=path+'/dataset-quality'
@@ -129,7 +179,7 @@ class DatasetQualityTest(unittest.TestCase):
             self.assertEqual(json.loads(archive.read('quality-report.json'))['after']['rows'],5)
         accounts=self.app.state.accounts
         accounts.register_account('demo-platform','Fixture-Quality-Download!','质量交付验收')
-        accounts.update_account('demo-platform',level=4)
+        accounts.update_account('demo-platform',level=5)
         token,_=accounts.authenticate('demo-platform','Fixture-Quality-Download!')
         with (TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token}) as owner,
               TestClient(self.app,client=('192.168.1.24',20002)) as guest):

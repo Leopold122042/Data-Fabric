@@ -153,18 +153,23 @@ def validate_hba1c_dataset_params(params):
     return {name: checked[name] for name in params}
 
 
-def _read_visits(runtime, params, query=_QUERY):
+def _source_paths(runtime):
     sources = runtime.management.catalog.sources
     try:
         his_path = sources.resolve_path('his.db')
         lis_path = sources.resolve_path('lis.db')
     except (DomainError, OSError):
         raise DomainError('HIS 或 LIS 本机数据源不可用，请核对已登记来源', 503) from None
+    return his_path, lis_path
+
+
+def _read_paths(his_path, lis_path, params, query=_QUERY):
     deadline = time.monotonic() + 6
     try:
         with closing(sqlite3.connect(his_path.as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
             db.execute('ATTACH DATABASE ? AS lis', (lis_path.as_uri() + '?mode=ro',))
             db.execute('PRAGMA query_only=ON')
+            db.execute('PRAGMA trusted_schema=OFF')
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             args = dict.fromkeys(_PARAMETERS) | params
             for key in ('diagnosis_prefix','department'):
@@ -177,7 +182,7 @@ def _read_visits(runtime, params, query=_QUERY):
 
 def run_hba1c_dataset(runtime, params):
     checked = validate_hba1c_dataset_params(params)
-    records = _read_visits(runtime, {**checked, 'diagnosis_prefix': 'E11', 'lab_code': 'HBA1C',
+    records = _read_paths(*_source_paths(runtime), {**checked, 'diagnosis_prefix': 'E11', 'lab_code': 'HBA1C',
                                      'row_budget': QUERY_MAX_ROWS + 1}, _DATASET_QUERY)
     if len(records) > QUERY_MAX_ROWS:
         raise DomainError(f'符合条件的就诊超过 {QUERY_MAX_ROWS} 次，请缩小日期范围或指定科室后再生成完整数据集', 409)
@@ -251,10 +256,15 @@ def run_coverage(runtime, params, *, min_group_size):
         return {'columns': list(COVERAGE_COLUMNS),
                 'rows': [[f'{code} · {label}', value, unit]
                          for code, report in reports for label, value, unit in report['rows']],
-                'scope': 'HIS 就诊 × LIS 同次检验 · 每次就诊取最新有效报告 · 最小分组按去重患者数',
+                'scope': 'HIS 就诊 × LIS 同次检验 · 每次就诊取最新有效报告',
                 'synced_at': None}
-    minimum = max(5, min_group_size)
-    visits = _read_visits(runtime, checked)
+    minimum = max(0, min_group_size)
+    from execution.aggregate_worker import compute
+    return compute('coverage', _source_paths(runtime), checked, minimum)
+
+
+def compute_coverage(paths, checked, minimum):
+    visits = _read_paths(*paths, checked)
     total = len(visits)
     patients = _people(visits)
     if total == 0:
@@ -282,7 +292,7 @@ def run_coverage(runtime, params, *, min_group_size):
     return {
         'columns': list(COVERAGE_COLUMNS),
         'rows': [list(row) for row in rows],
-        'scope': 'HIS 就诊 × LIS 同次检验 · 每次就诊取最新有效报告 · 最小分组按去重患者数',
+        'scope': 'HIS 就诊 × LIS 同次检验 · 每次就诊取最新有效报告',
         'synced_at': None,
     }
 
@@ -368,7 +378,7 @@ def validate_coverage_result(result, min_group_size):
         return type(rows[0][1]) is int
     if rows == [_PRIVATE_COHORT]:
         return True
-    minimum = max(5, min_group_size)
+    minimum = max(0, min_group_size)
     try:
         total, patients = _count_pair(rows[:2], _TOTAL, _PEOPLE, minimum)
         if total == 0:

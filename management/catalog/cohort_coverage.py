@@ -7,7 +7,7 @@ from platform_core.storage import DomainError
 COVERAGE_SERVICE = 'SVC-RESEARCH-VISIT-LAB-COVERAGE'
 COVERAGE_NAME = '就诊检验覆盖率与结果分布'
 COVERAGE_DESCRIPTION = '按诊断编码前缀筛选本地合成就诊，匹配同次就诊的检验数值并返回覆盖率及单位内分布。'
-COVERAGE_MIN_GROUP_SIZE = 5
+COVERAGE_MIN_GROUP_SIZE = 0
 HBA1C_DATASET_SERVICE = 'SVC-RESEARCH-HBA1C-DATASET'
 HBA1C_DATASET_NAME = '2 型糖尿病就诊与 HbA1c 数据集'
 HBA1C_DATASET_GRAIN = '每次符合条件的 2 型糖尿病就诊一行'
@@ -83,7 +83,7 @@ def register_coverage_service(runtime):
             'conditions': '就诊编号与患者编号均一致，检验单号关联检验结果',
             'source_scope': '本地合成 HIS 和 LIS', 'update_period': '执行时读取本地现有数据',
             'quality_commitment': '保留全部入组就诊，按单位统计数值分布',
-            'restrictions': '通过工作台受控计算交付；小样本抑制',
+            'restrictions': '仅通过工作台交付统计结果',
             'metering': '记录固定方案、运行及交付凭证',
             'min_group_size': COVERAGE_MIN_GROUP_SIZE,
             'params': params, 'input_schema': input_schema, 'output_schema': output_schema,

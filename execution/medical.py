@@ -10,4 +10,4 @@ def aggregate(min_group=0):
         db.executemany('INSERT INTO diagnosis VALUES(?,?)',[(f'F{i:02}','类别甲' if i<8 else '类别乙') for i in range(12)])
         rows=db.execute("SELECT CAST(age/10 AS INT)*10,category,COUNT(*) FROM people JOIN diagnosis USING(record_id) GROUP BY 1,2 HAVING COUNT(*)>=?",(min_group,)).fetchall()
     return {'columns':['age_group','category','count'],'rows':[[f'{a}—{a+9}岁',c,n] for a,c,n in rows],
-            'notice':'部分分组未满足输出条件','fixture':'新建虚构样例；仅用于本地演示'}
+            'notice':'部分分组未满足输出条件' if min_group else '按实际记录汇总','fixture':'新建虚构样例；仅用于本地演示'}

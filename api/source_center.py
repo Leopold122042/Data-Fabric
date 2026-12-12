@@ -30,7 +30,7 @@ LOG = logging.getLogger(__name__)
 def inventory(runtime, principal):
     catalog = runtime.management.catalog
     store = catalog.store
-    full_scope = level_for(principal) == 4
+    full_scope = level_for(principal) == 5
     can_manage = full_scope and principal.get('role')=='platform'
     tables = Counter(obj['source_id'] for obj in catalog.objects(kind='table', status='active')
                      if can_access_table(principal, obj))
@@ -296,15 +296,15 @@ def create_router(runtime, identity):
     def imaging_writer(request):
         principal=identity.principal(request)
         require_action(principal,'source.create')
-        if level_for(principal)!=4 or principal['role']!='platform':
-            raise DomainError('请使用 4 级平台管理员账号管理影像目录',403)
+        if level_for(principal)!=5 or principal['role']!='platform':
+            raise DomainError('请使用 5 级平台管理员账号管理影像目录',403)
         return principal['id']
 
     def connector_writer(request):
         principal = identity.principal(request)
         require_action(principal,'source.create')
-        if level_for(principal) != 4 or principal['role'] != 'platform':
-            raise DomainError('请使用 4 级平台管理员账号管理外部连接器',403)
+        if level_for(principal) != 5 or principal['role'] != 'platform':
+            raise DomainError('请使用 5 级平台管理员账号管理外部连接器',403)
         return principal['id']
 
     def local_connector_admin(request):

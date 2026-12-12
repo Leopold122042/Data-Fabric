@@ -1,4 +1,4 @@
-"""Login, password update, and level-4 account administration endpoints."""
+"""Login, password update, and level-5 account administration endpoints."""
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -21,8 +21,8 @@ def _principal(request):
 
 def _admin(request):
     user = _principal(request)
-    if int(user.get('level', 0)) != 4:
-        raise DomainError('只有4级管理员可以管理账户', 403)
+    if int(user.get('level', 0)) != 5:
+        raise DomainError('只有5级管理员可以管理账户', 403)
     return user
 
 

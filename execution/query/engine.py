@@ -473,7 +473,7 @@ class Queries:
             'source_id':source_id,'table':table,'connector':'doris' if remote else 'local',
             'pushed_filters':len(conditions)}]}
 
-    def execute(self,view,mode,min_group=5,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
+    def execute(self,view,mode,min_group=0,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
                 authorized_identifier_fields=(), *, fresh=False, previous=False, logical_input=False):
         import duckdb
         if mode!=view['output_mode']:raise DomainError('视图输出粒度与授权不一致',403)
@@ -566,7 +566,7 @@ class Queries:
                     if field_id not in selected:raise DomainError('伪名字段没有进入输出，拒绝执行',403)
                     index=selected.index(field_id)
                     output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
-            result={'columns':columns,'rows':output_rows,'notice':'部分分组可能未满足输出条件' if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
+            result={'columns':columns,'rows':output_rows,'notice':('部分分组可能未满足输出条件' if min_group else '按实际记录汇总') if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
             if complete_dataset:
                 result['notice']=COMPLETE_DATASET_NOTICE
             if not logical_input and not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,

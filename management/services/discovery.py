@@ -27,7 +27,7 @@ STATE = 'service_discovery'
 STATE_ID = 'daily'
 TZ = ZoneInfo('Asia/Shanghai')
 DEFAULT_TIME = '02:00'
-SYSTEM = {'id':'service-discovery','role':'platform','level':4}
+SYSTEM = {'id':'service-discovery','role':'platform','level':5}
 BATCH_SIZE = 4
 CONTEXT_TABLES = 8
 MODEL_TIMEOUT = 120
@@ -636,7 +636,7 @@ class ServiceDiscovery:
             changed=[oid for oid in sorted(checks) if checks[oid]!=checked.get(oid)]
             by_level=defaultdict(list)
             for oid in changed:
-                level=next(level for level in range(1,5) if can_access_table({'level':level},snapshot.tables[oid]))
+                level=next(level for level in range(1,6) if can_access_table({'level':level},snapshot.tables[oid]))
                 by_level[level].append(oid)
             batches=[(level,ids[offset:offset+BATCH_SIZE]) for level,ids in sorted(by_level.items())
                      for offset in range(0,len(ids),BATCH_SIZE)]

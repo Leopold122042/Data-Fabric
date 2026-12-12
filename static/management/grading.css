@@ -1,0 +1,16 @@
+#desk{padding:18px;display:block;min-width:0}
+.grade-summary{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:20px}
+.grade-summary button{flex:1;background:#f8fafc;color:#27455c;border:1px solid #dbe5eb;border-radius:10px;padding:15px 10px;cursor:pointer}
+.grade-summary button[aria-pressed=true]{border-color:#127869;background:#effaf6}
+.grade-summary strong{font-size:21px;margin-left:9px}
+.g{display:inline-block;white-space:nowrap;border-radius:5px;padding:4px 7px;font-size:13px}
+.g1{background:#e0f4eb;color:#11634b}.g2{background:#e6f0fc;color:#225a96}.g3{background:#fff5ce;color:#795509}.g4{background:#ffebda;color:#994003}.g5{background:#ffe8e9;color:#a52130}
+.grade-table{max-height:62vh;overflow:auto}
+.grade-table table{width:100%;border-collapse:collapse;font-size:14px}
+.grade-table th,.grade-table td{text-align:left;padding:12px 9px;border-bottom:1px solid #e1e9ee;max-width:320px;overflow-wrap:anywhere}
+.grade-table th{position:sticky;top:0;background:#eef4f9;z-index:1}
+#desk .mf-button{margin:2px;min-height:32px;padding:4px 9px}
+#grade-dialog{max-height:80vh;overflow:auto;max-width:92vw;width:510px;padding:24px}
+#grade-dialog textarea,#grade-dialog select{display:block;width:100%;margin:12px 0;padding:10px;border:1px solid #c3d4de;border-radius:7px}
+#grade-dialog textarea{min-height:94px}
+@media(max-width:900px){.grade-table table{min-width:780px}}

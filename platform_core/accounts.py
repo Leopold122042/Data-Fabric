@@ -19,7 +19,7 @@ BOOTSTRAP_ACCOUNTS = (
     ('demo_l1', '演示账户 · 1级', 1),
     ('demo_l2', '演示账户 · 2级', 2),
     ('demo_l3', '演示账户 · 3级', 3),
-    ('demo_l4', '平台管理员 · 4级', 4),
+    ('demo_l4', '平台管理员 · 5级', 5),
 )
 
 
@@ -41,7 +41,7 @@ class AccountStore:
             con.executescript('''
             CREATE TABLE IF NOT EXISTS accounts (
               username TEXT PRIMARY KEY, display_name TEXT NOT NULL,
-              level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 4),
+              level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 5),
               salt BLOB NOT NULL, password_hash BLOB NOT NULL,
               enabled INTEGER NOT NULL DEFAULT 1, must_change_password INTEGER NOT NULL DEFAULT 1,
               created_at TEXT NOT NULL, last_login TEXT);
@@ -65,6 +65,7 @@ class AccountStore:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
+        self._migrate_levels()
         self._bootstrap_if_empty()
         self._apply_initial_admin_login_policy()
 
@@ -80,6 +81,21 @@ class AccountStore:
             raise
         finally:
             con.close()
+
+    def _migrate_levels(self):
+        with self.connection() as con:
+            con.execute('BEGIN IMMEDIATE')
+            sql=con.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+            if 'BETWEEN 1 AND 4' not in sql:
+                return
+            con.execute(('CREATE TABLE accounts_v5 '+sql[sql.index('('):]).replace('BETWEEN 1 AND 4','BETWEEN 1 AND 5'))
+            con.execute('INSERT INTO accounts_v5 SELECT * FROM accounts')
+            con.execute("UPDATE accounts_v5 SET level=5,display_name=CASE WHEN display_name='平台管理员 · 4级' THEN '平台管理员 · 5级' ELSE display_name END WHERE level=4")
+            con.execute('DROP TABLE accounts')
+            con.execute('ALTER TABLE accounts_v5 RENAME TO accounts')
+            if con.execute('PRAGMA foreign_key_check').fetchone():
+                raise RuntimeError('账户迁移失败，已回滚')
+            self._audit(con,'account.migrate_levels','system',5,None,{'from':4,'to':5})
 
     def _bootstrap_if_empty(self):
         path = Path(self.path).parent / 'initial-accounts.json'
@@ -238,7 +254,7 @@ class AccountStore:
     def _principal(row):
         level = int(row['level'])
         return {'id': row['username'], 'username': row['username'], 'display_name': row['display_name'],
-                'role': 'platform' if level == 4 else 'requester', 'level': level,
+                'role': 'platform' if level == 5 else 'requester', 'level': level,
                 'enabled': bool(row['enabled']), 'must_change_password': bool(row['must_change_password']),
                 'demo': True}
 
@@ -355,8 +371,8 @@ class AccountStore:
 
     def update_account(self, username, level=None, enabled=None, actor=None, actor_level=None):
         username = self.validate_username(username)
-        if level is not None and (type(level) is not int or level not in (1, 2, 3, 4)):
-            raise DomainError('权限等级只能是1、2、3或4')
+        if level is not None and (type(level) is not int or level not in (1, 2, 3, 4, 5)):
+            raise DomainError('权限等级只能是1、2、3、4或5')
         if enabled is not None and type(enabled) is not bool:
             raise DomainError('账户状态必须是布尔值')
         with self.lock, self.connection() as con:
@@ -365,11 +381,11 @@ class AccountStore:
                 raise DomainError('账户不存在', 404)
             next_level = row['level'] if level is None else level
             next_enabled = bool(row['enabled']) if enabled is None else enabled
-            if next_level != 4 or not next_enabled:
-                active_admins = con.execute('SELECT COUNT(*) FROM accounts WHERE level=4 AND enabled=1 AND username<>?',
+            if next_level != 5 or not next_enabled:
+                active_admins = con.execute('SELECT COUNT(*) FROM accounts WHERE level=5 AND enabled=1 AND username<>?',
                                             (username,)).fetchone()[0]
                 if active_admins == 0:
-                    raise DomainError('至少保留一个启用的4级管理员', 409)
+                    raise DomainError('至少保留一个启用的5级管理员', 409)
             con.execute('UPDATE accounts SET level=?,enabled=? WHERE username=?',
                         (next_level, int(next_enabled), username))
             changes = {}

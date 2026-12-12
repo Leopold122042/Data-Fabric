@@ -195,7 +195,7 @@ def normalize(specification):
         raise DomainError('患者伪名输出声明只能用于精确查询')
     if kind == 'metadata' and mode != 'object':
         raise DomainError('元数据快照返回目录对象，请选择对象级交付；不查询业务明细')
-    min_group_size = number(raw.get('min_group_size', 5), '最小分组记录数', 0, 100000, True)
+    min_group_size = number(raw.get('min_group_size', 0), '最小分组记录数', 0, 100000, True)
     if kind == 'service_chain':
         from execution.service_chain import service_chain_delivery
 

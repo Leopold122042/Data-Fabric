@@ -1,6 +1,6 @@
 import {ready} from '/static/shared/access.js?v=0.1.45';
 import {icon} from '/static/shared/icons.js?v=0.1.28';
-import {renderKnowledgeGraph} from '/static/report/topic1.js?v=0.1.98';
+import {renderKnowledgeGraph} from '/static/report/topic1.js?v=0.1.100';
 
 const host=document.querySelector('#knowledge-graph');
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));

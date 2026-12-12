@@ -7,6 +7,8 @@ export const navigationGroups=[
    ['外部数据接入','/static/platform/connections.html','connection'],
    ['资源目录','/static/platform/resources.html','object'],
    ['元数据维护','/static/management/catalog.html','object'],
+   ['数据权限中心','/static/management/permissions.html','object'],
+   ['数据分级中心','/static/management/grading.html','object'],
    ['字段库','/static/management/field-library.html','object'],
    ['概念映射','/static/management/semantic.html','concept'],
    ['语义图谱','/static/platform/graph.html','concept'],
@@ -34,11 +36,11 @@ export const navigationGroups=[
    ['平台说明','/static/platform/about.html','about']
  ]]
 ];
-const pageResources={'data-sources':'source','field-library':'object','work-orders':'work_order','intake':'demand','services':'service','catalog':'object','semantic':'concept','reconciliation':'case','feedback':'feedback','connections':'connection','resources':'object','graph':'concept','query':'view','patients':'patient','events':'event','rules':'rule','security':'risk','about':'about','workspace':'overview','contracts':'contract','facilities':'facility'};
+const pageResources={permissions:'object',grading:'object','data-sources':'source','field-library':'object','work-orders':'work_order','intake':'demand','services':'service','catalog':'object','semantic':'concept','reconciliation':'case','feedback':'feedback','connections':'connection','resources':'object','graph':'concept','query':'view','patients':'patient','events':'event','rules':'rule','security':'risk','about':'about','workspace':'overview','contracts':'contract','facilities':'facility'};
 export function level(snapshot,resource){const value=snapshot?.resources?.[resource];return ['read','write'].includes(value)?value:'none';}
 export function canRead(snapshot,resource){return level(snapshot,resource)!=='none';}
 export function pageResource(url){const u=new URL(url,'http://local');if(u.pathname==='/static/execution/index.html')return u.searchParams.get('tab')||'plan';const name=u.pathname.split('/').pop().replace(/\.html$/,'');return pageResources[name]||null;}
-export function visibleNavigation(snapshot){return navigationGroups.map(([title,items])=>[title,items.filter(([, , resource])=>canRead(snapshot,resource))]).filter(([,items])=>items.length);}
+export function visibleNavigation(snapshot){return navigationGroups.map(([title,items])=>[title,items.filter(([,url,resource])=>canRead(snapshot,resource)&&(!url.endsWith('/grading.html')&&!url.endsWith('/permissions.html')||snapshot.principal?.role==='platform'))]).filter(([,items])=>items.length);}
 export function owns(snapshot,record){return !!record&&[record.actor,record.created_by,record.subject,record.provider].includes(snapshot?.principal?.id);}
 export function actionAllowed(snapshot,key,record=null){
  if(!key||snapshot?.actions?.[key==='job.result'?'delivery.read':key]!==true)return false;

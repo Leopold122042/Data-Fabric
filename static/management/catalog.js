@@ -4,7 +4,7 @@ import {api,action,list,need,show,form,edit,history,init,$} from './ui.js?v=0.1.
 async function main(){
 if(!await init('数据目录与血缘','扫描本地源及已纳入的外部表结构，登记结构、业务说明、责任人和限制；改名需人工确认，保留对象编号。'))return;
 let relationships;
-if(Number(currentAccess().principal?.level)===4){
+if(Number(currentAccess().principal?.level)===5){
  relationships=relationshipWorkspace();
  action('关联待办',()=>relationships.open('review'),'#actions',{key:'relation.create'});
  action('逻辑表工作台',()=>{

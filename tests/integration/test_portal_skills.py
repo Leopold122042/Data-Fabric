@@ -100,7 +100,7 @@ class PortalSkillsTest(unittest.TestCase):
             self.assertIn(r'\u003c/script>', download.text)
             accounts = self.app.state.accounts
             accounts.register_account('demo-platform','Fixture-SkillHub!','SkillHub owner')
-            accounts.update_account('demo-platform',level=4)
+            accounts.update_account('demo-platform',level=5)
             token,_ = accounts.authenticate('demo-platform','Fixture-SkillHub!')
             with (TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token}) as owner,
                   TestClient(self.app,client=('192.168.1.24',20002)) as guest):
@@ -184,7 +184,7 @@ class PortalSkillsTest(unittest.TestCase):
         username, password = 'demo-platform', 'Fixture-Skill-Workbook!'
         accounts = self.app.state.accounts
         accounts.register_account(username,password,'Workbook test')
-        accounts.update_account(username,level=4)
+        accounts.update_account(username,level=5)
         token,_ = accounts.authenticate(username,password)
         owner = TestClient(self.app,client=('127.0.0.1',20001),cookies={'mf_session':token})
         guest = TestClient(self.app,client=('192.168.1.24',20002))

@@ -12,30 +12,15 @@ POLICY = json.loads((Path(__file__).resolve().parents[1] / 'static' / 'shared' /
 READ_ACTIONS = {'read', 'history', 'impact', 'export', 'candidates', 'suggest',
                 'resolve', 'gaps', 'metrics', 'reference', 'download', 'verify'}
 
-# Current demo catalog scopes. Level 1 can run queries in its scope but receives
-# only a thresholded count; levels 2 and 3 see de-identified rows; level 4 sees
-# the full catalog and output. Per-account grants can narrow these sets later.
-LEVEL_TABLES = {
-    1: {'vitals', 'devices', 'imaging_turnaround', 'test_order', 'result'},
-    2: {'vitals', 'devices', 'imaging_turnaround', 'test_order', 'result',
-        'visit', 'orders', 'study', 'laboratory_reports', 'chronic_followup', 'research_cohort'},
-    3: {'vitals', 'devices', 'imaging_turnaround', 'test_order', 'result',
-        'visit', 'orders', 'study', 'laboratory_reports', 'chronic_followup', 'research_cohort',
-        'patient', 'dossier'},
-    4: {'*'},
-}
-LEVEL_VISIBILITY = {1: '查看授权范围内的查询计数',
-                    2: '可查看授权范围内的脱敏明细',
-                    3: '可查看全部数据表的脱敏明细',
-                    4: '可查看全部字段和原始明细'}
+from platform_core import resource_acl as acl
+
+LEVEL_VISIBILITY={1:'公开资源与个人授权',2:'内部资源与个人授权',3:'科研分析与授权资源',4:'高级数据服务',5:'平台管理员'}
 
 
 def level_for(user):
-    try:
-        fallback={'requester':1,'provider':2,'auditor':3,'platform':4}.get(user.get('role'),1)
-        return max(1, min(4, int(user.get('level', fallback))))
-    except (AttributeError, TypeError, ValueError):
-        return 4
+    if not isinstance(user,dict):return 1
+    value=user.get('level',{'platform':5,'provider':2,'auditor':3}.get(user.get('role'),1))
+    return value if type(value)==int and 1<=value<=5 else 1
 
 
 def canonical_table_name(table):
@@ -53,33 +38,26 @@ def can_access_table(user, table):
     if isinstance(table, dict) and table.get('source_id') == 'logical-workbench':
         scopes = table.get('source_scopes', [])
         return bool(scopes) and all(can_access_table(user, scope) for scope in scopes)
-    if isinstance(table, dict) and str(table.get('source_id', '')).startswith('doris-'):
-        return level_for(user) == 4
-    # OpenAlex is a public scholarly-metadata source, independent of the
-    # level-scoped clinical tables below.
-    if isinstance(table, dict) and table.get('source_id') == 'openalex':
-        return True
-    allowed = LEVEL_TABLES[level_for(user)]
-    return '*' in allowed or canonical_table_name(table) in allowed
+    if level_for(user)==5:return True
+    scope=acl.current()
+    if not scope:return isinstance(table,dict) and table.get('source_id')=='openalex'
+    return scope.visible(user,scope.resolve(table))
 
 
-def require_table_scope(user, tables):
-    level=level_for(user)
-    denied = [canonical_table_name(table) for table in tables if not can_access_table(user, table)]
-    if denied:
-        allowed=LEVEL_TABLES[level]
-        scope='全部可查询表' if '*' in allowed else '、'.join(sorted(allowed))
-        raise DomainError(f"当前账户为{level}级，当前权限下无法访问数据表："+
-                          '、'.join(dict.fromkeys(denied))+f'。当前可用数据范围：{scope}。请联系管理员核对权限。',403)
+def require_table_scope(user,tables):
+    for table in tables:
+        if not can_access_table(user,table):
+            scope=acl.current()
+            if scope:raise acl.Missing(scope,user,[],'discover')
+            raise DomainError('当前账户无法访问数据表，请申请资源权限',403)
     return user
 
 
 def account_permission(user):
-    level = level_for(user)
-    tables = sorted(LEVEL_TABLES[level]) if '*' not in LEVEL_TABLES[level] else ['全部可查询表']
-    return {'level': level, 'dataset_tables': tables,
-            'visibility': LEVEL_VISIBILITY[level], 'can_manage_accounts': level == 4,
-            'scope_note': '权限按账户等级限制；数据源合同、用途、期限及撤销规则仍生效。'}
+    level=level_for(user)
+    return {'level':level,'dataset_tables':['全部可查询表' if level==5 else '按资源授权动态确定'],
+            'visibility':LEVEL_VISIBILITY[level],'can_manage_accounts':level==5,
+            'scope_note':'按资源、操作与个人授权核验，数据源合同及期限仍生效。'}
 
 
 def table_ids_for_fields(store, field_ids):
@@ -99,12 +77,36 @@ def table_ids_for_fields(store, field_ids):
 
 
 def require_object_scope(user, store, object_ids):
+    scope=acl.current()
+    if scope:scope.require(user,object_ids,'discover')
     table_ids = table_ids_for_fields(store, object_ids)
     tables = [store.require('object', oid) for oid in table_ids]
     return require_table_scope(user, tables)
 
 
+def require_computation_only(level, plan):
+    """Sensitive inputs may participate in computation without becoming outputs."""
+    if level == 5:
+        return
+    from execution.security.output_policy import policy_for, field_classification
+    policy = policy_for(plan) or {}
+    if policy.get('origin') != 'catalog':
+        return
+    columns = policy.get('columns')
+    if not isinstance(columns, dict) or not columns:
+        raise DomainError('缺少可核验的输出字段分类', 403)
+    for name, rule in columns.items():
+        if not isinstance(rule, dict) or field_classification({**rule, 'name': name}) not in (
+                'aggregate', 'public', 'internal', 'pseudonymized'):
+            raise DomainError('该字段仅限计算。可用它筛选、关联或统计，请从明细输出中移除敏感字段。', 403)
+
+
 def require_plan_scope(user, runtime, plan):
+    rights=acl.plan_rights(runtime,user,plan,'overview')
+    if plan.get('output_mode')=='aggregate':
+        acl.plan_rights(runtime,user,plan,'compute')
+    elif not rights & {'view','mask','sandbox','compute'}:
+        acl.plan_rights(runtime,user,plan,'view')
     store = runtime.management.store
     table_ids = set()
     scoped_nodes = 0
@@ -121,24 +123,29 @@ def require_plan_scope(user, runtime, plan):
             if not service:
                 raise DomainError('方案引用的数据服务不存在', 403)
             sources=service.get('source_objects', [])
-            if not sources and level_for(user)<4:
+            if not sources and level_for(user)<5:
                 raise DomainError('该数据服务没有登记来源字段，当前等级不能执行',403)
             table_ids.update(table_ids_for_fields(store, sources))
-        elif node.get('operation') == 'medical' and level_for(user) < 4:
-            raise DomainError('该示例服务仅对4级账户开放', 403)
-    if scoped_nodes and not table_ids and level_for(user)<4:
+        elif node.get('operation') == 'medical' and level_for(user) < 5:
+            raise DomainError('该示例服务仅对5级账户开放', 403)
+    if scoped_nodes and not table_ids and level_for(user)<5:
         raise DomainError('方案未能关联到当前账户范围内的数据表，已拒绝执行',403)
-    return require_table_scope(user, [store.require('object', oid) for oid in table_ids])
+    if level_for(user)<5:
+        scope=acl.current(runtime)
+        for oid in table_ids:
+            if not scope.visible(user,oid):raise acl.Missing(scope,user,[],'discover')
+    return user
 
 
 def filter_catalog(tables, user):
     return [table for table in tables if can_access_table(user, table)]
 
 
-def project_result(result, user, min_group_size=5, *, calculation=None):
+def project_result(result, user, min_group_size=0, *, calculation=None,authorized=False):
     """Apply the account's output tier at every result read boundary."""
     level = level_for(user)
-    if level >= 4 and not calculation:
+    if level==1 and authorized:level=2
+    if level >= 5 and not calculation:
         return result
     if not isinstance(result, dict) or not isinstance(result.get('rows'), list):
         return {'columns': [], 'rows': [], 'message': '查询可能已执行，但当前权限不允许展示该结果结构；请联系管理员核对结果查看范围。'}
@@ -279,6 +286,9 @@ def can_read_management(runtime, kind, item, user):
             'demo-requester' if (demand or {}).get('created_by')=='demo-platform' else None)
         return bool(demand and (demand.get('created_by') == user['id'] or requester_id == user['id']))
     if kind == 'service':
+        scope=acl.current()
+        if scope and level_for(user)<5:
+            if not item.get('source_objects') or not all(scope.visible(user,k) for k in item['source_objects']):return False
         if user['role'] == 'provider':
             return item.get('provider') == user['id']
         return item.get('lifecycle') == 'published' and (item.get('visibility') != 'specified' or user['id'] in item.get('allowed_subjects', []))

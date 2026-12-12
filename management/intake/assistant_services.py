@@ -220,8 +220,6 @@ def available_tools(runtime, principal):
                 or service.get('visibility') == 'approval'
                 or not can_read_management(runtime, 'service', service, principal)):
             continue
-        if tool.get('dataset_builtin') and level_for(principal)<2:
-            continue
         try:
             sources = require_service_source(store, service['id'])['source_objects']
             require_object_scope(principal, store, sources)

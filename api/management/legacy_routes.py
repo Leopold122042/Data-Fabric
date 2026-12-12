@@ -6,7 +6,7 @@ def create_router(runtime, identity):
     router = APIRouter()
     def administrator(request):
         user=identity.principal(request)
-        if level_for(user)<4:raise DomainError('该接口仅对4级管理员开放',403)
+        if level_for(user)<5:raise DomainError('该接口仅对5级管理员开放',403)
         return user
     @router.post('/api/discovery/run')
     async def discovery_run(request:Request):
@@ -16,7 +16,7 @@ def create_router(runtime, identity):
     def catalog(request:Request):
         from platform_core.access import can_access_table
         user=identity.principal(request);payload=runtime.catalog()
-        if level_for(user)>=4:return payload
+        if level_for(user)>=5:return payload
         field_map=[]
         for entity in payload.get('field_map',[]):
             mappings=[item for item in entity.get('mappings',[])

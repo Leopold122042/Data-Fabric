@@ -25,7 +25,9 @@ def dashboard(runtime, user):
         # A resource referenced by a service is not proof of resource ownership.
         active_objects = [o for o in active_objects if o['id'] in refs]
     elif role == 'requester':
-        active_objects = []
+        from platform_core.resource_acl import current
+        scope=current(runtime)
+        active_objects=[o for o in active_objects if scope.visible(user,o['id'])]
     feedback = {}
     usages, exceptions = [], []
     for order in orders:

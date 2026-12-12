@@ -8,9 +8,7 @@ from execution.security.control import timestamp
 from execution.skill_report import CHART_SKILLS, PROFILE_SKILLS, build_skill_report
 from execution.skillhub_report import require_html_report
 from execution.security.output_policy import field_classification, policy_for
-from management.catalog.cohort_coverage import COVERAGE_SERVICE
 from management.catalog.openalex import SERVICES as OPENALEX_SERVICES
-from management.catalog.operations_statistics import OPERATIONS_RECIPES
 from platform_core.access import (can_read_management, level_for, project_result,
                                   require_action, require_plan_scope)
 from platform_core.storage import DomainError
@@ -36,11 +34,8 @@ def _anonymous_allowed(plan):
     origin = (policy_for(plan) or {}).get('origin')
     if origin == 'builtin:metadata':
         return bool(services) and services <= OPENALEX_SERVICES.keys()
-    if plan.get('output_mode') != 'aggregate' or policy.get('min_group_size', 0) < 5:
-        return False
-    return ((origin == 'builtin:cohort_coverage' and services == {COVERAGE_SERVICE})
-            or (origin == 'builtin:operations_statistics' and len(services) == 1
-                and services <= OPERATIONS_RECIPES.keys()))
+    # Clinical results always require an authenticated viewer, including historic links.
+    return False
 
 
 def download_permissions(plan, principal):
@@ -94,17 +89,26 @@ def _token_digest(token):
     return hashlib.sha256(token.encode('ascii')).hexdigest()
 
 
-def read_active_delivery(runtime, flow, delivery_id, principal, plan=None):
+def read_active_delivery(runtime, flow, delivery_id, principal, plan=None, *, controlled=False):
     """Resolve the exact signed delivery under the caller's current plan and scope."""
     external = runtime.execution
     if flow.get('state') != 'query_completed' or not delivery_id or flow.get('delivery_id') != delivery_id:
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
     plan = plan or external.get(flow['execution_plan_id'], flow['execution_plan_version'])
     external.current(plan)
+    if not controlled:
+        from management.catalog.grading import direct
+        from platform_core.resource_acl import plan_rights
+        plan_rights(runtime,principal,plan,'compute' if plan.get('output_mode')=='aggregate' else 'view')
+        direct(runtime,plan,principal)
     require_plan_scope(principal, runtime, plan)
     delivery = external.delivery.read(delivery_id, principal['id'], plan)
     if delivery['plan_id'] != plan['id'] or delivery['plan_version'] != plan['version']:
         raise DomainError('这份查询结果与当前方案不一致', 410)
+    if (delivery['receipt'].get('data_read') or {}).get('mode')=='metadata_only':
+        from management.catalog.grading import decide
+        if decide(runtime,plan)['level']!=5:
+            raise DomainError('之前仅生成资源说明，请按最新权限重新查询',409)
     return plan, delivery, external.store.require('grant', delivery['grant_id'])
 
 
@@ -118,7 +122,18 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, 
     if flow.get('state') != 'query_completed' or flow.get('delivery_id') != delivery_id:
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
     plan = external.get(flow['execution_plan_id'], flow['execution_plan_version'])
+    from management.catalog.grading import permit
+    from platform_core.resource_acl import plan_rights
+    plan_rights(runtime,principal,plan,'download')
+    if anonymous or account_qr:plan_rights(runtime,principal,plan,'qr')
+    grade=permit(runtime,plan,'download',principal)
+    if anonymous or account_qr:
+        permit(runtime,plan,'qr',principal)
+    if anonymous and grade['level']!=1:
+        raise DomainError('仅公开交付可匿名访问',403)
     permissions = download_permissions(plan, principal)
+    if anonymous and grade['level']==1 and (policy_for(plan) or {}).get('origin')=='catalog':
+        permissions['can_share']=permissions['can_download'] and not flow.get('dataset_service')
     permitted = permissions['can_share' if anonymous else 'can_download']
     if not permitted and account_qr:
         grant = external.store.require('grant', flow['grant_id'])
@@ -128,14 +143,14 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, 
     plan, delivery, grant = read_active_delivery(runtime, flow, delivery_id, principal, plan)
     if account_qr and delivery['grant_id'] != flow['grant_id']:
         raise DomainError('这份查询结果与当前授权不一致', 410)
-    result = project_result(delivery['result'], principal, grant['min_group_size'],
+    result = project_result(delivery['result'], principal, grant['min_group_size'],authorized=True,
                             calculation=plan.get('execution_policy', {}).get('calculation'))
     labels = {column['name']: column.get('label') for step in (flow.get('assistant_plan') or {}).get('steps', [])
               for column in step.get('outputs', [])}
     labels.update({column['name']:column['label']
                    for column in (flow.get('professional_preview') or {}).get('analysis_columns', [])})
     if dataset := flow.get('dataset_service'):
-        if anonymous or level_for(principal) < 2:
+        if anonymous:
             raise DomainError('当前账户仅可查看授权范围内的统计，无法下载完整数据集', 403)
         labels.update({column['name']: column['label'] for column in dataset['columns']})
         delivery = {**delivery, 'dataset_metadata': {**dataset, 'issued_at': delivery['receipt']['issued_at']}}

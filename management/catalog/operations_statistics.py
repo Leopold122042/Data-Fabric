@@ -214,7 +214,7 @@ def register_operations_services(runtime):
                 'conditions': '先确认统计范围和流程，再执行汇总',
                 'source_scope': '本地合成临床业务协同数据',
                 'update_period': '按需读取',
-                'quality_commitment': '执行分组计数和小样本保护',
+                'quality_commitment': '仅交付已核验维度和实际分组计数',
                 'restrictions': '按授权范围交付汇总统计',
                 'metering': '记录方案、运行和交付凭证',
                 'min_group_size': descriptor['min_group_size'],

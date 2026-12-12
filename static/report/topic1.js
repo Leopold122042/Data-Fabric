@@ -384,8 +384,8 @@ function mountGraph(host, session, tables, relations, changes = []) {
         .map(field => [field.field_id, {...field, pending_review: event.pending_review}])));
       nodes = [tableStar(table, layout.center, layout.core.width, {core: true, alerts: active}),
         ...table.fields.map((field, index) => ({...layout.fields[index], key: `f:${table.index}:${index}`,
-          field: true, index, hue: table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
-          label: field.label || field.name,
+          field: true, index, hue: field.grade?[0,155,211,48,24,355][field.grade]:table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
+          label: (field.grade?'L'+field.grade+' · ':'')+(field.label || field.name),
           caption: session.lingzhi && field.label && field.label !== field.name ? field.name : '',
           description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
           changeLabel: changeLabel(changedFields.get(field.id)), selected: field.id === fieldId})),
@@ -549,7 +549,7 @@ function tableStar(table, point, width, {core = false, alerts = []} = {}) {
   const tableRename = alerts.some(event => event.table_renamed);
   const fieldChange = alerts.some(event => event.fields?.length);
   return {...point, width, key: 't:' + table.index, index: table.index, core,
-    size: table.starSize + (core ? 26 : 0), label: table.display, hue: table.galaxy.hue,
+    size: table.starSize + (core ? 26 : 0), label: (table.grade?'L'+table.grade+' · ':'')+table.display, hue: table.grade?[0,155,211,48,24,355][table.grade]:table.galaxy.hue,
     caption: core ? sourceLabel(table) : '',
     changeLabel: tableRename ? (fieldChange ? '表名与字段有变化' : '表名变更') : fieldChange ? '字段有变化' : '',
     description: `${table.display} · ${sourceLabel(table)} · ${table.fields.length} 个字段`};
@@ -626,6 +626,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
     </div>
     ${changeHistory(history, active)}
     <details class="kg-table-fields" open><summary data-press-feedback><span class="qj-hover-label">表字段</span></summary><div class="kg-field-list">${fields || '<p class="kg-empty">目录中暂无可见字段。</p>'}</div></details>
+    ${(field||table).permissions?.includes('overview')?'':'<small>🔒 需申请权限</small>'}<button type="button" data-permission-resource="${esc((field||table).id)}">查看或申请权限</button>
     <h4 class="kg-relationship-heading">${field ? esc(field.label) : '本表'}的关联</h4>
     ${details || '<p class="kg-empty">当前筛选下没有关联字段。</p>'}`;
 }

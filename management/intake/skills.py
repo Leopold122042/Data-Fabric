@@ -218,8 +218,8 @@ def require_current(store, flow, principal=None):
         return
     if principal is not None and skill.get('trial'):
         from platform_core.access import level_for
-        if level_for(principal)!=4 or flow.get('created_by')!=principal['id']:
-            raise DomainError('试运行仅限发起试运行的 4 级账户',403)
+        if level_for(principal)!=5 or flow.get('created_by')!=principal['id']:
+            raise DomainError('试运行仅限发起试运行的 5 级账户',403)
     try:
         available = definition(store,skill['id'],trial=skill['trial'],existing=True)
     except DomainError:
