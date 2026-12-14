@@ -40,7 +40,20 @@ class DatasetQualityTest(unittest.TestCase):
         return test_cleaning_product.CleaningProductTest.query(self,
             "SELECT cohort, value, observed_at FROM observations WHERE cohort >= 'A' ORDER BY cohort, value LIMIT 100")
 
+    def test_research_below_minimum(self):
+        path,delivery=test_cleaning_product.CleaningProductTest.query(self,
+            "SELECT cohort, observed_at FROM observations WHERE cohort >= 'A' ORDER BY cohort LIMIT 100")
+        response=self.client.post('/api/portal/research/save',headers=ADMIN,json={
+            'name':'分类日期','flow':path.split('/')[-1],'delivery':delivery['delivery_id']})
+        self.assertEqual(response.status_code,403)
+        self.assertIn('少于 5',response.json()['error'])
+
     def test_research_non_numeric_delivery(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.execute("INSERT INTO observations SELECT * FROM observations")
+            db.execute("INSERT INTO observations SELECT * FROM observations")
+            db.execute("INSERT INTO observations SELECT * FROM observations")
+
         path,delivery=test_cleaning_product.CleaningProductTest.query(self,
             "SELECT cohort, observed_at FROM observations WHERE cohort >= 'A' ORDER BY cohort LIMIT 100")
         base='/api/portal/research/'
@@ -53,10 +66,10 @@ class DatasetQualityTest(unittest.TestCase):
                          ('classify','cohort')]:
             with self.subTest(method=method):
                 result=self.post(base+'run',{'id':project['id'],'method':method,'x':x,'rules':'甲：A'})
-                self.assertEqual(result['metrics']['有效行数'],4)
-                self.assertEqual(sum(r[-2] for r in result['table']['rows']),4)
+                self.assertEqual(result['metrics']['有效行数'],32)
+                self.assertEqual(sum(r[-2] for r in result['table']['rows']),32)
                 if method=='frequency':
-                    self.assertEqual(result['table']['rows'],[['A',3,75],['B',1,25]])
+                    self.assertEqual(result['table']['rows'],[['A',24,75],['B',8,25]])
         self.assertEqual(self.client.post(base+'run',json={'id':project['id'],'method':'summary','x':'cohort'},
                                          headers=ADMIN).status_code,422)
 

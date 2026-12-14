@@ -203,7 +203,7 @@ def quality_download(runtime, flow_id, delivery, labels, principal, quality_id):
 
 
 def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_login=False, cleaning_id=None,
-                      file_format='xlsx', quality_id=None):
+                      file_format='xlsx', quality_id=None, analysis_id=None):
     external = runtime.execution
     issuer = runtime.account_store.account(principal['id'])
     if (not issuer or issuer.get('must_change_password')
@@ -211,7 +211,7 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
         raise DomainError('请使用有效的平台账号生成扫码下载链接', 403)
     with external.lock, runtime.management.store.lock:
         flow = runtime.management.store.require('intake_flow', flow_id)
-        requires_login = bool(requires_login or cleaning_id or quality_id or file_format == 'html' or has_skill_workbook(flow))
+        requires_login = bool(requires_login or analysis_id or cleaning_id or quality_id or file_format == 'html' or has_skill_workbook(flow))
         delivery, _, labels = read_download(runtime, flow_id, delivery_id, principal,
                                        anonymous=not requires_login, account_qr=requires_login)
         if cleaning_id:
@@ -220,6 +220,11 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
             quality_download(runtime,flow_id,delivery,labels,principal,quality_id)
         if file_format == 'html':
             require_html_report(delivery)
+        if analysis_id:
+            run=external.store.require('analysis_run',analysis_id)
+            if run['owner']!=principal['id'] or run['delivery']!=delivery_id:
+                raise DomainError('分析版本不属于本次查询',403)
+            read_download(runtime,flow_id,delivery_id,principal)
         delivery_expiry = delivery['receipt']['expires_at']
         expires_at = min(datetime.now(timezone.utc) + LINK_LIFETIME,
                          timestamp(delivery_expiry))
@@ -230,6 +235,7 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
             'receipt_digest': delivery['receipt']['result_digest'], 'requires_login':requires_login,
             **({'cleaning_id':cleaning_id} if cleaning_id else {}),
             **({'quality_id':quality_id} if quality_id else {}),
+            **({'analysis_id':analysis_id} if analysis_id else {}),
             'file_format':file_format,
         }, 0, principal['id'], '创建单份结果的限时扫码下载链接')
     return DOWNLOAD_PREFIX + token, expires_at.isoformat(), requires_login
@@ -265,6 +271,12 @@ def redeem_download_link(runtime, token, viewer=None):
             raise invalid from None
         if delivery['receipt']['result_digest'] != link['receipt_digest']:
             raise invalid
+        if analysis_id := link.get('analysis_id'):
+            run=external.store.require('analysis_run',analysis_id)
+            if run['owner']!=principal['id'] or run['delivery']!=delivery['id']:raise invalid
+            return {**delivery,'analysis_export':dict(run_id=analysis_id,delivery_id=delivery['id'],
+                product=run.get('product',''),revision=run['revision'],format='last',confirmed=True),
+                'analysis_flow':link['flow_id']},None,None
         if cleaning_id := link.get('cleaning_id'):
             return cleaned_download(runtime, link['flow_id'], delivery, labels, principal, cleaning_id)
         if quality_id := link.get('quality_id'):

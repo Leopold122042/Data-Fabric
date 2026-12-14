@@ -34,7 +34,8 @@ def validate(steps, columns, limit=12):
             while ancestor:
                 prior = steps[ancestor - 1]
                 require(
-                    prior["op"] not in ("scale", "median", "cluster", "pca", "text_group", "outlier"),
+                    prior["op"]
+                    not in ("scale", "median", "group_median", "cluster", "pca", "text_group", "outlier"),
                     "为避免测试集信息泄漏，请从全表拟合或填补前的步骤开始建模",
                 )
                 ancestor = prior["input"]
@@ -62,7 +63,12 @@ def validate(steps, columns, limit=12):
         require(not set(step) - allowed, "步骤包含未支持的参数")
         if op in ("group", "count"):
             schema = (cols[:-1] if op == "group" else cols) + output.split()[1:]
-        elif op == "median":
+        elif op == "remove_columns":
+            schema = [c for c in available if c not in cols]
+            require(schema, "不可移除全部字段")
+        elif op in ("median", "group_median"):
+            if op == "group_median":
+                cols = cols[-1:]
             schema = available + [c + "_填补" for c in cols]
         elif output.startswith("+"):
             schema = available + output[1:].split()
@@ -91,6 +97,28 @@ def authorize(runtime, principal, flow_id, delivery_id):
         "分析上限为一万行、80列和8 MB，请缩小查询范围",
     )
     return ctx, {k: v for k, v in OPS.items() if k not in MODELS or "model" in rights}
+
+
+CLEAN = {
+    "remove_columns",
+    "dedup",
+    "trim",
+    "drop_missing",
+    "median",
+    "outlier",
+    "fusion",
+    "date_iso",
+    "group_median",
+    "latest",
+}
+
+
+def clean_plan(goal, fields, operations, provider):
+    if isinstance(goal, str) and goal.strip() in ("整行去重", "去重", "删除完全重复的行", "删除完全重复记录"):
+        return [dict(op="dedup", fields=[], input=0)]
+    steps = propose(goal, fields, operations, provider)
+    require(all(s["input"] == i for i, s in enumerate(steps)), "请将清洗要求拆分成按顺序执行的步骤")
+    return steps
 
 
 def propose(goal, fields, operations, provider):
@@ -148,7 +176,7 @@ input=0默认使用最近的预处理结果，没有预处理时使用原表，�
                         item["input"] = prepared
                     elif item.get("input") == -1:
                         item["input"] = 0
-                    if item["op"] in ("dedup", "trim", "median", "fusion"):
+                    if item["op"] in CLEAN:
                         prepared = index
             validate(steps, fields)
             require(all(step["op"] in operations for step in steps), "请仅选择已授权的方法")
@@ -199,6 +227,46 @@ def handle(runtime, principal, flow_id, action, body):
         )
         return item
 
+    from management.intake.skills import definitions
+    from execution.skill_report import PROFILE_SKILLS, CHART_SKILLS, build_skill_report
+
+    skills = {
+        s["id"]: s for s in definitions(runtime.management.store) if s["id"] in PROFILE_SKILLS | CHART_SKILLS
+    }
+
+    def apply_skill(table):
+        if body.get("export_report") is True:
+            from execution.result_downloads import read_download
+            read_download(runtime,flow_id,delivery_id,principal)
+        skill = skills.get(body.get("skill"))
+        require(skill and skill["version"] == body.get("skill_version"), "可用 Skill 已变化，请重新打开")
+        from execution.comprehensive import identifier
+        excluded = [k for k,field in metadata.items() if field.get("classification")=="identifier" or identifier(field.get("label") or k)]
+        grant=store.require("grant",ctx.delivery["grant_id"])
+        summary=ctx.plan.get("output_mode")=="aggregate"
+        if body.get("run_id"):
+            summary=summary or any(s["op"] in ("group","count","report","quality","monthly","describe") for s in version(body["run_id"])["steps"])
+        report = build_skill_report({"skill": skill, "excluded_metrics":excluded},
+            {**table,"minimum_group":grant.get("min_group_size",5),"calculation":"analysis" if summary else None}, principal)
+        require(report is not None, "当前结果不支持该报告")
+        store.save(
+            "analysis_report",
+            new_id("REPORT"),
+            dict(
+                delivery=delivery_id,
+                product=product,
+                run_id=body.get("run_id"),
+                skill=skill["id"],
+                skill_version=skill["version"],
+            ),
+            0,
+            owner,
+            "下载当前版本报告" if body.get("export_report") is True else "按当前版本生成报告",
+        )
+        return report
+
+    if action == "skill" and not body.get("run_id"):
+        return apply_skill(source)
     if action == "options":
         from execution.dataset_quality_product import KIND
 
@@ -229,8 +297,16 @@ def handle(runtime, principal, flow_id, action, body):
             numeric = [c for i, c in enumerate(columns) if any(type(r[i]) in (int, float) for r in rows)]
             if numeric:
                 tips.append(["describe", "描述统计", numeric[:3]])
+                varying = [
+                    c
+                    for c in numeric
+                    if len({v for row in rows if type(v := row[columns.index(c)]) in (int, float)}) > 1
+                ]
+                if len(varying) >= 2 and len(rows) >= 5:
+                    tips.append(["correlation", "相关性分析", varying[:2]])
             tips.append(["report", "生成数据概况"])
         return dict(
+            skills=[{k: s[k] for k in ("name", "id", "version")} for s in skills.values()],
             operations=operations,
             fields=fields,
             columns=columns,
@@ -240,10 +316,10 @@ def handle(runtime, principal, flow_id, action, body):
             products=products,
             tips=tips[:3],
         )
-    require(action in ("plan", "run", "export", "save", "page"), "未知分析操作")
+    require(action in ("plan", "skill", "impact", "run", "export", "save", "page"), "未知分析操作")
     export = action == "export"
     saved = None
-    if action in ("export", "save", "page"):
+    if action in ("export", "save", "page", "skill"):
         run_id = body.get("run_id")
         require(isinstance(run_id, str), "请选择加工版本")
         saved = version(run_id)
@@ -260,6 +336,50 @@ def handle(runtime, principal, flow_id, action, body):
     schemas = validate(prior, columns, 48) if prior else [columns]
     steps = saved["steps"] if saved else body.get("steps")
     if action == "plan":
+        if steps is None and body.get("cleaning"):
+            allowed = {k: v for k, v in operations.items() if k in CLEAN}
+            import re
+
+            goal = body.get("goal")
+            threshold = (
+                re.fullmatch(
+                    r"\s*(?:删除|移除)缺失率(?:大于|超过)\s*(\d{1,3}(?:\.\d+)?)\s*[%％]的?(?:字段|列)[。 ]*",
+                    goal or "",
+                )
+                if isinstance(goal, str)
+                else None
+            )
+            if threshold:
+                from execution.cleaning_product import missing
+
+                pct = float(threshold[1])
+                require(pct <= 100, "缺失率应在 0% 至 100% 之间")
+                table = (
+                    source
+                    if not parent
+                    else handle(runtime, principal, flow_id, "page", {**body, "run_id": parent, "page": 0})
+                )
+                count = table["rows"] if parent else len(source["rows"])
+                gaps = (
+                    table["gaps"]
+                    if parent
+                    else [sum(missing(row[i]) for row in source["rows"]) for i in range(len(columns))]
+                )
+                selected = [c for i, c in enumerate(table["columns"]) if 100 * gaps[i] > pct * count]
+                require(selected, "没有达到该缺失率的字段，已保留当前版本")
+                steps = [dict(op="remove_columns", input=0, fields=selected)]
+            else:
+                require(
+                    not (
+                        isinstance(goal, str)
+                        and "缺失率" in goal
+                        and any(w in goal for w in ("删除", "移除"))
+                    ),
+                    "请按“删除缺失率超过30%的字段”描述，或手动选择字段",
+                )
+                steps = clean_plan(
+                    goal, {k: fields.get(k, {"label": k}) for k in schemas[-1]}, allowed, body.get("provider")
+                )
         if steps is None:
             steps = propose(
                 body.get("goal"),
@@ -296,6 +416,29 @@ def handle(runtime, principal, flow_id, action, body):
     if action == "plan":
         return {"steps": steps, "schemas": schemas, "revision": binding}
     if saved:
+        if binding != saved["revision"] and not any(
+            s["op"] in ("date_iso", "latest", "group_median", "remove_columns") for s in steps
+        ):
+            old = {
+                k: v
+                for k, v in operations.items()
+                if k not in ("date_iso", "latest", "group_median", "remove_columns")
+            }
+            original = digest(
+                [
+                    flow_id,
+                    delivery_id,
+                    principal["id"],
+                    ctx.delivery["receipt"]["result_digest"],
+                    steps,
+                    parent,
+                    product,
+                    fields,
+                    old,
+                ]
+            )
+            if original == saved["revision"]:
+                binding = original
         require(binding == saved["revision"], "处理方法或权限已变化，请重新生成")
     if action == "save":
         name = body.get("name")
@@ -311,7 +454,12 @@ def handle(runtime, principal, flow_id, action, body):
         return {"id": item["id"]}
     page = body.get("page", 0) if action == "page" else None
     require(action != "page" or type(page) is int and 0 <= page <= 400, "页码无效")
-    if action != "page":
+    if action == "impact":
+        require(
+            binding == body.get("revision") and all(s["op"] in CLEAN for s in steps[len(prior) :]),
+            "请重新生成清洗方案",
+        )
+    elif action not in ("page", "skill"):
         require(
             body.get("confirmed") is True and body.get("revision") == binding, "请重新核对并确认当前处理方案"
         )
@@ -325,7 +473,15 @@ def handle(runtime, principal, flow_id, action, body):
                 {
                     "result": {"columns": columns, "rows": source["rows"]},
                     "steps": steps,
-                    "export": export,
+                    "export": (
+                        "table"
+                        if action == "skill"
+                        else (
+                            (body.get("format") if body.get("format") in ("table", "last") else True)
+                            if export
+                            else False
+                        )
+                    ),
                     "page": page,
                     "expected": expected,
                 },
@@ -341,6 +497,14 @@ def handle(runtime, principal, flow_id, action, body):
         and latest.delivery["receipt"]["result_digest"] == ctx.delivery["receipt"]["result_digest"],
         "交付或权限已变化，请重新规划",
     )
+    if action == "skill":
+        return apply_skill(records)
+    if action == "impact":
+        return {
+            "before": len(source["rows"]) if not prior else records[len(prior) - 1]["rows"],
+            "after": records[-1]["rows"],
+            "columns": records[-1]["columns"],
+        }
     if action == "page":
         return records
     if export:

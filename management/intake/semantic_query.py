@@ -232,7 +232,7 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
 
 def includes_workbook_summary(skill):
     return skill is not None and skill['id'] not in (
-        'data-quality', 'scientific-visualization', 'excel-data-cleaner-hpy', DATASET_QUALITY_SKILL,
+        'smart-analysis', 'data-quality', 'scientific-visualization', 'excel-data-cleaner-hpy', DATASET_QUALITY_SKILL,
     )
 
 

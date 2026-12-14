@@ -152,6 +152,16 @@ def _initial_spec(context, fields):
             purpose=profile['purpose']
         if isinstance(profile.get('modality'),str) and profile['modality'] in quality.MODALITIES and modality=='table':
             modality=profile['modality']
+    if modality=='table':
+        names={c.lower() for c in fields}
+        if names & {'lat','latitude','纬度'} and names & {'lng','lon','longitude','经度'}:
+            modality='geo'
+        elif {'from_id','to_id'}<=names or {'source_node_id','target_node_id'}<=names:
+            modality='graph'
+        elif names & {'asset_sha256','file_sha256'}:
+            modality='media'
+        elif names & {'timestamp','event_time','采集时间'} and names & {'device_id','sensor_id','station_id','设备编号'}:
+            modality='series'
     raw={'purpose':purpose,'modality':modality,'grain':_scope(context)['description'] or '',
          'checks':_suggested_checks(fields,modality)}
     time=[field for field in fields if field.casefold() in ('timestamp','observed_at','event_time','采集时间')]
@@ -299,13 +309,14 @@ def _automatic_options(context, fields):
         source_name=field['sources'][0].get('name',name).rsplit('.',1)[-1].casefold()
         label=field['label'].strip()
         values={row[index] for row in rows if isinstance(row[index],str)}
-        if (source_name=='date' or source_name.endswith('_date') or label.endswith('日期')):
+        if (source_name=='date' or source_name.endswith('_date') or label.endswith('日期')
+                or (source_name.endswith('_at') and values and all(DATE_VALUE.fullmatch(v.strip()) for v in values))):
             if len(rules)<30 and any(_date_changes(value) for value in values):
                 rules.append({'op':'date_iso','field':name})
                 actions.append({'field':name,'label':'统一可识别日期格式',
                                 'basis':'目录字段为日期，只转换有效的完整年月日；保留不完整日期和时间戳。'})
             continue
-        if CATEGORY_NAME.search(source_name) or label.endswith(('状态','类别','类型','单位')):
+        if CATEGORY_NAME.search(source_name) or label.endswith(('状态','类别','类型','单位','分类')):
             if len(rules)<30 and any(value.strip(' ') and value.strip(' ')!=value for value in values):
                 # Blank-only category cells stay missing. Converting them to an empty
                 # string does not introduce any business value.

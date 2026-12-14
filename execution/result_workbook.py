@@ -142,6 +142,26 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
 def add_skill_sheets(workbook, report, header):
     from openpyxl.chart import BarChart, Reference
 
+    insight = report.get('insight')
+    if insight:
+        sheet = workbook.create_sheet('智能综合分析')
+        sheet.freeze_panes = 'A2'
+        lines = [('分析范围', insight['scope'])]
+        lines.extend(('说明', note) for note in insight['notes'])
+        lines.append(('指标', '有效数', '均值', '中位数', '异常候选'))
+        lines.extend((header(v['name']), v['n'], v['mean'], v['median'], v['outliers']) for v in insight['stats'])
+        lines.append(('字段一', '字段二', '方法', '系数', '有效数'))
+        lines.extend((header(v['left']), header(v['right']), v['metric'], v['value'], v['n']) for v in insight['relations'])
+        lines.append(('字段', '类别', '数量'))
+        lines.extend((header(v['name']), k, n) for v in insight['groups'] for k, n in v['bins'])
+        lines.append(('时间列', '指标', '月份', '均值'))
+        lines.extend((header(v['time']), header(v['name']), k, n) for v in insight['trends'] for k, n in v['points'])
+        for row, line in enumerate(lines, 1):
+            for col, value in enumerate(line, 1):
+                _write_cell(sheet.cell(row, col), value)
+        for key in 'ABCDE':
+            sheet.column_dimensions[key].width = 24
+
     if report['profile'] is not None:
         sheet = workbook.create_sheet('数据体检')
         sheet.freeze_panes = 'A2'

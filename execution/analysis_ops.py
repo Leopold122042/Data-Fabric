@@ -17,6 +17,10 @@ OPS = {
         "对照两个分支同名列的完整性和基数",
         "字段 左记录数 右记录数 左缺失 右缺失 左唯一值 右唯一值",
     ),
+    "remove_columns": ("移除字段", 1, 80, "仅移除明确列出的字段，保留其他列", ""),
+    "date_iso": ("统一日期", 1, 12, "仅转换有效的完整年月日，保留时间戳与不完整日期", ""),
+    "group_median": ("组内中位数填补", 2, 4, "先选分组列，末列为需填补的数值，组内无值则保留缺失", "+填补"),
+    "latest": ("每组保留最新记录", 2, 4, "先选分组标识，末列为时间，同一时间保留并列记录", ""),
     "drop_missing": ("移除缺失行", 1, 12, "任一选中列为空则移除该行", ""),
     "chart": ("柱状图", 2, 2, "类别列、数值列，保留所有行，图示前30行", ""),
     "report": ("数据概况报告", 0, 0, "逐列汇总，返回可继续加工的报告表", "字段 记录数 缺失数 唯一值数 均值"),
@@ -148,6 +152,39 @@ def compute(frame, step):
     def report(rows):
         return pd.DataFrame(rows, columns=OPS[op][4].split())
 
+    if op == "remove_columns":
+        require(len(cols) < len(data.columns), "不可移除全部字段")
+        return data.drop(columns=cols)
+    if op in ("drop_missing", "group_median", "median", "latest"):
+        for c in cols:
+            if data[c].dtype.kind in ("O", "U", "S"):
+                data[c] = data[c].map(lambda v: None if isinstance(v, str) and not v.strip() else v)
+    if op == "date_iso":
+        import datetime, re
+
+        def iso(v):
+            if isinstance(v, str) and re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", v):
+                try:
+                    return datetime.datetime.strptime(v.replace("/", "-"), "%Y-%m-%d").date().isoformat()
+                except ValueError:
+                    pass
+            return v
+
+        for c in cols:
+            data[c] = data[c].map(iso)
+        return data
+    if op in ("latest", "group_median"):
+        keys, field = cols[:-1], cols[-1]
+        require(not data[keys].isna().any().any(), "分组字段存在缺失，请先处理")
+        if op == "latest":
+            require(not pd.api.types.is_numeric_dtype(data[field]), "请选择日期时间列")
+            times = pd.to_datetime(data[field], errors="coerce", utc=True, format="ISO8601")
+            require(times.notna().all(), "时间包含缺失或非标准日期，请先统一格式")
+            return data[times == times.groupby([data[k] for k in keys]).transform("max")]
+        vals = numbers([field])[field]
+        filled = vals.fillna(vals.groupby([data[k] for k in keys]).transform("median"))
+        data[field] = filled
+        return add(**{field + "_填补": vals.isna() & filled.notna()})
     if op == "drop_missing":
         return data.dropna(subset=cols)
     if op == "chart":
@@ -198,7 +235,8 @@ def compute(frame, step):
             return report(
                 [
                     [k, g.min().isoformat(), g.max().isoformat(), (g.max() - g.min()).days, len(g)]
-                    for k, g in groups if len(g)>=5
+                    for k, g in groups
+                    if len(g) >= 5
                 ]
             )
         months = dates.dt.year * 12 + dates.dt.month - 1
@@ -207,7 +245,8 @@ def compute(frame, step):
         return report(
             [
                 [f"{m//12}-{m%12+1:02d}", offset, n, counts[m, 0], n / counts[m, 0]]
-                for (m, offset), n in counts.items() if n>=5
+                for (m, offset), n in counts.items()
+                if n >= 5
             ]
         )
     if op == "distance":
@@ -275,7 +314,7 @@ def compute(frame, step):
         counts = Counter()
         for value in data[x].dropna():
             counts.update(set(terms(str(value))))
-        return report([(term,n) for term,n in counts.most_common(100) if n>=5])
+        return report([(term, n) for term, n in counts.most_common(100) if n >= 5])
     if op == "image":
         from PIL import Image, ImageStat
 
@@ -328,9 +367,9 @@ def compute(frame, step):
                 data[cols[1]].nunique() == 2 and not data[cols].isna().any().any(),
                 "需要两个时期及完整分组和数值",
             )
-            by_period=values.groupby([data[x], data[cols[1]]])
-            pivot=by_period.sum().unstack()
-            pivot=pivot.loc[by_period.count().unstack(fill_value=0).min(axis=1)>=5]
+            by_period = values.groupby([data[x], data[cols[1]]])
+            pivot = by_period.sum().unstack()
+            pivot = pivot.loc[by_period.count().unstack(fill_value=0).min(axis=1) >= 5]
             return report([[k, a, b, b - a] for k, (a, b) in pivot.iterrows()])
         dates = pd.to_datetime(data[x].astype(str), errors="coerce", utc=True, format="mixed")
         require(not dates.isna().any(), "需要可解析的日期或时间")
@@ -501,9 +540,9 @@ def execute(result, steps, export=False, page=None, expected=None):
                 table = pd.DataFrame(rows, columns=OPS["compare"][4].split())
             else:
                 table = compute(source, step).reset_index(drop=True)
-                if step['op'] in ('count','group','monthly'):
-                    support='记录数' if step['op']=='count' else '有效数'
-                    table=table.loc[table[support]>=5].reset_index(drop=True)
+                if step["op"] in ("count", "group", "monthly"):
+                    support = "记录数" if step["op"] == "count" else "有效数"
+                    table = table.loc[table[support] >= 5].reset_index(drop=True)
             require(table.columns.is_unique and len(table.columns) <= 100, "输出列重名或超过100列")
             require(len(table) <= 20000, "中间结果超过两万行")
             content = table.to_json(
@@ -544,10 +583,20 @@ def execute(result, steps, export=False, page=None, expected=None):
             columns=list(table.columns),
             rows=len(table),
             missing=int(table.isna().sum().sum()),
+            gaps=[
+                int(table[c].isna().sum()) + sum(isinstance(x, str) and not x.strip() for x in table[c])
+                for c in table.columns
+            ],
             duplicates=int(table.duplicated().sum()),
             numeric=list(table.select_dtypes(include="number").columns[:3]),
             preview=json.loads(sample.to_json(orient="values", force_ascii=False, double_precision=15)),
         )
+    if export == "table":
+        table = frames[-1]
+        return {
+            "columns": list(table.columns),
+            "rows": json.loads(table.to_json(orient="values", force_ascii=False, double_precision=15)),
+        }
     if export:
         from execution.result_workbook import _write_cell
         from openpyxl import Workbook
@@ -556,6 +605,8 @@ def execute(result, steps, export=False, page=None, expected=None):
         require(sum(table.size for table in frames[1:]) <= 500000, "工作簿超过50万单元格，请减少步骤或数据量")
         book = Workbook(write_only=True)
         for index, table in enumerate(frames[1:], 1):
+            if export == "last" and index != len(steps):
+                continue
             sheet = book.create_sheet(f"{index} {OPS[steps[index-1]['op']][0]}")
             sheet.freeze_panes = "A2"
             for row in [

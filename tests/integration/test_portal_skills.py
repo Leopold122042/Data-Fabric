@@ -48,7 +48,7 @@ class PortalSkillsTest(unittest.TestCase):
         with closing(sqlite3.connect(self.data/'his.db')) as db,db:
             db.executemany("INSERT INTO observations VALUES (?,?,'2026-01-05')",[('A',2)]*2+[('B',4)]*4)
         self.assertEqual([item['id'] for item in self.get('/skills')['skills']],
-                         ['analysis-flow','dataset-quality','data-quality','scientific-visualization','xlsx'])
+                         ['smart-analysis','analysis-flow','dataset-quality','xlsx'])
         intent = {'entity':'observations','selection':'analysis','summary':'按组统计',
                   'outputs':[],'filters':[],'order_by':[],'limit':200,'questions':[],
                   'analysis':{'groups':['observations.cohort'],'measures':[{'op':'avg','field':'observations.value'}]},
@@ -56,7 +56,7 @@ class PortalSkillsTest(unittest.TestCase):
         with patch('management.intake.ollama.IntakeLLM.complete_json',return_value={'id':'scientific-visualization'}) as model:
             flow = self.submit('auto',intent=intent,auto_execute=True)
         model.assert_called_once()
-        self.assertEqual(flow['skill']['id'],'scientific-visualization')
+        self.assertEqual(flow['skill']['id'],'smart-analysis')
         self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
         self.assertNotIn('job_id',flow)
         result = self.execute(flow)

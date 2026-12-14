@@ -140,14 +140,20 @@ export function overview({host,delivery,flow,api,esc,research,analyze}){
  <div class="dg-stats">${o.rows===null?'':`<div><b>${o.rows}</b>记录数</div>`}<div><b>${o.fields.length}</b>字段数</div>${o.completeness===null?'':`<div><b>${o.completeness}%</b>非空单元格</div>`}</div>
  <p>来源 ${esc(g.sources.join('、')||'已登记服务')} · 有效至 ${esc(date(delivery.expires_at))}</p>
  <details class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
- <div class="actions">${delivery.can_research?'<button class="button primary" data-process>进一步分析</button>':''}${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-request>权限说明与申请</button></div>
- <p>${delivery.can_research?(g.channels.token?'保存项目后，可在沙箱中签发统计或模型令牌。':'可在沙箱内运行已授权的分析。'):'可查看当前限制和可申请的权限。'}</p>
+ <p data-stage hidden role="status"></p>
+ <div class="actions">${delivery.can_research?'<button class="button primary" data-quality>构建高质量数据集</button><button class="button" data-process>进一步分析</button>':''}${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-files>下载 ▾</button><button class="button" data-request>权限说明与申请</button></div>
  ${o.access?.choices?.length?'<p>可申请 · '+esc(o.access.choices.map(v=>v.label).join('、'))+'</p>':''}</section>`;
 
- host.querySelector('[data-process]')?.addEventListener('click',async()=>{
-  const {sandbox}=await import('./sandbox.js?v=133');
-  sandbox({api,esc,source,analyze,save:()=>research({api,esc,source})});
- });
+ const open=async mode=>{
+  const {sandbox}=await import('./sandbox.js?v=135');
+  sandbox({api,esc,source,analyze,mode,onChange:label=>{
+   const stage=host.querySelector('[data-stage]');
+   if(stage){stage.hidden=!label;stage.textContent='当前处理版本 · '+label+'。上方为原查询总览。'}
+  },save:()=>research({api,esc,source}),permissions:()=>permissionDialog({api,esc,source,delivery})});
+ };
+ host.querySelector('[data-process]')?.addEventListener('click',()=>open('analysis'));
+ host.querySelector('[data-quality]')?.addEventListener('click',()=>open('quality'));
+ host.querySelector('[data-files]').onclick=()=>delivery.can_research?open('files'):permissionDialog({api,esc,source,delivery});
 
  host.querySelector('[data-code]')?.addEventListener('click',()=>accessDialog({api,esc,source,mode:'qr'}));
  host.querySelector('[data-request]').onclick=()=>permissionDialog({api,esc,source,delivery});

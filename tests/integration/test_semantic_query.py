@@ -993,7 +993,7 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(preview['state'],'waiting_manual_spec_confirmation')
         self.assertNotIn('job_id',preview)
         self.assertEqual(preview['requested_service_id'],HBA1C_DATASET_SERVICE)
-        self.assertEqual((preview['skill']['id'],preview['skill']['version']),('scientific-visualization',1))
+        self.assertEqual((preview['skill']['id'],preview['skill']['version']),('smart-analysis',1))
         url = '/api/portal/queries/' + preview['id']
         flow = self.post(url+'/execute',{'confirmed':True,'expected_version':preview['version']})['flow']
         plan = self.e.get(flow['execution_plan_id'],flow['execution_plan_version'])

@@ -13,6 +13,66 @@ class AnalysisTest(unittest.TestCase):
     query = test_grading.GradeTest.query
     sample = test_grading.GradeTest.sample
 
+    def test_clean_version(self):
+        test_grading.GradeTest.more_rows(self)
+        path, delivery, _ = self.sample()
+        body = {"delivery_id": delivery["delivery_id"]}
+        product = self.post(path + "/dataset-quality/auto", body)
+        body["product"] = product["id"]
+        version = self.post(path + "/version-table", body)
+        self.assertEqual(version["rows"], product["report"]["after"]["rows"])
+        self.assertEqual(
+            self.post(path + "/version-table", {**body, "export": True})["rows"], version["preview"]
+        )
+        report = self.post(path + "/version-table", {**body, "export": True, "report": True})["report"]
+        self.assertEqual(report["after"]["rows"], version["rows"])
+        base = path + "/analysis/"
+        plan = self.post(base + "plan", {**body, "goal": "整行去重", "cleaning": True})
+        impact = self.post(base + "impact", {**body, **plan})
+        self.assertEqual(impact["before"], version["rows"])
+        out = self.post(base + "run", {**body, **plan, "confirmed": True})
+        table = self.post(
+            base + "export",
+            {**body, "run_id": out["id"], "revision": plan["revision"], "confirmed": True, "format": "table"},
+        )
+        self.assertEqual(len(table["rows"]), impact["after"])
+        from fastapi.testclient import TestClient
+        from io import BytesIO
+        import openpyxl
+
+        accounts = self.app.state.accounts
+        accounts.register_account("demo-platform", "Fixture-Analysis-Only!", "测试交付")
+        accounts.update_account("demo-platform", level=5)
+        token, _ = accounts.authenticate("demo-platform", "Fixture-Analysis-Only!")
+        with TestClient(self.app, client=("127.0.0.1", 20001), cookies={"mf_session": token}) as owner:
+            task = owner.post(base + "submit", json={**body, **plan, "confirmed": True}).json()
+            status = owner.post(base + "status", json={**body, "job": task["job"]}).json()
+            self.assertEqual(status["status"], "done", status)
+            opts = owner.post(base + "options", json=body).json()
+            skill = next(s for s in opts["skills"] if s["id"] == "smart-analysis")
+            report = owner.post(
+                base + "skill",
+                json={
+                    **body,
+                    "run_id": status["run_id"],
+                    "skill": "smart-analysis",
+                    "skill_version": skill["version"],
+                },
+            )
+            self.assertEqual(report.json()["row_count"], impact["after"])
+            self.assertIn("relations", report.json()["insight"])
+            link = owner.post(
+                path + "/download-link",
+                json={"delivery_id": delivery["delivery_id"], "analysis_id": out["id"]},
+            )
+            self.assertEqual(link.status_code, 200, link.text)
+            self.assertTrue(link.json()["requires_login"])
+            response = owner.get(link.json()["url"])
+            self.assertEqual(response.status_code, 200)
+            book = openpyxl.load_workbook(BytesIO(response.content))
+            self.assertEqual(len(book.worksheets), 1)
+            self.assertEqual(book.active.max_row, len(table["rows"]) + 1)
+
     def test_confirmed_graph(self):
         test_grading.GradeTest.more_rows(self)
         path, delivery, _ = self.sample()
@@ -59,8 +119,9 @@ class AnalysisTest(unittest.TestCase):
     def test_replay_branch_and_service(self):
         import sqlite3
         from contextlib import closing
-        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
-            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+
+        with closing(sqlite3.connect(self.data / "his.db")) as db, db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')", [(5,), (6,)])
         path, d, _ = self.sample()
         url = path + "/analysis/"
 
@@ -120,6 +181,10 @@ def test_operator_contracts():
         "quality": [],
         "dedup": [],
         "trim": ["text"],
+        "latest": ["group", "day"],
+        "date_iso": ["day"],
+        "remove_columns": ["img"],
+        "group_median": ["group", "a"],
         "count": ["group"],
         "group": ["group", "a"],
         "welch": ["group", "a"],
@@ -158,3 +223,23 @@ def test_numerical_results():
         execute(dict(columns=cols, rows=rows), [dict(op="did", input=0, fields=cols)])[0]["preview"][0][-1]
         == 5
     )
+
+
+def test_cleaning_operators():
+    rows = [
+        ["A", 1, "2026-01-02"],
+        ["A", None, "2026-01-03"],
+        ["A", 5, "2026-01-03"],
+        ["B", None, "2026-01-02"],
+    ]
+    source = dict(columns=["group", "value", "day"], rows=rows)
+    steps = [
+        dict(op="group_median", fields=["group", "value"], input=0),
+        dict(op="latest", fields=["group", "day"], input=1),
+    ]
+    result = execute(source, steps, page=0)
+    assert result["rows"] == 3
+    assert result["preview"][0][1] == 3
+    assert result["preview"][0][-1] is True
+    assert result["preview"][-1][1] is None
+    assert result["gaps"][1] == 1

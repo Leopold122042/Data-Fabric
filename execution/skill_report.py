@@ -8,8 +8,8 @@ from management.intake.skillhub import HTML_SKILLS
 from platform_core.access import level_for
 
 
-PROFILE_SKILLS = {'data-quality', 'xlsx', 'excel-data-cleaner-hpy'} | HTML_SKILLS
-CHART_SKILLS = {'scientific-visualization', 'xlsx'} | HTML_SKILLS
+PROFILE_SKILLS = {'smart-analysis','data-quality', 'xlsx', 'excel-data-cleaner-hpy'} | HTML_SKILLS
+CHART_SKILLS = {'smart-analysis','scientific-visualization', 'xlsx'} | HTML_SKILLS
 
 
 def number(value):
@@ -61,10 +61,14 @@ def build_skill_report(flow, result, principal):
         if not all(name in columns for name in dimensions):
             dimensions = []
     group_indices = [columns.index(name) for name in dimensions]
+    from execution.comprehensive import identifier as is_identifier
+    threshold=max(5,result.get('minimum_group') or 5)
     for index, name in enumerate(columns):
         values = [row[index] for row in rows
                   if row[index] is not None and (not isinstance(row[index], str) or row[index].strip())]
         identifier = name_classification(name) == 'identifier'
+        if skill_id=='smart-analysis':
+            identifier = is_identifier(name) or name in flow.get('excluded_metrics',())
         numeric = [] if identifier else [value for value in values if number(value)]
         if report['profile'] is not None:
             distinct = None if identifier else len({value for value in values if type(value) in (str, bool) or number(value)})
@@ -82,7 +86,12 @@ def build_skill_report(flow, result, principal):
                     for row in rows if number(row[index])
                 ])
             else:
-                chart['bins'] = [b for b in histogram(numeric) if b['count']>=5]
+                chart['bins'] = [b for b in histogram(numeric) if b['count']>=threshold]
                 if not chart['bins']:continue
             report['charts'].append(chart)
+    if skill_id=='smart-analysis':
+        from execution.comprehensive import explore
+        report['insight']=explore(result, max(5,result.get('minimum_group') or 5),
+                                  aggregate=bool(result.get('calculation') or dimensions),
+                                  excluded=flow.get('excluded_metrics',()))
     return report

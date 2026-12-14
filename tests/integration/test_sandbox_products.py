@@ -61,6 +61,21 @@ class SandboxTest(unittest.TestCase):
         src = dict(flow=f["id"], delivery=result["delivery_id"])
         revision = run("sandbox/options", **src)["revision"]
         spec = dict(**src, revision=revision, confirmed=True)
+        smart=run("sandbox/run",**spec,method="skill:smart-analysis",fields=[])
+        self.assertIn("insight",smart)
+        self.assertNotIn("rows",smart)
+        self.assertEqual(smart,run("sandbox/product",**spec,parent=smart["id"]))
+        auto = run("sandbox/run", **spec, method="auto", fields=[])
+        self.assertNotIn("rows", auto)
+        self.assertEqual(auto, run("sandbox/product", **spec, parent=auto["id"]))
+        self.assertEqual(run("sandbox/plan", **spec, goal="整行去重")["step"]["op"], "dedup")
+        self.assertNotEqual(
+            member.post(
+                "/api/portal/" + path + "/version-table",
+                json=dict(delivery_id=src["delivery"], product="", export=True),
+            ).status_code,
+            200,
+        )
         v = run("sandbox/run", **spec, method="dedup", fields=[])
         self.assertNotIn("rows", v)
         self.assertFalse(v["can_export"])
@@ -72,15 +87,28 @@ class SandboxTest(unittest.TestCase):
         v2 = run("sandbox/run", **spec, parent=v["id"], method="summary", fields=["value"])
         self.assertIn("平均值", v2["metrics"])
         self.assertEqual(v2, run("sandbox/product", **spec, parent=v2["id"]))
-        choices = {v["action"]:v for v in result["overview"]["access"]["choices"]}
-        self.assertIn("view",choices)
-        self.assertNotIn("sandbox",choices)
+        choices = {v["action"]: v for v in result["overview"]["access"]["choices"]}
+        self.assertIn("view", choices)
+        self.assertNotIn("sandbox", choices)
         resources = choices["product"]["resources"]
-        actions = ["discover","overview","product"]
-        request = run("permissions/apply",flow=f["id"],resources=resources,actions=actions,reason="汇总报告")
-        self.post("/api/portal/permissions/review",dict(id=request["id"],version=1,approve=True,
-            resources=resources,actions=actions,reason="批准汇总产品"))
-        self.assertNotIn("product",[v["action"] for v in run(path+"/result")["overview"]["access"]["choices"]])
+        actions = ["discover", "overview", "product"]
+        request = run(
+            "permissions/apply", flow=f["id"], resources=resources, actions=actions, reason="汇总报告"
+        )
+        self.post(
+            "/api/portal/permissions/review",
+            dict(
+                id=request["id"],
+                version=1,
+                approve=True,
+                resources=resources,
+                actions=actions,
+                reason="批准汇总产品",
+            ),
+        )
+        self.assertNotIn(
+            "product", [v["action"] for v in run(path + "/result")["overview"]["access"]["choices"]]
+        )
         exported = run("sandbox/export", **spec, parent=v2["id"])
         self.assertEqual(v2["metrics"], exported["metrics"])
         self.assertFalse(run(path + "/result")["can_download"])

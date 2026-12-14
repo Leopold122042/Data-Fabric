@@ -131,9 +131,13 @@ def create_router(runtime, identity):
         if (file_format not in ('xlsx','html') or (file_format=='html' and (cleaning_id or quality_id))
                 or (cleaning_id and quality_id)):
             raise DomainError('此结果不支持所选的下载文件类型')
+        analysis_id=body.get('analysis_id')
+        if analysis_id is not None and (not isinstance(analysis_id,str) or not 0<len(analysis_id)<100
+                or quality_id or cleaning_id or file_format!='xlsx'):
+            raise DomainError('请选择单个分析版本')
         path, expires_at, requires_login = await run_in_threadpool(
             new_download_link, runtime, flow_id, delivery_id, principal, requires_login=requires_login,
-            cleaning_id=cleaning_id, file_format=file_format, quality_id=quality_id)
+            cleaning_id=cleaning_id, file_format=file_format, quality_id=quality_id,analysis_id=analysis_id)
         link_origin = await run_in_threadpool(_download_origin, request, '' if requires_login else configured)
         return JSONResponse({'url':link_origin + path,'expires_at':expires_at,'requires_login':requires_login},
                             headers=_FILE_HEADERS)
@@ -143,7 +147,14 @@ def create_router(runtime, identity):
         try:
             viewer = runtime.account_store.principal(request.cookies.get('mf_session'))
             delivery, result, labels = redeem_download_link(runtime, token, viewer)
-            response = _response(delivery, result, labels, root)
+            if delivery.get('analysis_export'):
+                import base64
+                from execution.analysis_flow import handle
+                file=handle(runtime,viewer,delivery['analysis_flow'],'export',delivery['analysis_export'])
+                response=Response(base64.b64decode(file['xlsx']),media_type=_XLSX,headers={
+                    **_FILE_HEADERS,'Content-Disposition':'attachment; filename="analysis.xlsx"'})
+            else:
+                response = _response(delivery, result, labels, root)
         except DomainError as exc:
             if exc.status == 401:
                 login = '/user/login?' + urlencode({'return':request.url.path})

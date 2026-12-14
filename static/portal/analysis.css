@@ -19,3 +19,32 @@ dialog.analysis-workspace[hidden]{display:none!important}
 .process-bar{display:grid;grid-template-columns:1fr 2fr 1fr;align-items:center;gap:12px;overflow-wrap:anywhere}
 .process-bar meter{width:100%}
 .result-tools{flex-wrap:wrap}
+
+.result-panel.has-version > :not(.result-head,.current-version,.version-note,.result-foot) {display:none!important}
+.result-panel.has-version .result-head :is(h2,small,input[type=search]) {display:none!important}
+.current-version:not(:empty),.version-note:not(:empty) {padding:16px clamp(16px,3vw,26px);min-width:0}
+.current-version:empty,.version-note:empty {display:none}
+.current-version h3 {margin:0 0 12px}
+.version-scroll {overflow:auto;max-height:55vh;margin-top:16px}
+.version-scroll td {overflow-wrap:anywhere;max-width:360px}
+.dataset-quality-dialog [data-natural],.analysis-modal textarea,.process-sheet textarea {
+  display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid #c7c8da;
+  border-radius:8px;resize:vertical;margin:8px 0 12px;font:inherit
+}
+.dataset-quality-dialog [data-dq-output] > details > details {margin:12px 0}
+.dataset-quality-dialog [data-dq-output] .dg-stats {margin:6px 0}
+.dataset-quality-dialog .dg-stats div {min-width:100px}
+.analysis-modal [data-editor] > label {display:block;margin-top:16px}
+.analysis-modal [data-editor][hidden],.analysis-modal details[hidden] {display:none!important}
+.result-panel .result-tools {flex-wrap:wrap;max-width:100%}
+
+.insight {padding:clamp(14px,2vw,24px);margin:16px 0;background:#f7f8fc;border:1px solid #dfe1ee;border-radius:12px;overflow-wrap:anywhere;min-width:0}
+.insight h3 {margin:0 0 6px}
+.insight small {display:block;line-height:1.7;color:#555d75}
+.insight details {background:white;padding:12px;margin:12px 0;border-radius:8px}
+.insight summary {cursor:pointer;font-weight:600}
+.insight-scroll {overflow:auto;max-height:300px;margin-top:8px}
+.insight-scroll table {width:100%;border-collapse:collapse}
+.insight-scroll :is(td,th) {text-align:left;padding:9px;border-bottom:1px solid #e7e9f2;font-variant-numeric:tabular-nums}
+.insight-scroll th {white-space:nowrap;position:sticky;top:0;background:#eef0f9}
+.insight-scroll td:first-child {min-width:7em}

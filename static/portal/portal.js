@@ -1,6 +1,7 @@
-import {arrangeTools} from './processing.js?v=0.1.1291';
+import {insightHTML} from './insight.js?v=135';
+import {arrangeTools} from './processing.js?v=135';
 import {research} from '/static/portal/research.js?v=0.1.1291';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.133';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.135';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -673,7 +674,7 @@ function skillMetadata(f){
     :'<p>在当前可见目录内未找到可执行的已登记路径。</p>'}</div>`).join('')}`;
 }
 
-const researchSkillIds = new Set(['data-quality', 'scientific-visualization', 'xlsx', 'dataset-quality']);
+const researchSkillIds = new Set(['smart-analysis','data-quality', 'scientific-visualization', 'xlsx', 'dataset-quality']);
 
 function skillPlan(f){
  if(!f.skill)return '';
@@ -1121,6 +1122,7 @@ function renderSkillReport(report, label, canDownloadCode) {
   </figure>`;
  }).join('');
  return `
+  ${insightHTML(report.insight,esc,label)}
   ${profile ? `<section class="panel result-panel" aria-labelledby="skill-profile-title">
    <div class="result-head"><div><h2 id="skill-profile-title">数据体检</h2><small>${esc(scope)}</small></div>
    ${canDownloadCode?downloadCodeButton('skill-profile-code'):''}</div>
@@ -1149,14 +1151,18 @@ function renderJoinCoverage(coverage){
 
 function renderResult(){
  const view=delivery,activeFlow=flow;
- const analyze=async()=>{
+ const analyze=async(options={})=>{
   if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
-   return research({api,esc,analysis:true,source:{flow:currentFlowId,delivery:currentDeliveryId}});
+   const source={flow:currentFlowId,delivery:currentDeliveryId};
+   if(view.overview)return research({api,esc,analysis:true,source});
+   const {sandbox}=await import('./sandbox.js?v=135');
+   return sandbox({api,esc,source:{...source,product:options.product||''},goal:options.goal,cleaning:options.cleaning,
+    analyze:()=>research({api,esc,analysis:true,source}),save:()=>research({api,esc,source})});
   }
-  const {workspace}=await import('./processing.js?v=0.1.1291');
+  const {workspace}=await import('./processing.js?v=135');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
-  await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow);
+  await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow,options);
  };
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
  if(view.overview)return overview({host:$('#results'),delivery,flow,api,esc,research,analyze});
@@ -1394,17 +1400,17 @@ function renderResult(){
    if(host.isConnected)host.textContent=error.message;
   }
  });
- const openResultCode=async(cleaningId=null,fileFormat='xlsx',qualityId=null)=>{
+ const openResultCode=async(cleaningId=null,fileFormat='xlsx',qualityId=null,analysisId=null)=>{
   const dialog=$('#result-code-dialog');
   const link=await queryAction(currentFlowId,'download-link',{delivery_id:currentDeliveryId,
    requires_login:delivery.can_share!==true||Boolean(cleaningId||qualityId),...(cleaningId?{cleaning_id:cleaningId}:{}),
-   ...(qualityId?{quality_id:qualityId}:{}),
+   ...(qualityId?{quality_id:qualityId}:{}),...(analysisId?{analysis_id:analysisId}:{}),
    ...(fileFormat==='html'?{file_format:fileFormat}:{})});
   if(!dialog.isConnected)return;
   if(typeof link.url!=='string'||!link.url)throw Error('平台未返回有效的下载链接');
   const url=new URL(link.url,location.origin);
   if(!['http:','https:'].includes(url.protocol))throw Error('平台未返回有效的下载链接');
-  await showResultCode(dialog,url,link.expires_at,link.requires_login===true,hasSkillOutput,Boolean(cleaningId),fileFormat);
+  await showResultCode(dialog,url,link.expires_at,link.requires_login===true,!analysisId&&hasSkillOutput,Boolean(cleaningId),fileFormat);
  };
  for(const id of ['result-code','skill-profile-code','skill-chart-code','skill-summary-code'])button(id,()=>openResultCode());
  button('skill-html-code',()=>openResultCode(null,'html'));
@@ -1425,7 +1431,7 @@ function renderResult(){
   note.hidden=false;
   note.textContent='正在检查并构建高质量数据集…';
   qualityBuild=queryAction(currentFlowId,'dataset-quality/auto',{delivery_id:currentDeliveryId}).then(result=>{
-   note.textContent='已生成独立数据集版本，点击「构建高质量数据集」查看处理详情并下载。';
+   note.hidden=true;
    return result;
   }).catch(error=>{
    qualityBuild=null;
@@ -1434,18 +1440,32 @@ function renderResult(){
   });
   return qualityBuild;
  };
- const openQuality=async mode=>{
+ const openQuality=async(mode,context={})=>{
   const dialog=$('#dataset-quality-dialog');
-  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=0.1.113');
+  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=134');
   if(!dialog?.isConnected||dialog.open)return;
   await openDatasetQuality({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
-   esc,date,mode,build:buildQuality,legacy:delivery.can_clean===true?legacyCleaning:null,
+   esc,date,mode,context,build:buildQuality,legacy:delivery.can_clean===true?legacyCleaning:null,
    download:delivery.can_download===true?id=>downloadResultFile(currentFlowId,currentDeliveryId,null,'xlsx',id):null,
    qr:canDownloadCode?id=>openResultCode(null,'quality',id):null});
  };
- if(hasQuality&&flow.skill?.id==='dataset-quality')void buildQuality().catch(()=>{});
+ if(hasQuality&&flow.skill?.id==='dataset-quality')void buildQuality().then(v=>tools.select(v.id)).catch(()=>{});
  button('open-analysis',analyze);
- arrangeTools($('#results'),view,activeFlow);
+ const tools=arrangeTools($('#results'),view,activeFlow,{
+  call:(path,b)=>queryAction(currentFlowId,path,b),analyze,label:resultLabel,
+  full:!completeDataset&&!flow.custom_service&&!flow.requested_service_id&&!flow.candidate_query&&!view.is_aggregate?()=>{
+   if(flow.query_mode==='professional'){
+    const sql=flow.query_draft||flow.query_validation?.normalized_sql;
+    if(!sql)throw Error('请在专业查询中勾选返回完整结果并重新核对');
+    builder.dataset=true;builder.sqlOverride=sql.replace(/\s+LIMIT\s+\d+\s*;?\s*$/i,'');go('query');
+   }else go('ask',null,{text:flow.request_text||'',dataset:true});
+  }:null,
+  quality:c=>openQuality('auto',view.can_process?c:{select:c.select}),
+  download:id=>downloadResultFile(currentFlowId,currentDeliveryId,null,'xlsx',id),
+  qr:id=>openResultCode(null,'quality',id),analysisQR:id=>openResultCode(null,'xlsx',null,id),
+  apply:async()=> (await import('./permissions.js?v=0.1.1291')).permissions({apply:true,flow:currentFlowId,
+   actions:['discover','overview','download'],resources:view.download_resources,reason:'申请下载本次查询结果'})
+ });
 
  if(delivery.can_process!==false&&flow.skill?.id==='analysis-flow'&&$('#open-analysis')&&!sessionStorage.getItem('analysis-open-'+currentDeliveryId)){
   sessionStorage.setItem('analysis-open-'+currentDeliveryId,'1');

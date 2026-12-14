@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from zoneinfo import ZoneInfo
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, BackgroundTasks
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from platform_core.storage import DomainError, new_id
@@ -778,10 +778,70 @@ def create_router(runtime, identity):
         result=handle(runtime,user(request,'delivery.read'),action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
+    @router.post('/queries/{flow_id}/version-table')
+    def version_table(flow_id:str, body:dict, request:Request):
+        from execution.result_downloads import read_download,quality_download
+        from execution.dataset_quality_product import context_for, read_product
+        principal=user(request,'delivery.read')
+        delivery_id=body.get('delivery_id')
+        product=body.get('product')
+        if not isinstance(delivery_id,str) or not isinstance(product,str) or len(product)>100:
+            raise DomainError('请选择有效的结果版本')
+        with runtime.execution.lock, store.lock:
+            if body.get('export') is True:
+                delivery,result,labels=read_download(runtime,flow_id,delivery_id,principal)
+                if product:
+                    pack,result,_=quality_download(runtime,flow_id,delivery,labels,principal,product)
+                runtime.execution.store.save('table_export',new_id('EXPORT'),dict(delivery=delivery_id,product=product),0,principal['id'],'导出已授权结果表')
+                if product and body.get('report') is True:
+                    report=pack['dataset_quality_report']
+                    return JSONResponse({'report':{k:report[k] for k in ('before','after','scope','recommendations')}},
+                                        headers={'Cache-Control':'no-store'})
+            else:
+                page=body.get('page',0)
+                if type(page)!=int or page<0 or not product:raise DomainError('请选择版本和页码')
+                ctx=context_for(runtime,flow_id,delivery_id,principal)
+                _,table,_=read_product(ctx,product)
+                result=dict(columns=table['columns'],rows=len(table['rows']),preview=table['rows'][page*50:page*50+50])
+        return JSONResponse(dict(columns=result['columns'],rows=result['rows'],**({'preview':result['preview']} if 'preview' in result else {})),headers={'Cache-Control':'no-store'})
+
     @router.post('/queries/{flow_id}/analysis/{action}')
-    def analyze_delivery(flow_id:str, action:str, body:dict, request:Request):
-        from execution.analysis_flow import handle
-        result=handle(runtime,user(request,'delivery.read'),flow_id,action,body)
+    def analyze_delivery(flow_id:str, action:str, body:dict, request:Request, tasks:BackgroundTasks):
+        from execution.analysis_flow import handle, authorize
+        principal=user(request,'delivery.read')
+        owner=principal['id']
+        db=runtime.execution.store
+        if action=='submit' and runtime.account_store.account(owner):
+            delivery=body.get('delivery_id')
+            authorize(runtime,principal,flow_id,delivery)
+            if body.get('confirmed') is not True:raise DomainError('请先确认分析步骤')
+            job=new_id('ANJOB')
+            info=dict(owner=owner,flow=flow_id,delivery=delivery,status='queued')
+            db.save('analysis_task',job,info,0,owner,'已提交分析任务')
+            def execute():
+                from platform_core.resource_acl import state
+                token=state.set(None)
+                try:
+                    db.save('analysis_task',job,{**info,'status':'running'},1,owner,'正在执行分析')
+                    account=runtime.account_store.account(owner)
+                    if not account or account.get('must_change_password') or level_for(account)!=level_for(principal):
+                        raise DomainError('账户权限已变化，请重新登录')
+                    run=handle(runtime,account,flow_id,'run',body)
+                    info.update(status='done',run_id=run['id'])
+                except Exception as exc:
+                    info.update(status='failed',message=str(exc) if isinstance(exc,DomainError) else '分析失败，请重试')
+                finally:
+                    state.reset(token)
+                db.save('analysis_task',job,info,2,owner,'分析任务结束')
+            tasks.add_task(execute)
+            result={'job':job}
+        elif action=='status':
+            job=db.require('analysis_task',body.get('job',''))
+            if (owner,flow_id,body.get('delivery_id'))!=(job['owner'],job['flow'],job['delivery']):
+                raise DomainError('任务不属于当前交付',403)
+            result={k:job[k] for k in ('status','message','run_id') if k in job}
+        else:
+            result=handle(runtime,principal,flow_id,'run' if action=='submit' else action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @router.post('/sandbox/{action}')

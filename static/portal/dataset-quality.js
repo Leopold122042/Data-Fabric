@@ -3,7 +3,7 @@ const statuses={pass:'通过',attention:'需处理',unverified:'未验证',limit
 const repairs={trim:'去除首尾空白',date_iso:'统一日期',fill_missing:'填补空值',
  drop_missing:'删除该字段为空的行',scale:'单位换算'};
 
-export async function openDatasetQuality({dialog,deliveryId,request,esc,date,download,qr,mode,build,legacy}) {
+export async function openDatasetQuality({dialog,deliveryId,request,esc,date,download,qr,mode,build,legacy,context={}}) {
  const query=new URLSearchParams({delivery_id:deliveryId});
  const model=await request('dataset-quality?'+query);
  if(!dialog.isConnected)return;
@@ -39,12 +39,12 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
   <p role="status" class="cleaning-message" data-dq-message hidden></p>
   <section class="cleaning-impact" data-dq-output aria-live="polite"></section>
   <div class="cleaning-actions dataset-quality-actions" data-dq-actions></div>
-  <details data-dq-editor ${manual?'open':''}><summary>${manual?'编辑清洗规则':'调整规则并生成新版本'}</summary>
+  <details data-dq-editor ${manual?'open':''}><summary>${manual?'编辑清洗规则':'高级设置 · 手动调整规则与模板'}</summary>
    <div class="cleaning-history" data-dq-templates></div>
    <form class="cleaning-form" data-dq-form></form>
    ${model.has_legacy_cleaning&&legacy?'<button type="button" class="button small" data-dq-legacy>查看原有清洗记录和方案</button>':''}
   </details>
-  <div class="cleaning-history" data-dq-versions></div>`;
+  <details><summary>历史版本</summary><div class="cleaning-history" data-dq-versions></div></details>`;
  const $=selector=>dialog.querySelector(selector);
  const form=$('[data-dq-form]');
  const output=$('[data-dq-output]');
@@ -170,7 +170,7 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
    <details><summary>专项检查</summary><div data-dq-rows="check"></div>
     <button type="button" class="button small" data-dq-add="check">添加检查</button></details>
    <details ${manual||repair.rules?.length||repair.maps?.length||repair.deduplicate||repair.interpolate?'open':''}><summary>修补规则</summary>
-    <p class="query-revision-hint">规则可添加、修改或删除。先预览影响，再生成新版本。</p>
+    <p class="query-revision-hint">从原始交付重放全部已选规则，先预览影响，再生成新版本。</p>
     <label class="mini-check"><input type="checkbox" name="deduplicate"${repair.deduplicate?' checked':''}> 按全部交付列整行去重</label>
     <div data-dq-rows="repair"></div><div data-dq-rows="map"></div>
     <div class="cleaning-actions"><button type="button" class="button small" data-dq-add="repair">添加清洗规则</button>
@@ -266,6 +266,37 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
     item.preview_token?`${model.can_save_template?'<label>另存为模板（可选）<input class="field-input" data-dq-template-name maxlength="80"></label>':''}
     <button type="button" class="button primary small" data-dq-apply>确认生成数据集版本</button>`:'';
   if(saved){
+   const full=document.createElement('details');
+   full.innerHTML='<summary>完整质量报告</summary>';
+   full.append(...output.childNodes);
+   const gaps=assessment.profile.reduce((n,x)=>n+x.missing,0);
+   const total=assessment.columns*assessment.rows;
+   const complete=total?((total-gaps)/total*100).toFixed(1)+'%':'—';
+   const fixes=(automatic||repairsUsed).map(r=>[r.field?label(r.field):'',r.label||repairs[r.op]||r.op].filter(Boolean).join(' · '));
+   const pending=deferred.length||assessment.status==='attention';
+   output.innerHTML=`<h3>${pending?'检查完成，仍有待核对项':automatic&&!fixes.length?'未发现适合自动修复的问题':'数据集已生成'}</h3>
+    <div class="dg-stats"><div><b>${before.rows} → ${assessment.rows}</b>记录数</div><div><b>${complete}</b>非缺失比例</div><div><b>${assessment.duplicates??'—'}</b>整行重复</div></div>
+    ${report.repair?'<p>调整 '+report.repair.changed_rows+' 行 · 去重 '+report.repair.deduplicated_rows+' 行 · 移除缺失 '+report.repair.deleted_missing+' 行</p>':''}
+    ${fixes.length?'<p>已应用 · '+esc(fixes.slice(0,3).join('、'))+(fixes.length>3?' 等 '+fixes.length+' 项':'')+'</p>':''}
+    ${deferred.length?'<p>'+esc(deferred.join(' '))+'</p>':''}
+    <label>补充清洗要求（可选）<textarea data-natural rows="2" maxlength="1200" placeholder="例如按全部字段整行去重"></textarea></label>
+    <div class="actions"><button type="button" class="button small" data-adjust>预览清洗方案</button><button type="button" class="button small primary" data-next>进一步分析</button></div>`;
+   output.append(full);
+   if(!context.start){
+    $('[data-adjust]').hidden=true;$('[data-next]').hidden=true;
+   }
+   const ready=context.select?.(item.id);
+   ready?.catch(e=>notice(e.message,true));
+   async function proceed(cleaning){
+    const goal=$('[data-natural]').value.trim();
+    try{
+     await ready;
+     dialog.close();
+     await context.start({cleaning,goal:cleaning?goal:''});
+    }catch(e){if(dialog.isConnected&&!dialog.open)dialog.showModal();notice(e.message,true)}
+   }
+   $('[data-adjust]').onclick=()=>proceed(true);
+   $('[data-next]').onclick=()=>proceed(false);
    if(download)$('[data-dq-download]').onclick=()=>run(()=>download(item.id));
    if(qr)$('[data-dq-qr]').onclick=()=>run(async()=>{
     await qr(item.id);
@@ -331,7 +362,7 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
  });
  dialog.showModal();
  if(!manual)await run(async()=>{
-  const result=await build();
+  const result=context.product?await request('dataset-quality/version/'+encodeURIComponent(context.product)+'?'+query):await build();
   if(!model.versions.some(version=>version.id===result.id)){
    model.versions.push({id:result.id,created_at:result.created_at,name:result.options.spec.name,
     rows:result.report.after.rows,status:result.report.after.status});

@@ -25,11 +25,17 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
   const note = find('[role=status]'), goal = find('textarea');
   const run = find('[data-run]'), undo = find('[data-undo]');
   const results = find('[data-results]');
+  if(editor.cleaning){
+    find('strong').textContent='调整清洗规则 · '+editor.title;
+    goal.placeholder='例如按组用中位数填补缺失值，或按全部字段整行去重';
+    find('[data-plan]').textContent='预览清洗方案';
+    find('[data-check]').hidden=true;
+  }
   let plan = {steps:[],schemas:[columns]};
   const label = c => fields[c]?.label && fields[c].label !== c ? fields[c].label+' ('+c+')' : c;
   const selected = [];
   const sections = {
-    '质量与整理':'quality drop_missing dedup trim median outlier fusion sensitivity split',
+    '质量与整理':'quality drop_missing dedup trim median group_median latest date_iso remove_columns outlier fusion sensitivity split',
     '统计与比较':'describe group count correlation welch anova drift contribution did',
     '时序与队列':'monthly rolling trend cohort retention lag',
     '特征与建模':'ratio scale distance cluster pca predict classify importance',
@@ -85,6 +91,12 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
        <p>${esc(help)} ${esc(s.fields.map(label).join(' → '))} ${s.budget!=null?'预算 '+esc(String(s.budget)):''}</p>
        <small>输出 · ${esc(plan.schemas[i+1].map(label).join('、'))}</small></article>`;
     }).join('');
+    if(plan.impact){
+      const {before,after}=plan.impact;
+      const p=document.createElement('p');
+      p.textContent='预计 '+before+' → '+after+' 行。'+(before>after?'将移除 '+(before-after)+' 行，请核对。':'')+'保留原版本。';
+      find('[data-list]').append(p);
+    }
   }
   function action(selector, message, fn){
     find(selector).onclick=async()=>{

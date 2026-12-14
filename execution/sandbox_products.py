@@ -65,12 +65,12 @@ def handle(runtime, user, action, body):
     flow, delivery = body.get("flow"), body.get("delivery")
     if not all(isinstance(x, str) and x for x in (flow, delivery)):
         raise DomainError("需要有效交付")
-    from management.intake.skills import definitions
+    from management.intake.skills import definitions, MERGED
     from execution.skill_report import PROFILE_SKILLS, CHART_SKILLS, build_skill_report
 
     skills = {
         "skill:" + s["id"]: s
-        for s in definitions(runtime.management.store)
+        for s in definitions(runtime.management.store,include_merged=True)
         if s["id"] in PROFILE_SKILLS | CHART_SKILLS
     }
 
@@ -80,6 +80,14 @@ def handle(runtime, user, action, body):
             raise DomainError("仅允许处理本人的交付", 403)
         rights = plan_rights(runtime, user, ctx.plan, "compute")
         level = decide(runtime, ctx.plan)["level"]
+        product = body.get("product", "")
+        if product:
+            from execution.dataset_quality_product import read_product
+            from dataclasses import replace
+
+            direct = context_for(runtime, flow, delivery, user)
+            _, cleaned, _ = read_product(direct, product)
+            ctx = replace(ctx, result=cleaned)
         return (
             ctx,
             rights,
@@ -88,7 +96,8 @@ def handle(runtime, user, action, body):
                     owner,
                     flow,
                     delivery,
-                    {k: v["version"] for k, v in skills.items()},
+                    *([product] if product else []),
+                    {k: v["version"] for k, v in skills.items() if k!="skill:smart-analysis"},
                     ctx.delivery["receipt"]["result_digest"],
                     level,
                     sorted(rights - {"product", "download", "qr", "token"}),
@@ -97,9 +106,10 @@ def handle(runtime, user, action, body):
         )
 
     ctx, rights, key = resolve()
+    minimum = max(MINIMUM, store.require("grant", ctx.delivery["grant_id"]).get("min_group_size", MINIMUM))
     rows, cols = ctx.result["rows"], ctx.result["columns"]
-    if len(rows) < MINIMUM:
-        raise DomainError("有效记录少于 5 条，已隐藏统计产品。", 403)
+    if len(rows) < minimum:
+        raise DomainError(f"有效记录少于 {minimum} 条，已隐藏统计产品。", 403)
     import json
 
     if len(json.dumps(ctx.result, ensure_ascii=False).encode()) > 8000000:
@@ -112,11 +122,26 @@ def handle(runtime, user, action, body):
     if parent and not prior:
         raise DomainError("版本或授权已变化，请重新打开。", 409)
     steps = list(prior["steps"]) if prior else []
+    quality_digest = (prior or {}).get("quality_digest")
+    if quality_digest or (
+        action == "run" and body.get("method") == "auto" and not prior and body.get("confirmed") is True
+    ):
+        from execution.dataset_quality_product import fields_for, _automatic_options, _compute
+
+        definitions = fields_for(ctx)
+        options, _ = _automatic_options(ctx, definitions)
+        cleaned, _ = _compute(ctx, options, definitions)
+        if quality_digest and digest(cleaned) != quality_digest:
+            raise DomainError("清洗规则或目录已变化，请重新构建", 409)
+        quality_digest = digest(cleaned)
+        rows = cleaned["rows"]
+        if len(rows) < minimum:
+            raise DomainError("清洗后不足最小分组，原版本保持不变")
     rules = policy_for(ctx.plan)["columns"]
     _, opts = capabilities(ctx.result, rules, METHODS)
     numeric_cols = opts.get("summary", {}).get("x", [])
     methods = {**OPS, "summary": "描述统计", "correlation": "相关分析", "regression": "回归模型"}
-    methods.update({k: "Skill · " + v["name"] for k, v in skills.items()})
+    methods.update({k: "Skill · " + v["name"] for k, v in skills.items() if v["id"] not in MERGED})
 
     def fields(steps):
         return list(cols) + (["标准分"] if any(s["op"] == "scale" for s in steps) else [])
@@ -132,9 +157,46 @@ def handle(runtime, user, action, body):
             methods.pop(op, None)
     if "标准分" in fields(steps):
         methods.pop("scale", None)
+    if not prior:
+        methods["auto"] = "自动清洗与质量检查"
+    if action == "plan":
+        from execution.analysis_flow import clean_plan
+        from execution.analysis_ops import OPS as ops
+
+        allowed = {
+            k: ops[k]
+            for k in ("dedup", "trim", "drop_missing", "median", "correlation", "scale", "quality")
+            if k in methods
+        }
+        if "summary" in methods:
+            allowed["describe"] = ("描述统计", 1, 1, "单个数值列", "")
+        if "regression" in methods:
+            allowed["predict"] = ("一元线性回归", 2, 2, "自变量和因变量", "")
+        proposed = clean_plan(
+            body.get("goal"),
+            {c: {"label": c, "type": "number" if c in numbers else "unknown"} for c in fields(steps)},
+            allowed,
+            body.get("provider"),
+        )
+        if len(proposed) != 1:
+            raise DomainError("受控处理每次确认一个步骤，请拆分后继续")
+        step = proposed[0]
+        step["op"] = {"describe": "summary", "predict": "regression"}.get(step["op"], step["op"])
+        count = (
+            2
+            if step["op"] in ("correlation", "regression")
+            else 0 if step["op"] in ("dedup", "quality") else 1
+        )
+        permitted = cols if step["op"] in ("trim", "drop_missing") else numbers
+        if len(step["fields"]) != count or not all(f in permitted for f in step["fields"]):
+            raise DomainError("当前方法不支持所选字段组合，请手动选择")
+        if resolve()[2] != key:
+            raise DomainError("授权已变化", 409)
+        return {"step": proposed[0]}
     if action == "options":
         return dict(
             revision=key,
+            minimum=minimum,
             versions=[{k: v[k] for k in ("id", "parent", "label")} for v in versions],
             methods=methods,
             columns=fields(steps),
@@ -150,7 +212,7 @@ def handle(runtime, user, action, body):
             raise DomainError("当前数据不支持该处理")
         size = (
             0
-            if method in skills or method in ("dedup", "quality", "profile")
+            if method in skills or method in ("auto", "dedup", "quality", "profile")
             else 2 if method in ("correlation", "regression") else 1
         )
         allowed = cols if method in ("trim", "drop_missing") else numbers
@@ -169,14 +231,23 @@ def handle(runtime, user, action, body):
     data = (
         dispatch(["sandbox", [], dict(result=dict(columns=cols, rows=rows), steps=steps), 0, None])
         if steps
-        else ctx.result
+        else dict(columns=cols, rows=rows)
     )
-    if method in skills:
+    if len(data["rows"]) < minimum:
+        raise DomainError("处理后不足最小分组要求，原版本保持不变")
+    insight=None
+    if method=="skill:smart-analysis":
+        from execution.comprehensive import explore
+        if prior and action!="run" and prior.get("smart_version")!=skills[method]["version"]:
+            raise DomainError("综合分析版本已更新，请重新运行",409)
+        insight=explore(data,minimum,controlled=True,allowed=set(numbers))
+        metrics={"有效行数":len(data["rows"]),"参与数值列数":len(insight["stats"])}
+    elif method in skills:
         # Run presentation Skills on approved derived metrics only. No source labels or rows.
         summary = []
         for c in numbers:
             vals = [v for row in data["rows"] if (v := numeric(row[data["columns"].index(c)])) is not None]
-            if len(vals) >= MINIMUM:
+            if len(vals) >= minimum:
                 summary.append([c, sum(vals) / len(vals)])
         summary = summary or [["有效记录", len(data["rows"])]]
         projected = {"columns": ["指标", "统计量"], "rows": summary}
@@ -190,19 +261,19 @@ def handle(runtime, user, action, body):
             metrics.update({c + " · 均值": v for c, v in summary if c != "有效记录"})
         if report and report.get("profile") is not None:
             metrics["输出指标数"] = len(summary)
-    elif method in OPS:
+    elif method in OPS or method == "auto":
         metrics = {"有效行数": len(data["rows"]), "字段数": len(data["columns"])}
         for i, c in enumerate(data["columns"]):
             missing = sum(r[i] is None or r[i] == "" for r in data["rows"])
-            if min(missing, len(data["rows"]) - missing) >= MINIMUM:
+            if min(missing, len(data["rows"]) - missing) >= minimum:
                 metrics[c + " · 缺失数"] = missing
             if method == "profile" and c in numbers:
                 values = [v for row in data["rows"] if (v := numeric(row[i])) is not None]
-                if len(values) >= MINIMUM:
+                if len(values) >= minimum:
                     metrics[c + " · 均值"] = sum(values) / len(values)
         if method in ("quality", "profile"):
             complete = sum(all(v is not None and v != "" for v in row) for row in data["rows"])
-            if min(complete, len(data["rows"]) - complete) >= MINIMUM:
+            if min(complete, len(data["rows"]) - complete) >= minimum:
                 metrics["完整记录数"] = complete
     else:
         indexes = [data["columns"].index(c) for c in selected]
@@ -210,9 +281,9 @@ def handle(runtime, user, action, body):
             [numeric(r[indexes[0]]), numeric(r[indexes[1]]) if len(indexes) > 1 else None]
             for r in data["rows"]
         ]
-        metrics = protect({"metrics": dispatch(["research", [], dict(method=method, pairs=pairs), 0, None])})[
-            "metrics"
-        ]
+        metrics = protect(
+            {"metrics": dispatch(["research", [], dict(method=method, pairs=pairs), 0, None])}, minimum
+        )["metrics"]
     if resolve()[2] != key:
         raise DomainError("授权已变化", 409)
     if action == "run":
@@ -226,7 +297,9 @@ def handle(runtime, user, action, body):
                 steps=steps,
                 method=method,
                 selected=selected,
+                quality_digest=quality_digest,
                 label=methods[method],
+                smart_version=skills[method]["version"] if insight else None,
             ),
             0,
             owner,
@@ -254,4 +327,4 @@ def handle(runtime, user, action, body):
             owner,
             "下载汇总产品",
         )
-    return dict(id=prior["id"], label=prior["label"], metrics=metrics, can_export=exportable)
+    return dict(id=prior["id"], label=prior["label"], metrics=metrics, can_export=exportable,**({"insight":insight} if insight else {}))

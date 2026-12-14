@@ -1264,6 +1264,31 @@ def create_router(runtime,identity):
         permissions['can_qr_download']=(permissions['can_download']
                                        or account_qr_download_allowed(runtime,plan,grant,user))
         if flow.get('dataset_service'):permissions['can_share']=False
+        download_resources=[]
+        download_reason=''
+        from platform_core.resource_acl import current, plan_keys, lineage, expired
+        from platform_core.residency import guard_plan
+        if sandbox_result:
+            download_reason='本次仅支持在线汇总，不开放明细文件。'
+        elif not switches(m.store,grade['level'])['download'] and not flags['download']:
+            download_reason='当前数据分级未开放文件下载。'
+        elif not permissions['can_download']:
+            download_reason='本次交付方式或字段策略仅允许在线使用。'
+        elif 'download' not in rights:
+            scope=current(runtime)
+            download_resources=sorted(k for k in plan_keys(runtime,plan) if 'download' not in scope.rights(user,k))
+            blocked=any(rule and not rule.get('removed') and not expired(rule) and rule['mode']=='deny'
+                        and 'download' in rule['actions'] for k in download_resources for rid in lineage(scope,k)
+                        for rule in (scope.rules.get((rid,'level:'+str(level_for(user)))),scope.rules.get((rid,'user:'+user['id']))))
+            if blocked or not all(scope.discoverable(user,k) for k in download_resources):
+                download_resources=[]
+                download_reason='资源策略禁止下载，请联系管理员核对范围。'
+            else:download_reason='当前账户缺少数据下载权限。'
+        try:guard_plan(runtime,plan,'download')
+        except DomainError:
+            download_resources=[]
+            download_reason='来源策略限制文件导出。'
+            permissions.update(can_download=False,can_share=False,can_qr_download=False)
         if sandbox_result or not flags['download'] or 'download' not in rights:
             permissions.update(can_download=False,can_share=False,can_qr_download=False)
         if not flags['qr']:
@@ -1287,6 +1312,8 @@ def create_router(runtime,identity):
                 coverage = {**coverage, 'source_label':source.get('name') or coverage['source_id']}
         return {'flow':flow,'delivery_id':delivery['id'],
                 'grading':grade,
+                'download_resources':download_resources,'download_reason':download_reason,
+                'can_apply_download':bool(download_resources),
                 'is_aggregate':plan.get('output_mode')=='aggregate','sandbox_result':sandbox_result,
                 'can_process':flags['sandbox'] and 'compute' in rights and not result.get('suppressed')
                     and bool(result['rows']) and (plan.get('output_mode')=='aggregate' or
