@@ -1098,7 +1098,7 @@ def create_router(runtime, identity):
         cards=[card for row in store.list(discovery.CANDIDATE)
                if not hidden_dependency(row,hidden)
                if (card:=discovery.candidate_card(row,snapshot,allowed,tools,can_review_all=can_manage))]
-        from management.catalog.grading import catalog_rows, ROUTES
+        from management.catalog.grading import catalog_rows
         ratings={(row['meta']['source'],row['meta']['table'],row['meta']['field']):row['level']
                  for row in catalog_rows(store)
                  if row['meta']['table']+'.'+row['meta']['field'] not in hidden}
@@ -1107,11 +1107,9 @@ def create_router(runtime, identity):
             tables=[store.require('object',t) for t in candidate['table_ids']]
             used={(t['source_id'],t.get('table') or t['name']) for t in tables}
             high=max((v for (sid,table,_),v in ratings.items() if (sid,table) in used),default=3)
-            card['grading_hint']='来源最高 L'+str(high)+' · '+ROUTES[high]+'，按最终输出重新判定'
+            card['grading_hint']='来源最高 L'+str(high)+'，执行查询时按输出字段和授权确定交付范围。'
             if blocker:=candidate_output_blocker(card,principal,listing=True):
                 card.update(status='restricted',gap=blocker)
-            elif card.get('sandbox_only'):
-                card['grading_hint']='自动进入数据沙箱，仅交付允许的统计产品，不显示原始明细。'
         cards=[card for card in cards if not card.get('hidden')]
         if not can_prepare_custom_service(principal):
             for card in cards:

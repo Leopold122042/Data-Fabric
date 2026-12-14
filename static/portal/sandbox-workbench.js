@@ -5,10 +5,7 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
  const tabs=[...root.querySelectorAll('[role=tab]')], panes=[...root.querySelectorAll('[role=tabpanel]')];
  const [,editor,results]=panes,status=get('[data-status]'),start=get('[data-start]');
  const expired=()=>Date.parse(delivery.expires_at)<=Date.now();
- const reason=()=>expired()?'交付已过期，请重新查询。':delivery.can_research?'':[
-  delivery.grading.level===5?'L5 数据仅提供总览。':'',delivery.overview.notice,
-  delivery.grading.level===5?'请重新查询，选择允许分析的字段组合。':delivery.overview.notice?'请扩大查询范围后重试。':'本次交付未开放分析，请查看权限说明。'
- ].filter(Boolean).join(' ');
+ const reason=()=>expired()?'交付已过期，请重新查询。':delivery.can_research?'':delivery.overview.notice||'本次交付未开放分析，请查看权限说明。';
  let parent='',revision,busy=false,goal='',manual=false;
  const call=(action,args={})=>api('/api/portal/sandbox/'+action,{...source,parent,revision,...args});
  const opt=(id,name)=>'<option value="'+esc(id)+'">'+esc(name)+'</option>';

@@ -283,10 +283,6 @@ class Execution:
             from management.catalog.grading import decide
             grade=decide(self.runtime,plan)
             metadata_only=grade['level']==5 and (plan.get('output_policy') or {}).get('origin')=='catalog'
-            if metadata_only and grant.get('account_level'):
-                from platform_core.resource_acl import explicit_view
-                account=self.runtime.account_store.account(job['actor'])
-                metadata_only=not (account and explicit_view(self.runtime,account,plan))
             live_key=None if metadata_only else fallback.version_key(self,plan,grant)
             failure=None
             if metadata_only:

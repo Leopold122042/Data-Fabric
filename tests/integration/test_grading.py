@@ -30,6 +30,14 @@ class GradeTest(unittest.TestCase):
             self.post(self.base+'change',{'id':row['id'],'level':level,'version':row['version'],'note':'review'})
             row['version']+=1
         set_grade(3)
+        admin={'id':d['flow']['created_by'],'role':'platform','level':5}
+        with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
+            protected=self.post(path+'/result',{})
+            self.assertTrue(protected['can_research'])
+            self.assertFalse(protected['result']['rows'])
+            self.assertFalse(protected['can_download'])
+            url='/api/portal/queries/'+b['flow']+'/version-table'
+            self.assertEqual(self.client.post(url,json={'delivery_id':b['delivery'],'product':'','export':True}).status_code,403)
         data=self.post(path+'/result',{})
         self.assertFalse(data['result']['rows'])
         self.assertTrue(data['can_research'])
@@ -51,12 +59,11 @@ class GradeTest(unittest.TestCase):
         self.assertEqual(self.post(path+'/result',{})['overview']['preview'][0],['•••','•••'])
         set_grade(5)
         self.assertEqual(self.client.post(analysis_url+'run',json=spec,headers={'X-Demo-Role':'platform'}).status_code,403)
-        admin={'id':d['flow']['created_by'],'role':'platform','level':5}
         with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
-            opts=self.post(analysis_url+'options',b)
-            self.assertEqual(opts['level'],5)
-            self.assertFalse(opts['can_export'])
-            self.assertEqual(self.post(analysis_url+'run',{**spec,'revision':opts['revision']})['metrics']['有效行数'],6)
+            restricted=self.post(path+'/result',{})
+            self.assertTrue(restricted['result']['suppressed'])
+            self.assertFalse(restricted['can_research'])
+            self.assertEqual(self.client.post(analysis_url+'options',json=b).status_code,403)
         self.assertIsNone(self.post(path+'/result',{})['overview']['rows'])
         self.assertEqual(self.client.post('/api/portal/research/open',json={'id':project['id']},headers={'X-Demo-Role':'platform'}).status_code,403)
         req=self.post(self.base+'request',{**b,'reason':'测试用途'})
@@ -179,6 +186,8 @@ class GradeTest(unittest.TestCase):
         read.assert_not_called()
         self.assertEqual(data['grading']['level'],5)
         self.assertFalse(data['can_research'])
+        self.assertIn('未读取记录',data['overview']['notice'])
+        self.assertNotIn('不足',data['overview']['notice'])
         d=self.e.store.require('delivery',b['delivery'])
         self.assertEqual(d['result']['rows'],[])
         self.assertEqual(d['receipt']['data_read']['mode'],'metadata_only')

@@ -76,6 +76,8 @@ def handle(runtime, user, action, body):
 
     def resolve():
         ctx = context_for(runtime, flow, delivery, user, sandbox=True)
+        if (ctx.delivery['receipt'].get('data_read') or {}).get('mode') == 'metadata_only':
+            raise DomainError('本次仅交付字段结构，不能执行分析', 403)
         if ctx.flow.get("created_by") != owner:
             raise DomainError("仅允许处理本人的交付", 403)
         rights = plan_rights(runtime, user, ctx.plan, "compute")

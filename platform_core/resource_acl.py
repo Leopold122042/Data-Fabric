@@ -270,8 +270,8 @@ def delivery_access(runtime,user,plan,grade,eligible,metadata,small):
         choices.append(dict(action=action,label=ACTIONS[action],effect=effect,resources=ids,
                             names=[scope.resources[k]['name'] for k in ids]))
     if plan.get('output_mode')!='aggregate':
-        composite=grade['level']>=3 and not (level_for(user)==4 and grade['level']==3)
-        add('view','允许在线查看授权明细，不包含下载。'+('组合结果需要所有参与字段明确授权。' if composite else ''),composite)
+        if grade['level']<3:add('view','允许在线查看授权明细，不包含下载。')
+        else:notes.append('本次分级限制原始明细，查看授权不能解除。')
         if not small:add('mask','仅显示掩码样例，不显示原值。')
     if small:notes.append('未达到最小分组要求，不能通过申请取消分组保护。')
     elif not channels['sandbox']:notes.append('当前分级策略未开放数据沙箱。')

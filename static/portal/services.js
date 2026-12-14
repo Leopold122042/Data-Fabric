@@ -113,8 +113,8 @@ function serviceCard(service){
 function discoveryCard(item,canRun) {
   const plan=item.plan||{};
   const runnable=item.status==='ready',canComplete=item.status==='needs_context';
-  const status=runnable&&item.sandbox_only?'沙箱运行':item.status==='restricted'?'权限受限':candidateStates[item.status];
-  const queryLabel=canComplete?'补充后查询':item.sandbox_only?'进入沙箱查询':'查询';
+  const status=runnable?'可运行':item.status==='restricted'?'权限受限':candidateStates[item.status];
+  const queryLabel=canComplete?'补充后查询':'查询';
   const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
   const detail=[
     ['数据来源',item.sources?.join('、')],
@@ -134,7 +134,7 @@ function discoveryCard(item,canRun) {
   ];
   return `<article class="service-card discovery-card">
     <div class="service-card-heading"><h2>${esc(item.name)}</h2>
-      ${status?`<span class="service-kind" data-kind="${runnable?(item.sandbox_only?'sandbox':'ready'):'pending'}">${esc(status)}</span>`:''}</div>
+      ${status?`<span class="service-kind" data-kind="${runnable?'ready':'pending'}">${esc(status)}</span>`:''}</div>
     <p class="service-summary">${esc(item.description)}</p>
     ${item.gap?`<p class="service-summary" role="status">${esc(item.gap)}</p>`:''}
     ${item.permission_request?`<div class="service-card-actions">

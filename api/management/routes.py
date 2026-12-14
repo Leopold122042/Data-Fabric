@@ -1204,13 +1204,6 @@ def create_router(runtime,identity):
         from platform_core.resource_acl import plan_rights
         rights=plan_rights(runtime,user,plan)
         flags=grade['channels']={k:v and k in rights for k,v in switches(m.store,grade['level']).items()}
-        from platform_core.resource_acl import verified_admin,explicit_view
-        if grade['restricted'] and explicit_view(runtime,user,plan) and (delivery['receipt'].get('data_read') or {}).get('mode')!='metadata_only':
-            grade['restricted']=False
-        if verified_admin(runtime,user) and (delivery['receipt'].get('data_read') or {}).get('mode')!='metadata_only':
-            grade['restricted']=False
-            if not m.store.get('grade_switches',str(grade['level'])):
-                flags.update(download=True,sandbox=True,token=True,qr=True)
         if plan.get('output_mode')!='aggregate' and 'view' not in rights:
             grade['restricted']=True
         from management.catalog.grading import grouped_product
@@ -1223,8 +1216,9 @@ def create_router(runtime,identity):
                     grade['source_count']=bool(recipe(runtime,plan))
                 except DomainError:
                     grade['source_count']=False
-            eligible=(flags['sandbox'] and 'compute' in rights and grade['level']<5 and flow.get('created_by')==user['id']
-                      and dataset_quality_reason(plan,raw,{**user,'level':max(2,level_for(user))}) is None)
+            metadata=(delivery['receipt'].get('data_read') or {}).get('mode')=='metadata_only'
+            small=not metadata and len(raw['rows'])<max(5,grant['min_group_size'])
+            eligible=False
             summary={'fields':raw['columns'],'rows':None,'completeness':None}
             definitions=(plan.get('output_policy') or {}).get('columns') or {}
             summary['schema']=[{'name':key,'type':definitions.get(key,{}).get('type','unknown'),
@@ -1236,17 +1230,23 @@ def create_router(runtime,identity):
                 summary.update(rows=len(raw['rows']),completeness=round(100*sum(v is not None and v!='' for v in cells)/len(cells),1) if cells else None)
             if level_for(user)<2 or 'view' not in rights:
                 summary['completeness']=None
-            if len(raw['rows'])<max(5,grant['min_group_size']):
+            if metadata or small:
                 summary.update(rows=None,completeness=None)
                 for col in summary['schema']:col['missing']=None
-                eligible=False
-                summary['notice']='有效记录不足最小分组要求，已隐藏数量和样例。'
+                summary['notice']=('本次只交付字段结构，未读取记录。请调整字段后重新查询，或查看专项申请。'
+                                   if metadata else '有效记录不足最小分组要求，已隐藏数量和样例。请扩大查询范围。')
             elif grade['level']<=4 and 'mask' in rights:
                 summary['preview']=[['—' if v is None else '•••' for v in row] for row in raw['rows'][:3]]
+            if not metadata and not small:
+                from execution.sandbox_products import handle as sandbox_handle
+                try:
+                    sandbox_handle(runtime,user,'options',{'flow':flow_id,'delivery':delivery['id']})
+                    eligible=True
+                except DomainError as exc:
+                    summary['notice']=str(exc)
             from platform_core.resource_acl import delivery_access
             summary['access']=delivery_access(runtime,user,plan,grade,eligible,
-                (delivery['receipt'].get('data_read') or {}).get('mode')=='metadata_only',
-                len(raw['rows'])<max(5,grant['min_group_size']))
+                metadata,small)
             return {'flow':flow,'delivery_id':delivery['id'],'grading':grade,'overview':summary,
                     'result':{'columns':[],'rows':[],'suppressed':True},'can_research':eligible,
                     'can_download':False,'can_share':False,'can_qr_download':False,

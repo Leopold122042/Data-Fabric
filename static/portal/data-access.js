@@ -133,7 +133,7 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
  });
 }
 
-import {mountWorkbench} from './sandbox-workbench.js?v=1';
+import {mountWorkbench} from './sandbox-workbench.js?v=2';
 export function overview({host,delivery,flow,api,esc,research,analyze}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
  const facts=[['字段数',o.fields.length],['数据来源',g.sources.join('、')||'已登记服务'],['有效至',date(delivery.expires_at)],['记录数',o.rows],['非空单元格',o.completeness==null?null:o.completeness+'%']];

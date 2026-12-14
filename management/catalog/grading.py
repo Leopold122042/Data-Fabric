@@ -279,11 +279,10 @@ def grouped_product(runtime,plan,grade,rights):
 
 
 def direct(runtime,plan,user=None):
-    from platform_core.resource_acl import verified_admin,plan_rights
+    from platform_core.resource_acl import plan_rights
     if user:
         plan_rights(runtime,user,plan,'compute' if plan.get('output_mode')=='aggregate' else 'view')
-    from platform_core.resource_acl import explicit_view
-    if decide(runtime,plan)['restricted'] and not (user and explicit_view(runtime,user,plan)):
+    if decide(runtime,plan)['restricted']:
         raise DomainError('该交付仅提供受控总览，请从科研沙箱使用允许的计算服务',403)
 
 def switches(store,level):
@@ -293,11 +292,9 @@ def switches(store,level):
 
 
 def permit(runtime,plan,channel,user=None):
-    from platform_core.resource_acl import verified_admin,plan_rights
+    from platform_core.resource_acl import plan_rights
     if user:plan_rights(runtime,user,plan,channel)
     grade=decide(runtime,plan)
-    if verified_admin(runtime,user) and not runtime.management.store.get('grade_switches',str(grade['level'])):
-        return grade
     if not switches(runtime.management.store,grade['level'])[channel]:
         raise DomainError('当前等级策略已关闭此交付方式',403)
     return grade

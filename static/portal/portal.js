@@ -1,7 +1,7 @@
 import {insightHTML} from './insight.js?v=135';
 import {arrangeTools} from './processing.js?v=135-ui1';
 import {research} from '/static/portal/research.js?v=0.1.135-ui1';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.135-sb1';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.135-sb2';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -923,7 +923,7 @@ async function readResult(gen,expectedDelivery=null){
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
-  $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.can_research?'<p>查询已完成，可进一步分析。</p>':'<p>已生成受控总览。</p>'):result.data_read?.mode==='fallback'
+  $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.can_research?'<p>查询已完成，已按分级规则进入数据沙箱，可继续分析。</p>':'<p>查询已完成，已按分级规则进入数据沙箱。</p>'):result.data_read?.mode==='fallback'
    ?'<p>实时来源暂不可用，已按本次条件交付上一版结果。</p>'
    :result.result?.notice==='完整数据集'
    ?'<p>已完成查询。以下是本次授权范围内的完整匹配结果。</p>'
