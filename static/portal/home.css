@@ -109,6 +109,7 @@
 }
 .qj-home .topbar-right .connection {display: inline-flex; align-items: center; gap: 6px; white-space: nowrap}
 .qj-home .status-dot {width: 7px; height: 7px; margin: 0; background: var(--qj-success)}
+.qj-home .skip:not(:focus) {clip-path: inset(50%)}
 .qj-home .hero {align-items: center; gap: 12px; margin: 0 0 18px}
 .qj-home .title-lockup {display: flex; flex-direction: column; align-items: flex-start; gap: 6px}
 .qj-home .hero h1 {
@@ -176,7 +177,7 @@
 .qj-home .stat + .stat {border-left: 1px solid var(--qj-border)}
 .qj-home .stat-label {justify-content: start; align-items: center; gap: 8px; color: var(--qj-muted); font-size: 13px}
 .qj-home .stat-label svg {order: -1; color: inherit}
-.qj-home .stat-number {margin: 2px 0; color: var(--qj-text); font: 650 32px/1.2 var(--qj-font-ui); letter-spacing: -.025em}
+.qj-home .stat-number {margin: 6px 0 0; color: var(--qj-text); font: 650 32px/1.2 var(--qj-font-ui); letter-spacing: -.025em}
 .qj-home .stat small, .qj-home .text-link {color: var(--qj-muted); font-size: var(--qj-size-meta)}
 .qj-home .activity {
   display: grid; grid-template-columns: minmax(0, 1.87fr) minmax(285px, 1fr); gap: 16px; align-items: start;
@@ -188,6 +189,8 @@
 .qj-home .panel-head {align-items: center; gap: 12px; padding: 18px 18px 13px}
 .qj-home .panel-head h2 {color: var(--qj-ink); font: 800 var(--qj-size-section)/1.4 var(--qj-font-title)}
 .qj-home .panel-head p {margin-top: 2px}
+.qj-home .field-change-head {flex-wrap: wrap; gap: 4px 12px}
+.qj-home .field-change-head .text-link {white-space: nowrap}
 .qj-home .text-link {white-space: nowrap}
 .qj-home .table-scroll {margin: 0 17px 8px; max-height: none; overflow: visible}
 .qj-home .recent table {width: 100%; table-layout: fixed}
@@ -329,7 +332,7 @@
   .qj-home #main {padding-block: 17px 14px}
   .qj-home .topbar {flex-wrap: wrap; gap: 3px 12px}
   .qj-home .topbar-right {flex-wrap: wrap; gap: 2px 6px}
-  .qj-home .hero {align-items: start; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 14px}
+  .qj-home .hero {align-items: start; flex-wrap: wrap; gap: 12px; margin-bottom: 14px}
   .qj-home .home-tools {justify-content: start; gap: 4px 9px}
   .qj-home .workspace-name {font-size: 12px; padding: 2px 5px 3px}
   .qj-home .entry-grid {grid-template-columns: minmax(0, 1fr); gap: 10px}
@@ -361,6 +364,12 @@
 }
 @media (max-width: 460px) {
   .qj-home .topbar > div:first-child {display: none}
-  .qj-home .topbar-right {display: grid; grid-template-columns: minmax(0, 1fr) auto auto; width: 100%}
+  .qj-home .topbar-right {width: 100%; justify-content: space-between; flex-wrap: nowrap}
+  .qj-home .topbar-right .permission-pill {min-width: 0; white-space: normal}
+  .qj-home .topbar-right .button {white-space: nowrap}
+  .qj-home .topbar-right .icon-button {flex: none}
   .qj-home .permission-pill {padding: 0; border: 0; background: transparent; line-height: 1.35}
+}
+@media (max-width: 370px) {
+  .qj-home .topbar-right .connection {font-size: 0; gap: 0}
 }

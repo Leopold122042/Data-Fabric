@@ -1,6 +1,6 @@
 import {ready} from '/static/shared/access.js?v=0.1.45';
 import {icon} from '/static/shared/icons.js?v=0.1.28';
-import {renderKnowledgeGraph} from '/static/report/topic1.js?v=0.1.100';
+import {renderKnowledgeGraph} from '/static/report/topic1.js?v=0.1.132';
 
 const host=document.querySelector('#knowledge-graph');
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -8,7 +8,7 @@ const connection=document.querySelector('#connection');
 const refresh=document.querySelector('#refresh');
 
 refresh?.querySelector('[data-icon]')?.replaceChildren(icon('refresh'));
-document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=2');await m.openProducts('','graph')});
+document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=4');await m.openProducts('','graph')});
 refresh?.addEventListener('click',()=>renderKnowledgeGraph(host));
 
 try{

@@ -89,6 +89,13 @@
 .qj-world .kg-definition, .qj-world .kg-field-row small {font-family: var(--qj-font-prose)}
 .qj-world .kg-definition {color: var(--qj-text); font-size: var(--qj-size-body); line-height: 1.625}
 .qj-world .kg-table-fields {margin: 12px 0}
+.qj-world .kg-inspector [data-permission-resource] {
+  width: 100%; min-height: 36px; padding: 6px 12px; margin: 4px 0 8px;
+  background: var(--qj-surface); color: var(--qj-brand-deep); cursor: pointer;
+  border: 1px solid var(--qj-border-strong); border-radius: var(--qj-radius-panel);
+  font: 600 14px/1.45 var(--qj-font-ui);
+}
+.qj-world .kg-inspector [data-permission-resource]:hover {background: var(--qj-brand-soft)}
 .qj-world .kg-table-fields summary, .qj-world .kg-relationship-heading {
   color: var(--qj-ink); font: 750 16px/1.5 var(--qj-font-title);
 }

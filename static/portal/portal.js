@@ -1,4 +1,4 @@
-import {research} from '/static/portal/research.js?v=8';
+import {research} from '/static/portal/research.js?v=10';
 import {accessDialog,overview} from '/static/portal/data-access.js?v=5';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
@@ -40,11 +40,11 @@ function badge(state, showPendingIcon = false) {
  const mark = style === 'ok' ? '<span aria-hidden="true">✓</span> ' : showPendingIcon && style === 'pending' ? icon('clock') : '';
  return `<span class="status ${style}">${mark}${esc(states[state] || '处理中')}</span>`;
 }
-function heading(title, subtitle, action = '', display = '') {
+function heading(title, subtitle = '', action = '') {
  return `<header class="section-heading"><div class="section-heading-copy">
   <h1 class="section-title">${esc(title)}</h1>
-  <p class="section-intro">${esc(subtitle)}</p>
- </div>${display ? `<span class="section-display" lang="en" aria-hidden="true">${esc(display)}</span>` : ''}${action}</header>`;
+  ${subtitle ? `<p class="section-intro">${esc(subtitle)}</p>` : ''}
+ </div>${action}</header>`;
 }
 function loading(text='正在加载…'){return `<div class="loading"><span class="spinner"></span>${esc(text)}</div>`;}
 function errorBox(error){return `<div class="notice error" role="alert">${esc(error.message||error)}</div>`;}
@@ -126,7 +126,7 @@ function fieldChangePanel(data, expanded = false) {
  const visible = events.slice(0, previewCount);
  const more = events.slice(previewCount);
  return `<section class="panel field-change-panel" id="field-changes" aria-labelledby="field-changes-title">
-  <div class="panel-head field-change-head"><div><h2 id="field-changes-title">最近数据变化</h2><p>随数据源扫描更新 · 保留最近 7 天 · 北京时间</p></div></div>
+  <div class="panel-head field-change-head"><h2 id="field-changes-title">最近数据变化</h2><span class="text-link">每日扫描更新一次</span></div>
   ${failure}
   ${visible.length ? `<ul class="field-change-list">${visible.map(fieldChangeRow).join('')}</ul>` : '<p class="field-change-empty">最近 7 天暂无表或字段变更记录。</p>'}
   ${more.length ? `<details class="field-change-more"${expanded ? ' open' : ''}><summary data-press-feedback><span class="qj-hover-label">查看其余 ${more.length} 条记录</span></summary><ul class="field-change-list">${more.map(fieldChangeRow).join('')}</ul></details>` : ''}
@@ -156,25 +156,22 @@ async function home(gen){
  const fieldChanges = fieldChangePanel(data);
  $('#main').innerHTML=`
   <section class="hero" aria-labelledby="home-title">
-   <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1><span class="workspace-name" lang="en">Workspace</span></div>
-    <p>选择自然语言查询，或按表和字段构建查询。</p></div>
-   <div class="home-tools"><button class="button small" id="my-permissions">我的权限</button><button class="button small" id="home-grants">我的访问凭证</button><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span>
-    <button type="button" class="qj-motion-toggle" data-qj-pause data-press-feedback><span class="qj-hover-label">暂停波纹</span></button></div>
+   <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1></div></div>
+   <div class="home-tools"><button class="button small" id="my-permissions">我的权限</button><button class="button small" id="home-grants">我的访问凭证</button><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></div>
   </section>
   <section class="entry-grid" aria-label="开始查询">
    <a class="entry ai qj-motion-card" data-qj-motion href="?page=ask" aria-labelledby="home-ask-title">
-    <div class="qj-card-copy"><h2 class="qj-card-title" id="home-ask-title">用自然语言提问</h2>
-     <span class="tiny-label qj-card-en" lang="en">Natural language</span></div>
+    <div class="qj-card-copy"><h2 class="qj-card-title" id="home-ask-title">用自然语言提问</h2></div>
     <span class="arrow qj-card-arrow" aria-hidden="true">↗</span>
    </a>
    <a class="entry" href="?page=query" aria-labelledby="home-query-title">
-    <div><h2 id="home-query-title">自主构建查询</h2><span class="tiny-label" lang="en">Query builder</span></div>
+    <div><h2 id="home-query-title">自主构建查询</h2></div>
     <span class="arrow" aria-hidden="true">↗</span>
    </a>
   </section>
-  <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database','当前可用的来源'],[data.tables,'可见数据表','table','当前角色可查看的目录'],[data.fields,'目录字段','grid','已登记的可见字段'],[data.query_count,'查询记录','chart',data.scope]].map(([n,l,i,s])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div><small>${esc(s)}</small></div>`).join('')}</section>
+  <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database'],[data.tables,'可见数据表','table'],[data.fields,'目录字段','grid'],[data.query_count,'查询记录','chart']].map(([n,l,i])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div></div>`).join('')}</section>
   <div class="activity">
-   <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2><p>继续上次的探索，或查看已有结果</p></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
+   <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
    ${fieldChanges}
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
@@ -211,7 +208,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  const candidate=datasetDraft.candidate;
  const voiceControls=enabled?`<button class="button small voice-button" id="voice-input" type="button" data-press-feedback aria-pressed="false" aria-describedby="voice-status" title="使用浏览器识别语音">${icon('mic')}<span class="qj-hover-label">语音输入</span></button>
   <button class="voice-dictation" id="voice-dictation" type="button" data-press-feedback><span class="qj-hover-label">系统听写</span></button>`:'';
- $('#main').innerHTML=heading('自然语言查询','描述想要的结果，数据助手会安排查询和服务步骤。','','Natural language')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
+ $('#main').innerHTML=heading('自然语言查询')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
   <form id="ask-form" class="composer">
    ${candidate?`<div class="notice operation-summary"><strong>${esc(candidate.name)}</strong>
     ${candidate.gap?`<p>${esc(candidate.gap)}</p>`:''}
@@ -221,22 +218,22 @@ function ask(initial='',initialService='',datasetDraft={}){
    <textarea id="question" maxlength="4000" placeholder="${defaultQuestionPlaceholder}" required ${enabled?'aria-describedby="query-service-hint query-service-status"':'disabled'}>${esc(initial)}</textarea>
    <div id="template-options" hidden></div>
    <div class="composer-options">
-    <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status">仅向模型发送需求文字和当前可见目录元数据。</small></div>
+    <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status" hidden></small></div>
     ${enabled?`${candidate?'':`<div class="query-service-picker">
      <label for="query-service">数据服务</label>
      <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
      <button class="button small query-service-template" id="query-service-template" type="button" data-press-feedback title="用所选服务的模板替换查询内容" hidden><span class="qj-hover-label">使用模板</span></button>
     </div>`}<div class="query-service-picker">
-     <label for="query-skill">Skill</label>
+     <label for="query-skill">技能</label>
      <select id="query-skill" aria-describedby="query-skill-status" disabled>
       <option value="auto">自动选择</option><option value="none">普通查询</option>
      </select>
-     <small id="query-skill-status" role="status">加载可用 Skill…</small>
+     <small id="query-skill-status" role="status">加载可用技能…</small>
     </div><div id="dataset-parameters" class="dataset-parameters" hidden></div>
     <small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
-   <div class="composer-foot"><small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
+   <div class="composer-foot">${enabled?'':'<small>当前身份不能新建查询，可返回总览查看已有记录。</small>'}
     <div class="composer-actions"><button type="button" id="make-product" class="button small">加工产品</button><button type="button" id="source-calc" class="button small">源端计算</button>${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
@@ -247,7 +244,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <div id="voice-candidate-list" class="voice-candidate-list"></div>
    </details></div>`:''}
   </form>
-  ${candidate?'':`<aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}<p class="hint">可在需求中写明去重、清洗、统计和完整交付要求。</p></aside>`}<div id="ask-error" role="alert"></div></div>`;
+  ${candidate?'':`<aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}</aside>`}<div id="ask-error" role="alert"></div></div>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
@@ -404,7 +401,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  }
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
- const makeProduct=async()=>{const {openProducts}=await import('./weave.js?v=2');await openProducts(question.value.trim(),'products',skillSelect?.value.split(':')[1]||'')};
+ const makeProduct=async()=>{const {openProducts}=await import('./weave.js?v=4');await openProducts(question.value.trim(),'products',skillSelect?.value.split(':')[1]||'')};
  $('#make-product').onclick=makeProduct;
  $('#source-calc').onclick=async()=>{const {launch}=await import('/static/shared/resident.js?v=1');launch(false,question.value.trim())};
  $('#ask-form').onsubmit=event=>{
@@ -468,17 +465,14 @@ function ask(initial='',initialService='',datasetDraft={}){
   try{stored=localStorage.getItem('mf.ai.provider')||'';}catch{}
   const selected=available.find(item=>item.id===stored)||available.find(item=>item.id===config.default)||available[0];
   const status=$('#ai-provider-status');
-  const showProvider=item=>{status.textContent='本次使用 '+item.name+'，仅向模型发送需求文字和当前可见目录元数据。';};
   providerConfigured=Boolean(selected);
-  if(selected){providerSelect.value=selected.id;showProvider(selected);}
-  else status.textContent='当前没有已配置的 AI 接口，请联系平台管理员。';
+  if(selected)providerSelect.value=selected.id;
+  else{status.hidden=false;status.textContent='当前没有已配置的 AI 接口，请联系平台管理员。';}
   updateSubmission();
   providerSelect.onchange=()=>{
    try{localStorage.setItem('mf.ai.provider',providerSelect.value);}catch{}
-   const item=available.find(value=>value.id===providerSelect.value);
-   if(item)showProvider(item);
   };
- }).catch(error=>{if(generation!==routeGeneration)return;$('#ai-provider-status').textContent=error.message||'读取 AI 接口失败';});
+ }).catch(error=>{if(generation!==routeGeneration)return;const status=$('#ai-provider-status');status.hidden=false;status.textContent=error.message||'读取 AI 接口失败';});
 }
 const calculationLabels={analysis:'组合统计',row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
 
@@ -1046,7 +1040,7 @@ async function showResultCode(dialog, url, expiresAt, requiresLogin, hasSkillOut
  dialog.innerHTML=`<header><h2 id="result-code-title">${qualityPack?'数据集下载二维码':htmlReport?'图表报告下载二维码':cleaned?'清洗结果下载二维码':'结果下载二维码'}</h2><form method="dialog"><button class="button small" aria-label="关闭二维码" autofocus>关闭</button></form></header>
   <div class="result-code-image"></div>
   <p>${qualityPack?'扫码后用发起本次查询的账号登录，下载该版本的数据集、字段字典和质量报告。':htmlReport?'扫码后用发起本次查询的账号登录，即可下载离线 HTML 报告。':requiresLogin?'扫码后用发起本次查询的账号登录，即可下载本次 Excel 结果。':'扫码可直接下载 Excel 文件，无需登录。'}</p>
-  ${qualityPack||htmlReport?'':cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的 Skill 工作表。</p>':''}
+  ${qualityPack||htmlReport?'':cleaned?'<p>Excel 包含清洗后的数据及清洗报告。</p>':hasSkillOutput?'<p>Excel 包含本次查询结果和已生成的技能工作表。</p>':''}
   <p>请将手机连接到能访问平台的网络。</p>
   ${loopback?'<p>当前链接使用本机地址，请从手机可访问的平台地址重新打开页面。</p>':''}
   <p class="result-code-expiry">有效至 ${esc(date(expiresAt))}。${requiresLogin?'':'有效期内，持有二维码或链接的人都可下载。'}</p>
@@ -1531,7 +1525,7 @@ async function professional(gen) {
   builder = {table:selectedTable.id, join:'', fields:[], filters:[], order:'', direction:'desc', limit:100, dataset:false, sqlOverride:null};
  }
  const compact = matchMedia('(max-width: 760px)').matches;
- $('#main').innerHTML = heading('专业查询', '选择输出字段和筛选条件，预览或编辑查询 SQL。', '', 'Query builder') + `
+ $('#main').innerHTML = heading('专业查询') + `
   <div class="builder">
    <aside class="data-picker" aria-labelledby="catalog-heading">
     <details id="builder-catalog" ${compact && builder.table ? '' : 'open'}>
@@ -1594,8 +1588,8 @@ function renderBuilder() {
  if (!tables.length && builder.sqlOverride === null) {
   host.innerHTML = `<section class="builder-card builder-empty">
    <span class="builder-empty-mark" aria-hidden="true">${icon('database')}</span>
-   <h2>${catalog.length ? '从一张数据表开始' : '暂无可查询的数据表'}</h2>
-   <p>${catalog.length ? '在数据目录中选择表，再添加字段和筛选条件。' : '数据表发布并对当前账号可见后，会出现在目录中。'}</p>
+   <h2>${catalog.length ? '在数据目录中选择表，再添加字段和筛选条件' : '暂无可查询的数据表'}</h2>
+   ${catalog.length ? '' : '<p>数据表发布并对当前账号可见后，会出现在目录中。</p>'}
   </section>`;
   return;
  }
@@ -1613,7 +1607,6 @@ function renderBuilder() {
   <section class="builder-card">
    <div class="builder-step-heading"><h2><span class="step-number">1</span>选择输出字段</h2>
     <span class="field-total">已选 <output id="output-count">${builder.fields.length}</output> / 10</span></div>
-   ${tables.length < 2 ? `<p class="sub">${esc(tables[0]?.label || tables[0]?.name || '自定义 SQL')}</p>` : ''}
    ${fieldGroups}
    ${tables[0]?.fields.some(f => f.name === 'patient_id') ? `<label class="join-table">关联表（可选）
     <select id="join-table" aria-label="关联表"><option value="">不关联</option>
@@ -1622,7 +1615,6 @@ function renderBuilder() {
   </section>
   <section class="builder-card">
    <h2><span class="step-number">2</span>设置精确筛选</h2>
-   <p class="sub">至少填写一个条件，多个条件同时生效。可输入数字或文本。</p>
    <div id="filters">${builder.filters.map((f, i) => `<div class="filter-row">
     <select data-filter-field="${i}" aria-label="第${i+1}个筛选字段">${options(f.field)}</select><span class="equal">等于</span>
     <input class="field-input" data-filter-value="${i}" aria-label="第${i+1}个筛选值" placeholder="输入筛选值" value="${esc(f.value)}">
@@ -1642,12 +1634,11 @@ function renderBuilder() {
    <details class="details" id="sql-details" ${builder.sqlOverride !== null ? 'open' : ''}>
     <summary data-press-feedback><span class="qj-hover-label">查看或编辑 SQL</span></summary>
     <textarea id="sql-editor" class="sql-editor" spellcheck="false" aria-label="查询 SQL">${esc(buildSQL())}</textarea>
-    <div class="sql-note"><span>支持目录字段、精确条件、已登记关联、排序和 LIMIT。</span>
-     <button id="regenerate-sql" class="button small" data-press-feedback><span class="qj-hover-label">按可视化重新生成</span></button></div>
+    <div class="sql-note"><button id="regenerate-sql" class="button small" data-press-feedback><span class="qj-hover-label">按可视化重新生成</span></button></div>
    </details>
   </section>
   <div id="pro-error" role="alert"></div>
-  <div class="builder-footer"><small>准备查询时仅校验方案。</small><button id="preview-query" class="button primary" ${allowed('demand.create') ? '' : 'disabled'}>${icon('arrow')}准备查询</button></div>
+  <div class="builder-footer"><button id="preview-query" class="button primary" ${allowed('demand.create') ? '' : 'disabled'}>${icon('arrow')}准备查询</button></div>
   <div id="pro-preview"></div>`;
  const changed=()=>{builder.sqlOverride=null;$('#sql-editor').value=buildSQL();$('#pro-preview').replaceChildren();};
  $('#professional-distinct').onchange=event=>{builder.distinct=event.target.checked;changed();};
