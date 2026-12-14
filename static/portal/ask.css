@@ -30,8 +30,12 @@
 }
 .qj-ask :is(.ai-model-picker,.query-service-picker) select {min-width: 0; width: 100%; grid-column: 2 / -1; text-overflow: ellipsis}
 .qj-ask .query-service-picker:has(.query-service-template:not([hidden])) select {grid-column: 2}
-.qj-ask #query-skill-status {grid-column: 2 / -1}
-.qj-ask #query-skill-status:empty {display: none}
+.qj-ask .selected-skill {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 16px; padding: 10px 14px; margin-bottom: 18px; overflow-wrap: anywhere;
+  color: var(--qj-brand-deep); background: var(--qj-brand-soft);
+}
+.qj-ask .selected-skill a {color: inherit; text-underline-offset: 3px}
 .qj-ask .ai-model-picker small {grid-column: 2 / -1}
 .qj-ask .composer small, .qj-ask :is(.voice-status,.hint) {
   color: var(--qj-muted); font: 400 var(--qj-size-meta)/1.55 var(--qj-font-ui);
@@ -44,7 +48,8 @@
   margin-top: 17px; padding-top: 14px; border-top: 1px solid var(--qj-border);
 }
 .qj-ask .composer-foot small {max-width: none}
-.qj-ask .composer-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto}
+.qj-ask .composer-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-inline-start: auto}
+.qj-ask #main .composer-actions button {min-height: 44px}
 .qj-ask .composer-actions .voice-button[aria-pressed="true"] {background: var(--qj-brand-soft); border-color: var(--qj-brand); color: var(--qj-brand-deep)}
 .qj-ask .voice-dictation {
   padding: 4px 9px; min-height: 36px; background: transparent; border: 0;
@@ -72,17 +77,18 @@
 }
 @media (max-width: 600px) {
   .qj-ask :is(.ai-model-picker,.query-service-picker) {grid-template-columns: minmax(0,1fr) auto; gap: 4px}
-  .qj-ask :is(.ai-model-picker,.query-service-picker) label, .qj-ask .ai-model-picker small, .qj-ask #query-skill-status {grid-column: 1 / -1}
+  .qj-ask :is(.ai-model-picker,.query-service-picker) label, .qj-ask .ai-model-picker small {grid-column: 1 / -1}
   .qj-ask :is(.ai-model-picker,.query-service-picker) select {grid-column: 1 / -1}
   .qj-ask .query-service-picker:has(.query-service-template:not([hidden])) select {grid-column: 1}
   .qj-ask .composer-foot {align-items: flex-start; flex-direction: column}
-  .qj-ask .composer-actions {width: 100%; margin: 0}
-  .qj-ask #ask-submit {margin-inline-start: auto}
+  .qj-ask .composer-actions {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: 100%; margin: 0}
+  .qj-ask #ask-submit {grid-column: 1 / -1; width: 100%}
 }
 @media (pointer: coarse) {.qj-ask .voice-dictation {min-height: 44px}}
 
 
 #question[hidden], #template-options[hidden] { display: none; }
+.qj-ask #template-options:not([hidden]) {margin: 12px 0 18px}
 .template-sentence { min-height: 172px; padding: 1rem; border: 1px solid #aaa8bc; border-radius: .25rem; background: #f7f7fa; font: inherit; line-height: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
 .template-sentence:focus { outline: 2px solid #5844b9; outline-offset: 2px; }
 .template-word { font: inherit; color: #4435aa; background: #eeecf8; border: 0; border-radius: .3rem; margin: 0 .1rem; padding: .05rem .25rem; cursor: pointer; vertical-align: baseline; }

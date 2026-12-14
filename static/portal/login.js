@@ -15,10 +15,6 @@ const name={user:'用户工作台',admin:'管理后台',showcase:'课题展示'}
 document.title='登录'+name+' · 灵织 · 数据编织平台';
 $('#login-title').textContent='登录'+name;
 $('#login-switch').hidden=area!=='user';
-if(area!=='user'){
- $('#login-switch').hidden=true;
- $('.intro').textContent=area==='admin'?'使用平台账户登录，管理操作按账户权限开放。':'使用平台账户登录，打开四个课题的独立演示。';
-}
 let account='';
 
 async function request(path,body){

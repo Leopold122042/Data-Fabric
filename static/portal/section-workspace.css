@@ -31,10 +31,13 @@
   transform: translateX(-12px);
   clip-path: polygon(var(--slant) 0, calc(var(--slant) + 4px) 0, 4px 100%, 0 100%);
 }
+.qj-section .section-heading:has(.section-title:only-child)::before,
+.qj-section .section-heading:has(.section-title:only-child)::after {left: 74%}
 .qj-section .section-heading-copy {
   display: grid; gap: 5px;
   min-width: 0; flex: 1 1 460px;
 }
+.qj-section .section-heading-copy:has(.section-title:only-child) {flex-basis: auto}
 .qj-section .section-heading:has(> .section-display) {
   --masthead-min-height: clamp(118px, 8.5vw, 160px);
   display: grid; grid-template-columns: 45% 55%;

@@ -45,6 +45,7 @@
 .qj-query .data-picker input[type="search"] {width: 100%; padding-left: 32px}
 .qj-query .builder :is(input,select,textarea):focus-visible {outline: 2px solid var(--qj-brand); outline-offset: 1px}
 .qj-query #table-list {max-height: min(65vh, 640px); overflow: auto; border-top: 1px solid var(--qj-border)}
+.qj-query #apply-table {margin: 12px; width: calc(100% - 24px)}
 .qj-query .catalog-group {padding: 9px 6px; border-bottom: 1px solid var(--qj-border)}
 .qj-query .catalog-group:last-child {border-bottom: none}
 .qj-query .source-name {
@@ -97,7 +98,13 @@
   color: var(--qj-brand); background: var(--qj-brand-soft);
 }
 .qj-query .builder-empty-mark svg {width: 25px; height: 25px}
+.qj-query .builder-empty h2 {max-width: 22em; text-wrap: balance; line-height: 1.5}
+@media (max-width: 960px) {
+  .qj-query .builder-empty h2 {max-width: 13em}
+  .qj-query .builder-empty::after {width: 35%; opacity: .35}
+}
 .qj-query .builder-empty p {margin-bottom: 0}
+.qj-query .builder-step-heading, .qj-query .builder-card:has(#filters) > h2 {margin-bottom: 16px}
 .qj-query .field-grid {grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 8px}
 .qj-query .fields-from {margin: 15px 0 6px; color: var(--qj-text); font: 650 14px/1.5 var(--qj-font-ui); overflow-wrap: anywhere}
 .qj-query .fields-from code {margin-left: 4px; color: var(--qj-muted); font: 400 12px/1.5 Consolas, monospace}
@@ -129,8 +136,8 @@
 }
 .qj-query #pro-preview pre {white-space: pre-wrap; overflow-wrap: anywhere}
 .qj-query .sql-note, .qj-query .builder-footer small {color: var(--qj-muted); font-size: 13px}
-.qj-query .sql-note {flex-wrap: wrap}
-.qj-query .builder-footer {margin: 14px 0; padding: 12px 16px}
+.qj-query .sql-note {flex-wrap: wrap; justify-content: flex-end}
+.qj-query .builder-footer {margin: 14px 0; padding: 12px 16px; justify-content: flex-end}
 .qj-query .builder .button.primary {background: var(--qj-brand); color: var(--qj-on-brand); border-color: var(--qj-brand)}
 .qj-query .builder .button.primary:hover:enabled {background: var(--qj-brand-deep)}
 .qj-query #pro-preview .answer-card {border-top: 3px solid var(--qj-success); border-radius: var(--qj-radius-panel)}

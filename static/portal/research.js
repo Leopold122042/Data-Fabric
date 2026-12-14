@@ -1,4 +1,4 @@
-import {accessDialog} from '/static/portal/data-access.js?v=0.1.1291';
+import {accessDialog} from '/static/portal/data-access.js?v=0.1.135';
 export function research({api,esc,source,analysis=false}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog';
@@ -23,10 +23,13 @@ export function research({api,esc,source,analysis=false}){
  const expiry=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
  async function list(){
   const {items}=await call('list');
-  main.innerHTML=`<button class="button primary" data-federation>跨机构联合计算</button> <button class="button small" data-grants>令牌与申请</button><h2>我的科研项目</h2><p>在查询结果中选择「加入数据沙箱」保存引用。每次分析都会复核原交付权限。</p>
+  main.innerHTML=`<div class="research-actions">
+   <button type="button" class="button primary" data-federation>跨机构联合计算</button>
+   <button type="button" class="button" data-grants>令牌与申请</button>
+  </div><h2>我的科研项目</h2><p>在查询结果的「更多」中选择「保存原查询为项目」，或在「进一步分析」中保存项目。每次分析都会复核原交付权限。</p>
    ${items.map((r,i)=>`<article><div><b>${esc(r.name)}</b><small>${Date.parse(r.expires)<=Date.now()?'已到期':'有效至 '+esc(expiry(r.expires))}</small></div><button class="button small" data-open="${i}" ${Date.parse(r.expires)<=Date.now()?'disabled':''}>打开</button><button class="button small" data-remove="${i}">移除</button></article>`).join('')||'<p>暂无项目</p>'}`;
   get('[data-grants]').onclick=()=>accessDialog({api,esc});
-  get('[data-federation]').onclick=()=>task(federate);
+  get('[data-federation]').addEventListener('click',()=>task(federate));
   main.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>task(async()=>show(await call('open',{id:items[b.dataset.open].id}))));
   main.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>task(async()=>{
    if(!confirm('移除这个科研项目引用？原始查询结果会保留。'))return;

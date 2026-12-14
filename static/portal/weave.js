@@ -14,6 +14,7 @@ dialog.weave::backdrop{background:#102e3366}
 .weave .wp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin:16px 0}
 .weave article,.weave .wp-head{background:white;border:1px solid #dae6e1;border-radius:16px;padding:18px;min-width:0}
 .weave h3{font-size:17px;margin:6px 0;color:#173c35}.weave p{margin:8px 0 12px;color:#536b66}
+.weave .wp-grid .wp-empty{grid-column:1/-1;margin:0;padding:28px 16px;text-align:center;background:white;border:1px solid var(--qj-border,#dae6e1);border-radius:var(--qj-radius-panel,8px)}
 .weave .wp-head{background:#ecf6f0;margin:12px 0}
 .weave .wp-row{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
 .weave .wp-row label{flex:1;min-width:130px}
@@ -83,9 +84,12 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   }
   const jobs=info.jobs.map((j,i)=>({j,i})).filter(({j})=>mode==='tasks'||j.status==='ready').sort((a,b)=>Number(!!b.j.favorite)-Number(!!a.j.favorite));
   const opts=info.sources.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-  box.innerHTML=`<div data-planner></div><div data-out></div><div class="wp-grid">${jobs.map(({j,i})=>card(j,i)).join('')||'<p>暂无记录。确认加工方案后可在这里查看进度和结果。</p>'}</div><div data-recipes></div>`;
+  box.innerHTML=`<div data-planner></div><div data-out></div><div class="wp-grid">${jobs.map(({j,i})=>card(j,i)).join('')||'<p class="wp-empty">暂无记录</p>'}</div><div data-recipes></div>`;
   if(mode!=='products')return;
-  if(!opts){q('[data-planner]').textContent='当前没有符合模板结构和权限的 PostgreSQL 来源。';return}
+  if(!opts){
+   if(jobs.length)q('[data-planner]').textContent='当前没有符合模板结构和权限的 PostgreSQL 来源。';
+   return
+  }
   q('[data-planner]').innerHTML=`<section class="wp-head"><div class="wp-row"><label>数据来源<select id="wp-source">${opts}</select></label><label>更新周期<select id="wp-period"><option value="">根据需求，默认单次</option><option value="0">仅一次</option><option value="1">每天</option><option value="7">每周</option><option value="-1">扫描发现变化后更新</option></select></label></div>
   <label>研究目标<textarea id="wp-goal" rows="2" maxlength="600" placeholder="例如，生成空气质量与呼吸系统就诊关联分析报告">${esc(goal)}</textarea></label>
   <details><summary>设置质量验收条件</summary><div class="wp-row">${[['coverage','最低有效率 / 覆盖率 %'],['repeat','最大重复率 %'],['days','最少有效天数']].map(([k,n])=>`<label>${n}<input type="number" min="0" id="wp-${k}"></label>`).join('')}</div><small>质量报告按各表最差值验收。融合按区日覆盖率验收。预测与周报仅支持有效天数。</small></details>

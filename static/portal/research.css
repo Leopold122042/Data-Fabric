@@ -3,6 +3,13 @@ dialog.research-dialog{width:min(590px,94vw);max-height:86vh;overflow:auto;borde
 .research-dialog header,.research-dialog article{display:flex;align-items:center;gap:10px;padding:15px 22px;border-bottom:1px solid #e2ebe7}
 .research-dialog header strong,.research-dialog article div{flex:1;overflow-wrap:anywhere}
 .research-dialog section{padding:20px 24px}
+.research-dialog .research-actions {display:flex;flex-wrap:wrap;gap:10px;margin-bottom:20px}
+.research-dialog .research-actions .button {min-height:42px;padding:9px 16px}
+.research-dialog .research-actions .primary {background:var(--qj-brand);border-color:var(--qj-brand);color:var(--qj-on-brand)}
+.research-dialog .research-actions .primary:hover {background:var(--qj-brand-deep)}
+@media (max-width:420px) {
+ .research-dialog .research-actions .button {width:100%}
+}
 .research-dialog section[aria-busy=true]{opacity:.65}
 .research-dialog h2{font-size:20px;margin:12px 0;overflow-wrap:anywhere}
 .research-dialog p,.research-dialog small{display:block;color:#526c69;line-height:1.7;font-size:14px;margin:8px 0 16px}

@@ -316,10 +316,10 @@ function mountGraph(host, session, tables, relations, changes = []) {
     panel.classList.toggle('kg-is-focus', focus);
     aside.hidden = !focus || !state.details;
     updateReset();
-    const instructions = focus
-      ? (table.fields.length ? '拖动字段可调整位置，点选可查看关联。选择「星系总览」可返回。' : '这张表在目录中暂无可见字段。选择「星系总览」可返回。')
-      : '拖动星系名称可移动整组，拖动表星可单独摆放，点选表星可展开字段。';
-    panel.querySelector('.kg-instructions').textContent = instructions;
+    const instructions = focus && !table.fields.length ? '这张表在目录中暂无可见字段。' : '';
+    const instructionEl = panel.querySelector('.kg-instructions');
+    instructionEl.textContent = instructions;
+    instructionEl.hidden = !instructions;
     panel.querySelectorAll('[data-graph-mode]').forEach(button =>
       button.setAttribute('aria-pressed', String(button.dataset.graphMode === state.mode)));
     detailsButton.setAttribute('aria-expanded', String(!aside.hidden));
@@ -594,13 +594,12 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
   const fields = table.fields.map((item, index) => {
     const count = counts.get(item.id) || 0;
     const change = changedFields.get(item.id);
+    const statusText = [count ? count + ' 组关联' : '', item.status === 'confirmed' ? '' : '定义待确认'].filter(Boolean).join(' · ');
     return `<button type="button" class="kg-field-row ${count ? 'has-relation' : ''} ${item.id === fieldId ? 'is-active' : ''}${change ? ' has-field-change' : ''}"
       data-field-index="${index}" aria-pressed="${item.id === fieldId}">
       <span class="kg-field-heading"><b>${esc(item.label)}</b><code>${esc(item.name)}</code><em>${esc(item.type)}</em></span>
       <small>${esc(item.definition || '字段含义待补充')}</small>
-      <span class="kg-field-status ${item.status === 'confirmed' ? 'confirmed' : ''}">
-        ${count ? count + ' 组关联 · ' : ''}${item.status === 'confirmed' ? '已确认定义' : '定义待确认'}
-      </span>${change ? `<span class="kg-field-change-label">${esc(changeLabel(change))}</span>` : ''}</button>`;
+      ${statusText ? `<span class="kg-field-status ${item.status === 'confirmed' ? 'confirmed' : ''}">${statusText}</span>` : ''}${change ? `<span class="kg-field-change-label">${esc(changeLabel(change))}</span>` : ''}</button>`;
   }).join('');
   const selected = field ? links.filter(link => link.members.some(member => member.table.id === table.id && member.field.id === fieldId)) : links;
   const details = selected.map(relation => {
@@ -618,7 +617,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
   const summary = field ? `<p>所属表 · ${esc(table.display)}</p><h3>${esc(field.label || field.name)}</h3>
       <span><code>${esc(field.name)}</code> · ${esc(field.type)}</span>
       <div class="kg-definition">${esc(field.definition || '字段含义待补充')}</div>
-      <span>${field.status === 'confirmed' ? '已确认定义' : '定义待确认'} · ${selected.length} 组关联</span>`
+      <span>${field.status === 'confirmed' ? '' : '定义待确认 · '}${selected.length} 组关联</span>`
     : `<p>已选逻辑表</p><h3>${esc(table.display)}</h3>
       <span>${esc(sourceLabel(table))} / ${esc(table.physical_name || table.name)} / ${table.fields.length} 个字段</span>
       ${globalThis.location?.pathname?.startsWith('/static/portal/')?`<a class="kg-query-table" href="/user?page=query&amp;table=${encodeURIComponent(table.id)}">查询此表 →</a>`:''}`;

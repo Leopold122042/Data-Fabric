@@ -27,14 +27,14 @@
   color: var(--qj-on-brand);
   --qj-line-color: var(--qj-on-brand);
 }
-.service-tools {gap: 8px}
+.service-tools {gap: 10px; min-width: 0}
 .service-tools input {width: clamp(180px,18vw,265px)}
 .qj-services .field-input {min-height: 38px; padding: 7px 12px}
 .qj-services .field-input::placeholder {color: var(--qj-muted)}
 .service-tools button {white-space: nowrap}
 #service-panel {padding-top: 16px}
 .service-filters {gap: 4px; margin-bottom: 18px}
-.service-filters[hidden] {display: none}
+.discovery-status[hidden], .service-filters[hidden] {display: none}
 .service-filters button {padding: 5px 12px; border: 1px solid transparent; border-radius: var(--qj-radius-panel); font-size: 13px}
 .service-filters button[aria-pressed="true"] {background: var(--qj-brand-soft); border-color: var(--qj-brand-ring); color: var(--qj-brand-deep)}
 .service-filters .qj-hover-label > span {font-variant-numeric: tabular-nums}
@@ -46,6 +46,11 @@
   border-radius: var(--qj-radius-panel); color: var(--qj-text); background: var(--qj-surface);
 }
 .service-card-heading {gap: 6px 10px}
+.discovery-card {gap: 12px}
+.discovery-card .service-card-actions {padding: 0}
+.discovery-card .service-summary[role=status] {font: 400 14px/1.6 var(--qj-font-ui); color: var(--qj-text)}
+.discovery-card .service-card-actions .button {min-width: 76px}
+.service-grid:has(.discovery-card details[open]) .discovery-card {align-self: start}
 .service-card h2 {
   margin: 0; color: var(--qj-ink); font: 800 clamp(18px,1.7vw,22px)/1.4 var(--qj-font-title); overflow-wrap: anywhere;
 }
@@ -56,7 +61,7 @@
 }
 .service-glyph svg {width: 21px; height: 21px}
 .service-kind {
-  padding: 2px 7px; background: var(--qj-brand-soft); color: var(--qj-brand-deep);
+  white-space: nowrap; padding: 2px 7px; background: var(--qj-brand-soft); color: var(--qj-brand-deep);
   border-radius: var(--qj-radius-panel); font: 650 12px/1.5 var(--qj-font-ui);
 }
 .service-kind[data-kind="ready"] {background: var(--qj-success-bg); color: var(--qj-success)}
@@ -64,10 +69,12 @@
 .service-sharing, .service-state {color: var(--qj-muted); font-size: var(--qj-size-meta)}
 .service-card p {margin: 0; overflow-wrap: anywhere}
 .service-summary {color: var(--qj-muted); font: 500 16px/1.65 var(--qj-font-prose)}
-.service-card:has(details) .service-summary {display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden}
+.service-card:has(details:not([open])) .service-summary:not([role=status]) {display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden}
 .service-card details {border-top: 1px solid var(--qj-border); padding-top: 8px}
 .service-card summary, .discovery-settings summary {width: fit-content; padding: 2px 9px; color: var(--qj-brand-deep); font-size: 14px; cursor: pointer}
 .service-card dl {display: grid; grid-template-columns: minmax(5em,max-content) minmax(0,1fr); gap: 6px 12px; margin: 10px 0 2px}
+.discovery-card details {padding-top: 12px}
+.discovery-card dl {gap: 10px 16px; margin-top: 16px}
 .service-card dt {font: 600 13px/1.5 var(--qj-font-ui)}
 .service-card dd {margin: 0; color: var(--qj-muted); font: 500 15px/1.55 var(--qj-font-prose); white-space: pre-wrap; overflow-wrap: anywhere}
 .service-card-actions {gap: 6px; margin-top: auto; padding-top: 6px}
@@ -111,12 +118,16 @@
 @media (max-width: 650px) {
   .catalog-toolbar {gap: 10px; padding-top: 8px}
   .service-tools {width: 100%; flex-basis: 100%}
-  .service-tabs button {padding-inline: 12px}
+  .service-tabs {display: grid; width: 100%; grid-template-columns: repeat(5, auto)}
+  .service-tabs button {padding-inline: 2px; font-size: clamp(12px, 3.4vw, 14px)}
   .service-filters {gap: 2px; margin-bottom: 12px}
   .service-filters button {padding-inline: 8px}
   .service-grid {grid-template-columns: minmax(0,1fr); gap: 10px}
   .service-card dl {grid-template-columns: minmax(0,1fr); gap: 2px}
   .service-card dd + dt {margin-top: 4px}
+}
+@media (max-width: 360px) {
+  .service-tools {display: grid; grid-template-columns: minmax(0, 1fr)}
 }
 @media (pointer: coarse) {
   .qj-services :is(.service-tabs button, .service-filters button, .button, .service-start, .field-input, summary) {min-height: 44px}
@@ -136,9 +147,37 @@
 }
 
 .common-services { grid-column: 1 / -1; }
-.common-service-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: .65rem; list-style: none; margin: .75rem 0 0; padding: 0; }
-.common-service-link { display: grid; grid-template-columns: auto 1fr auto; gap: .55rem; align-items: start; padding: .7rem; height: 100%; border: 1px solid var(--mf-border, #ccd9e2); border-radius: .5rem; color: inherit; text-decoration: none; }
-.common-service-link:hover, .common-service-link:focus-visible { border-color: currentColor; }
-.common-service-link strong, .common-service-link small { display: block; }
-.common-service-link small { margin-top: .3rem; line-height: 1.5; }
-.common-service-link svg { width: 18px; height: 18px; }
+.common-service-list {
+  display: grid; grid-template-columns: repeat(min(4, var(--service-count)), minmax(0, 1fr));
+  gap: 12px; list-style: none; margin: 8px 0 0; padding: 0;
+}
+@media (max-width: 1230px) {.common-service-list {grid-template-columns: repeat(min(2, var(--service-count)), minmax(0, 1fr))}}
+@media (max-width: 560px) {.common-service-list {grid-template-columns: minmax(0, 1fr)}}
+.common-service {
+  position: relative; height: 84px; min-width: 0; padding: 11px;
+  border: 1px solid var(--qj-border-strong); border-radius: 6px;
+}
+.common-service:hover, .common-service:focus-within {border-color: var(--qj-brand)}
+.common-service-link {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 8px;
+  color: var(--qj-ink); text-decoration: none; font-size: 15px; line-height: 20px;
+}
+.common-service-link:hover {color: var(--qj-brand)}
+.common-service-link svg {width: 18px; height: 18px}
+.common-preview {
+  grid-column: 2; display: block; height: 36px; overflow-y: auto;
+  color: var(--qj-muted); font-size: 12px; line-height: 18px; scrollbar-width: thin;
+}
+.common-toggle {
+  position: absolute; right: 4px; bottom: 6px; width: 30px; height: 36px;
+  padding: 0; background: transparent; border: 0; color: var(--qj-brand-deep); cursor: pointer;
+}
+.common-toggle::after {content: ""; display: inline-block; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg)}
+.common-toggle[aria-expanded=true]::after {transform: rotate(225deg)}
+.common-info {
+  position: absolute; inset: 100% -1px auto; z-index: 2; padding: 14px;
+  background: var(--qj-surface); border: 1px solid var(--qj-brand-ring); border-radius: 6px;
+  box-shadow: 0 6px 18px rgb(28 22 65 / 12%); line-height: 1.6;
+  overflow-wrap: anywhere; max-height: 36vh; overflow-y: auto;
+}
+.common-info small {display: block; margin-top: 8px; color: var(--qj-muted)}
