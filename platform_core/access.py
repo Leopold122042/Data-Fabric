@@ -14,7 +14,7 @@ READ_ACTIONS = {'read', 'history', 'impact', 'export', 'candidates', 'suggest',
 
 from platform_core import resource_acl as acl
 
-LEVEL_VISIBILITY={1:'公开资源与个人授权',2:'内部资源与个人授权',3:'科研分析与授权资源',4:'高级数据服务',5:'平台管理员'}
+LEVEL_VISIBILITY={1:'公开数据可查看，其他授权数据在沙箱分析',2:'内部数据可查看，敏感数据在沙箱分析',3:'按数据范围提供脱敏预览与沙箱分析',4:'按数据范围查看明细或脱敏预览',5:'平台管理员'}
 
 
 def level_for(user):
@@ -78,7 +78,10 @@ def table_ids_for_fields(store, field_ids):
 
 def require_object_scope(user, store, object_ids):
     scope=acl.current()
-    if scope:scope.require(user,object_ids,'discover')
+    if scope:
+        scope.require(user,object_ids,'discover')
+        if any(not scope.visible(user,k) for k in object_ids):
+            raise acl.Missing(scope,user,[],'discover')
     table_ids = table_ids_for_fields(store, object_ids)
     tables = [store.require('object', oid) for oid in table_ids]
     return require_table_scope(user, tables)

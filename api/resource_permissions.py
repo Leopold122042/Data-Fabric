@@ -64,7 +64,7 @@ def create_router(runtime,identity):
             rows=[]
             for key,v in res.items():
                 rights=scope.rights(target,key)
-                if action=='mine' and not scope.visible(who,key):continue
+                if action=='mine' and not scope.discoverable(who,key):continue
                 item={k:v[k] for k in ('id','name','kind','parent','grade')}
                 if action=='center':
                     item.update(review=v.get('review',False),reason=v.get('reason',''),
@@ -72,7 +72,7 @@ def create_router(runtime,identity):
                 rows.append({**item,'rights':sorted(rights)})
             requests=[public(r) for r in store.list(acl.TEMP) if action=='center' or r['owner']==uid]
             rules=[public(r) for r in scope.rules.values() if not r.get('removed') and
-                   (action=='center' or r['subject']=='user:'+uid and scope.visible(who,r['resource']))]
+                   (action=='center' or r['subject']=='user:'+uid and scope.discoverable(who,r['resource']))]
             result=dict(resources=rows,requests=requests,rules=rules,actions=acl.ACTIONS,
                         level=level_for(who),templates={**acl.TEMPLATES,**{r['name']:r['actions'] for r in store.list(TEMPLATE)}})
             if action=='center':
@@ -111,7 +111,7 @@ def create_router(runtime,identity):
         if action=='apply':
             if admin:raise DomainError('五级管理员无需申请')
             ids=subset(b.get('resources'),res,True)
-            if not all(scope.visible(who,k) for k in ids):raise DomainError('请选择可发现资源或按用途申请',403)
+            if not all(scope.discoverable(who,k) for k in ids):raise DomainError('请选择可发现资源或按用途申请',403)
             actions=subset(b.get('actions'),acl.ACTIONS)
             if 'discover' not in actions or (set(actions)-acl.BASIC and 'overview' not in actions):
                 raise DomainError('请同时申请资源发现和所需的数据总览权限')

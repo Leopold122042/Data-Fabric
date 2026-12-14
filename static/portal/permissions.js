@@ -26,7 +26,7 @@ export async function permissions(context={}){
    get('#resources').innerHTML=data.resources.filter(r=>r.name.toLowerCase().includes(get('input').value.toLowerCase())).map(r=>'<article>'+esc(r.name)+' · L'+r.grade+'<small>'+esc(labels(r.rights)||'仅部分字段可见')+'</small>'+(data.level<5?'<button data-for="'+esc(r.id)+'">申请此资源</button>':'')+'</article>').join('')||'暂无可发现资源，可按用途申请。';
   }
   get('input').oninput=filter;filter();
-  get('[data-grants]').onclick=async()=>{d.close();const {accessDialog}=await import('./data-access.js?v=5');accessDialog({esc,api:call})};
+  get('[data-grants]').onclick=async()=>{d.close();const {accessDialog}=await import('./data-access.js?v=0.1.1291');accessDialog({esc,api:call})};
   main.onclick=e=>{
    const b=e.target.dataset;
    if(b.for||b.apply!==undefined)form({...context,resources:b.for?[b.for]:context.resources});
@@ -41,12 +41,20 @@ export async function permissions(context={}){
  function form(ctx){
   main.onclick=null;
   const selected=new Set((ctx.resources||[]).filter(k=>items[k])),actions=ctx.actions||['discover','overview',ctx.operation||'compute'];
-  main.innerHTML='<form><h3>申请资源使用权限</h3><p>可合并申请多项资源。找不到资源时请说明用途，由管理员指定范围。</p><input type="search" placeholder="搜索资源"><div style="max-height:160px;overflow:auto" id="choices"></div><h3>所需操作</h3>'+
+  main.innerHTML='<form><h3>申请资源使用权限</h3><p>可合并申请多项资源。找不到资源时请说明用途，由管理员指定范围。</p><input type="search" placeholder="搜索资源"><div style="max-height:160px;overflow:auto" id="choices"></div><h3>数据使用范围</h3><select id="scope"><option value="use">数据沙箱 · 分析并查看产品</option><option value="mask">增加脱敏预览</option><option value="view">增加明细查看</option><option value="product">申请汇总产品下载</option><option value="custom">自定义范围</option></select><details><summary>查看或调整细项</summary>'+
     Object.entries(data.actions).map(([k,v])=>'<label><input name="actions" type="checkbox" value="'+k+'" '+(actions.includes(k)?'checked':'')+'> '+esc(v)+'</label>').join('')+
-    '<p><label>有效天数 <input name="days" type="number" min="0" max="3650" value="'+(ctx.days??7)+'" required></label> 0 为长期</p><textarea name="reason" placeholder="说明研究目的和数据范围" rows="3" maxlength="300" required>'+esc(ctx.reason||'')+'</textarea>'+
+    '</details><p><label>有效天数 <input name="days" type="number" min="0" max="3650" value="'+(ctx.days??7)+'" required></label> 0 为长期</p><textarea name="reason" placeholder="说明研究目的和数据范围" rows="3" maxlength="300" required>'+esc(ctx.reason||'')+'</textarea>'+
     (ctx.draft?'<label><input type="checkbox" name="save" checked> 保存原查询以便审批后继续</label>':'')+'<p><button type="button">返回</button><button class="primary">提交申请</button></p></form>';
   const filter=()=>{get('#choices').innerHTML=data.resources.filter(r=>r.name.toLowerCase().includes(get('input').value.toLowerCase())).sort((a,b)=>Number(selected.has(b.id))-Number(selected.has(a.id))).map(r=>'<div><label><input type="checkbox" value="'+esc(r.id)+'" '+(selected.has(r.id)?'checked':'')+'> '+esc(r.name)+'</label></div>').join('')};
   get('input').oninput=filter;filter();
+  const scope=get('#scope'),base=['discover','overview','compute','model','sandbox','join'];
+  scope.onchange=()=>{
+   const mode=scope.value;
+   if(mode==='custom'){get('details').open=true;return}
+   get('form').querySelectorAll('[name=actions]').forEach(c=>c.checked=base.includes(c.value)||mode===c.value);
+  };
+  if(actions.some(a=>!base.includes(a))||ctx.actions&&ctx.reason){scope.value='custom';scope.onchange()}else scope.onchange();
+  get('details').onchange=()=>scope.value='custom';
   get('#choices').onchange=e=>e.target.checked?selected.add(e.target.value):selected.delete(e.target.value);
   get('button').onclick=list;
   get('form').onsubmit=async e=>{

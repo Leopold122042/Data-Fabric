@@ -1,9 +1,9 @@
-import {accessDialog} from '/static/portal/data-access.js?v=4';
+import {accessDialog} from '/static/portal/data-access.js?v=0.1.1291';
 export function research({api,esc,source,analysis=false}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog';
- dialog.setAttribute('aria-label','科研沙箱');
- dialog.innerHTML=`<header><strong>科研沙箱</strong><button class="button small" type="button">关闭</button></header><section></section><p role="alert"></p>`;
+ dialog.setAttribute('aria-label','数据沙箱');
+ dialog.innerHTML=`<header><strong>数据沙箱</strong><button class="button small" type="button">关闭</button></header><section></section><p role="alert"></p>`;
  document.body.append(dialog);
  dialog.addEventListener('close',()=>dialog.remove());
  dialog.querySelector('header button').onclick=()=>dialog.close();
@@ -23,7 +23,7 @@ export function research({api,esc,source,analysis=false}){
  const expiry=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
  async function list(){
   const {items}=await call('list');
-  main.innerHTML=`<button class="button primary" data-federation>跨机构联合计算</button> <button class="button small" data-grants>令牌与申请</button><h2>我的科研项目</h2><p>在查询结果中选择「加入科研沙箱」保存引用。每次分析都会复核原交付权限。</p>
+  main.innerHTML=`<button class="button primary" data-federation>跨机构联合计算</button> <button class="button small" data-grants>令牌与申请</button><h2>我的科研项目</h2><p>在查询结果中选择「加入数据沙箱」保存引用。每次分析都会复核原交付权限。</p>
    ${items.map((r,i)=>`<article><div><b>${esc(r.name)}</b><small>${Date.parse(r.expires)<=Date.now()?'已到期':'有效至 '+esc(expiry(r.expires))}</small></div><button class="button small" data-open="${i}" ${Date.parse(r.expires)<=Date.now()?'disabled':''}>打开</button><button class="button small" data-remove="${i}">移除</button></article>`).join('')||'<p>暂无项目</p>'}`;
   get('[data-grants]').onclick=()=>accessDialog({api,esc});
   get('[data-federation]').onclick=()=>task(federate);
@@ -70,7 +70,7 @@ export function research({api,esc,source,analysis=false}){
   if(!Object.keys(r.methods).length)throw new Error('当前权限和字段类型下没有可用的分析方法。');
   const options=fields=>fields.map(f=>`<option value="${esc(f)}">${esc(f)} · ${esc(r.types[f])}</option>`).join('');
   main.innerHTML=`<button class="button small" data-back>全部项目</button> ${r.can_token?'<button class="button small" data-token>签发计算令牌</button>':''}<h2>${esc(r.name)}</h2>
-  ${r.revision?'<p>L'+esc(String(r.level))+' · 使用科研沙箱分析本次交付的全部记录，只返回授权汇总。页面临时筛选不参与计算。</p>':''}
+  ${r.revision?'<p>L'+esc(String(r.level))+' · 使用数据沙箱分析本次交付的全部记录，只返回授权汇总。页面临时筛选不参与计算。</p>':''}
   <p>原交付共 ${r.rows} 行 · ${r.fields.length} 个字段 · 有效至 ${esc(expiry(r.expires))}</p>
   <label>可用分析方法<select name="method">${Object.entries(r.methods).map(([k,v])=>`<option value="${esc(k)}">${esc(v)}</option>`).join('')}</select></label>
   <div class="rs-fields"><label>字段 X<select name="x"></select></label><label>字段 Y<select name="y"></select></label></div>
@@ -108,8 +108,27 @@ export function research({api,esc,source,analysis=false}){
    const result=r.revision?await call('analysis-run',{...source,...spec,revision:r.revision,confirmed:true}):await call('run',spec);
    const table=result.table;
    const detail=table?`<div class="rs-table"><table><thead><tr>${table.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead>
-    <tbody>${table.rows.map(row=>`<tr>${row.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>${table.rows.length?'':'<p>没有可提取的关键词。</p>'}</div>`:'';
-   output.innerHTML=`<h3>${esc(result.label)}</h3><dl>${Object.entries(result.metrics).map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${Number(v).toLocaleString('zh-CN',{maximumSignificantDigits:8})}</dd></div>`).join('')}</dl>${detail}${r.can_export?'<button class="button small" data-export>下载统计结果 JSON</button>':'<small>本次授权仅允许在线查看</small>'}`;
+    <tbody>${table.rows.map(row=>`<tr>${row.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>${table.rows.length?'':'<p>没有可交付的分组。</p>'}</div>`:'';
+   output.innerHTML=`<h3>${esc(result.label)}</h3>${esc(result.notice||"")}<dl>${Object.entries(result.metrics).map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${Number(v).toLocaleString('zh-CN',{maximumSignificantDigits:8})}</dd></div>`).join('')}</dl>${detail}${r.can_export?'<button class="button small" data-export>下载统计结果 JSON</button>':'<small>本次授权仅允许在线查看</small>'}`;
+   const follow=document.createElement('details');
+   follow.innerHTML='<summary>继续处理汇总结果</summary><label>选择展示方式<select><option>指标表</option><option>指标图</option><option>概况报告</option></select></label><section></section>';
+   output.append(follow);
+   const picker=follow.querySelector('select'),panel=follow.querySelector('section');
+   picker.onchange=()=>{
+    const entries=Object.entries(result.metrics).filter(([,v])=>typeof v==='number'&&Number.isFinite(v));
+    const max=Math.max(1,...entries.map(([,v])=>Math.abs(v)));
+    panel.replaceChildren();
+    for(const [k,v] of entries){
+     const line=document.createElement('p');
+     line.textContent=picker.selectedIndex===2?result.label+'中，'+k+'为 '+v+'。':k+' · '+v+' ';
+     if(picker.selectedIndex===1){
+      const meter=document.createElement('meter');meter.max=max;meter.value=Math.abs(v);line.append(meter);
+     }
+     panel.append(line);
+    }
+    if(!entries.length)panel.textContent='本次未返回可展示的数值指标。';
+   };
+   picker.onchange();
    if(r.can_export)get('[data-export]').onclick=()=>task(async()=>{
     const data=await call('export',spec);
     const a=document.createElement('a');

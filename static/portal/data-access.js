@@ -101,7 +101,7 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
   main.querySelectorAll('[data-use]').forEach(b=>b.onclick=()=>safe(()=>exercise(r.requests.find(q=>q.id===b.dataset.use))));
   main.querySelectorAll('[data-count]').forEach(b=>b.onclick=()=>safe(async()=>{
    const result=await call('source-count',{id:b.dataset.count});
-   b.replaceWith(document.createTextNode('符合条件的记录数为 '+result.count+'，本次授权已使用。'));
+   b.replaceWith(document.createTextNode(result.suppressed?'未达到最小分组要求，已隐藏。':'符合条件的记录数为 '+result.count+'，本次授权已使用。'));
   }));
   main.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=()=>safe(async()=>{await call('revoke',{id:r.items[b.dataset.revoke].id});await list()}));
  }
@@ -135,15 +135,62 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
 
 export function overview({host,delivery,flow,api,esc,research,analyze}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
- host.innerHTML=`<section class="panel result-panel"><div class="result-head"><h2>数据集总览</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
- <p>${esc(g.reasons.join(' · ')||g.route)}。当前交付不显示原始明细。</p>
+ host.innerHTML=`<section class="panel result-panel analysis-overview"><div class="result-head"><h2>数据集总览</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
+ <p>${esc(g.reasons.join(' · ')||g.route)}。${delivery.can_research?'可分析数据并获取汇总产品，原始明细不可见。':'当前交付不显示原始明细。'} ${esc(o.notice||"少于 5 条的分组不展示。")}</p>
  <div class="dg-stats">${o.rows===null?'':`<div><b>${o.rows}</b>记录数</div>`}<div><b>${o.fields.length}</b>字段数</div>${o.completeness===null?'':`<div><b>${o.completeness}%</b>非空单元格</div>`}</div>
  <p>来源 ${esc(g.sources.join('、')||'已登记服务')} · 有效至 ${esc(date(delivery.expires_at))}</p>
  <details class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
- <div class="actions">${delivery.can_research?'<button class="button primary" data-research>加入科研沙箱</button>':''}<button class="button" id="open-analysis">复杂分析</button>${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-request>申请专项使用</button></div>
- <p>${delivery.can_research?(g.channels.token?'保存项目后，可在沙箱中签发统计或模型令牌。':'可在沙箱内运行已授权的分析。'):'可提交用途和所需服务，由管理员复核。'}</p></section>`;
- host.querySelector('#open-analysis').onclick=analyze;
- host.querySelector('[data-research]')?.addEventListener('click',()=>research({api,esc,source}));
+ <div class="actions">${delivery.can_research?'<button class="button primary" data-process>进一步分析</button>':''}${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-request>权限说明与申请</button></div>
+ <p>${delivery.can_research?(g.channels.token?'保存项目后，可在沙箱中签发统计或模型令牌。':'可在沙箱内运行已授权的分析。'):'可查看当前限制和可申请的权限。'}</p>
+ ${o.access?.choices?.length?'<p>可申请 · '+esc(o.access.choices.map(v=>v.label).join('、'))+'</p>':''}</section>`;
+
+ host.querySelector('[data-process]')?.addEventListener('click',async()=>{
+  const {sandbox}=await import('./sandbox.js?v=133');
+  sandbox({api,esc,source,analyze,save:()=>research({api,esc,source})});
+ });
+
  host.querySelector('[data-code]')?.addEventListener('click',()=>accessDialog({api,esc,source,mode:'qr'}));
- host.querySelector('[data-request]').onclick=()=>accessDialog({api,esc,source,mode:'request',countAvailable:g.source_count});
+ host.querySelector('[data-request]').onclick=()=>permissionDialog({api,esc,source,delivery});
+}
+
+function permissionDialog({api,esc,source,delivery}){
+ const d=document.createElement('dialog');
+ const {choices=[],notes=[]}=delivery.overview.access||{};
+ d.className='research-dialog';
+ d.innerHTML=`<header><strong>权限说明与申请</strong><button class="button small">关闭</button></header>
+ <section><p>当前可查看数据总览${delivery.can_research?'、进一步分析':''}，无法直接查看本次明细。</p>
+ ${notes.map(n=>'<p>'+esc(n)+'</p>').join('')}
+ ${choices.length?`<form><label>待申请权限<select>${choices.map((v,i)=>'<option value="'+i+'">'+esc(v.label)+'</option>').join('')}</select></label>
+ <div data-gap></div><label>使用期限（天）<input type="number" value="7" min="1" max="3650" required></label>
+ <label>申请用途<textarea required maxlength="300" placeholder="说明要完成的工作"></textarea></label>
+ <button class="button primary">提交权限申请</button></form>`:''}
+ <p role="status"></p><button class="button small" data-special>${delivery.grading.source_count?'申请源端计数或其他专项用途':'其他用途 · 单次交付申请'}</button></section>`;
+ document.body.append(d);
+ d.onclose=()=>d.remove();
+ const get=q=>d.querySelector(q);
+ get('header button').onclick=()=>d.close();
+ get('[data-special]').onclick=()=>{
+  d.close();
+  accessDialog({api,esc,source,mode:'request',countAvailable:delivery.grading.source_count});
+ };
+ d.showModal();
+ if(!choices.length)return;
+ const form=get('form'),select=get('select'),status=get('[role=status]');
+ select.onchange=()=>{
+  const v=choices[select.value];
+  get('[data-gap]').innerHTML=`<p>缺少授权 · <strong>${esc(v.label)}</strong>。${esc(v.effect)}</p>
+   <details open><summary>申请范围（${v.names.length} 项）</summary><ul style="max-height:10rem;overflow:auto;overflow-wrap:anywhere">${v.names.map(n=>'<li>'+esc(n)+'</li>').join('')}</ul></details>
+   <p>同时包含资源发现和数据总览。审批后仍按数据分级和交付策略执行。</p>`;
+ };
+ select.onchange();
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const v=choices[select.value];
+  form.inert=true;
+  try{
+   await api('/api/portal/permissions/apply',{flow:source.flow,resources:v.resources,actions:['discover','overview',v.action],days:Number(get('input').value),reason:get('textarea').value.trim()});
+   form.remove();
+   status.textContent=v.label+'申请已提交。可在「我的权限」查看进度，批准后重新打开查询结果。';
+  }catch(err){status.textContent=err.message;form.inert=false}
+ };
 }

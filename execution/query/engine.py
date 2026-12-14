@@ -55,6 +55,13 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     if dimensions:
         sql += ' GROUP BY '+dimensions
     sql += ' HAVING COUNT(*) >= '+str(int(min_group))
+    for item in measures:
+        column='m'+str(measure_ids.index(item['field']))
+        if item['op']=='count_distinct':
+            if field_type(fields[item['field']])=='string':
+                column=f"NULLIF(TRIM({column}), '')"
+            column='DISTINCT '+column
+        sql+=' AND COUNT('+column+') >= '+str(int(min_group))
     if dimensions:
         sql += ' ORDER BY '+dimensions
     return sql+' LIMIT '+str(limit)

@@ -1,5 +1,6 @@
 """Bounded table transformations for the analysis worker."""
 
+import hashlib
 import base64
 import io
 import json
@@ -9,6 +10,16 @@ from platform_core.storage import DomainError
 
 # Name, minimum and maximum input columns, interpretation, output columns.
 OPS = {
+    "compare": (
+        "分支对照报告",
+        0,
+        0,
+        "对照两个分支同名列的完整性和基数",
+        "字段 左记录数 右记录数 左缺失 右缺失 左唯一值 右唯一值",
+    ),
+    "drop_missing": ("移除缺失行", 1, 12, "任一选中列为空则移除该行", ""),
+    "chart": ("柱状图", 2, 2, "类别列、数值列，保留所有行，图示前30行", ""),
+    "report": ("数据概况报告", 0, 0, "逐列汇总，返回可继续加工的报告表", "字段 记录数 缺失数 唯一值数 均值"),
     "quality": ("质量检查", 0, 0, "全部字段", "字段 缺失数 唯一值数 完整率"),
     "dedup": ("整行去重", 0, 0, "比较全部字段", ""),
     "trim": ("清除首尾空格", 1, 12, "文本列", ""),
@@ -137,6 +148,26 @@ def compute(frame, step):
     def report(rows):
         return pd.DataFrame(rows, columns=OPS[op][4].split())
 
+    if op == "drop_missing":
+        return data.dropna(subset=cols)
+    if op == "chart":
+        complete([cols[1]])
+        return data
+    if op == "report":
+        rows = []
+        for key in data:
+            values = data[key].dropna()
+            numeric = pd.to_numeric(values, errors="coerce")
+            rows.append(
+                [
+                    key,
+                    len(data),
+                    int(data[key].isna().sum()),
+                    data[key].nunique(),
+                    numeric.mean() if len(values) and numeric.notna().all() else None,
+                ]
+            )
+        return report(rows)
     if op == "quality":
         return report(
             [[c, int(data[c].isna().sum()), data[c].nunique(), data[c].notna().mean()] for c in data]
@@ -167,7 +198,7 @@ def compute(frame, step):
             return report(
                 [
                     [k, g.min().isoformat(), g.max().isoformat(), (g.max() - g.min()).days, len(g)]
-                    for k, g in groups
+                    for k, g in groups if len(g)>=5
                 ]
             )
         months = dates.dt.year * 12 + dates.dt.month - 1
@@ -176,7 +207,7 @@ def compute(frame, step):
         return report(
             [
                 [f"{m//12}-{m%12+1:02d}", offset, n, counts[m, 0], n / counts[m, 0]]
-                for (m, offset), n in counts.items()
+                for (m, offset), n in counts.items() if n>=5
             ]
         )
     if op == "distance":
@@ -190,7 +221,7 @@ def compute(frame, step):
         return add(距离公里=12742 * np.arcsin(np.sqrt(np.clip(hav, 0, 1))))
     if op in ("anova", "drift"):
         groups = [(key, g.dropna()) for key, g in numbers([cols[1]])[cols[1]].groupby(data[x])]
-        require(len(groups) >= 2 and min(len(g) for _, g in groups) >= 2, "每个分组至少需要两条有效记录")
+        require(len(groups) >= 2 and min(len(g) for _, g in groups) >= 5, "每个分组至少需要五条有效记录")
         if op == "drift":
             require(len(groups) == 2, "请选择恰好两个时期")
             (a, u), (b, v) = groups
@@ -244,7 +275,7 @@ def compute(frame, step):
         counts = Counter()
         for value in data[x].dropna():
             counts.update(set(terms(str(value))))
-        return report(counts.most_common(100))
+        return report([(term,n) for term,n in counts.most_common(100) if n>=5])
     if op == "image":
         from PIL import Image, ImageStat
 
@@ -281,7 +312,7 @@ def compute(frame, step):
         if op == "welch":
             groups = [(key, g.dropna()) for key, g in values.groupby(data[x], sort=False)]
             require(
-                len(groups) == 2 and min(len(g) for _, g in groups) >= 2, "每组至少两个有效数值，且恰好两组"
+                len(groups) == 2 and min(len(g) for _, g in groups) >= 5, "每组至少五个有效数值，且恰好两组"
             )
             (a, u), (b, v) = groups
             test = stats.ttest_ind(u, v, equal_var=False)
@@ -297,7 +328,9 @@ def compute(frame, step):
                 data[cols[1]].nunique() == 2 and not data[cols].isna().any().any(),
                 "需要两个时期及完整分组和数值",
             )
-            pivot = values.groupby([data[x], data[cols[1]]]).sum().unstack(fill_value=0)
+            by_period=values.groupby([data[x], data[cols[1]]])
+            pivot=by_period.sum().unstack()
+            pivot=pivot.loc[by_period.count().unstack(fill_value=0).min(axis=1)>=5]
             return report([[k, a, b, b - a] for k, (a, b) in pivot.iterrows()])
         dates = pd.to_datetime(data[x].astype(str), errors="coerce", utc=True, format="mixed")
         require(not dates.isna().any(), "需要可解析的日期或时间")
@@ -351,7 +384,7 @@ def compute(frame, step):
         a, b, y = complete(cols).to_numpy().T
         require(set(a) == set(b) == {0, 1}, "处理组与干预后标记均须为0和1")
         cells = [y[(a == i) & (b == j)] for i in (0, 1) for j in (0, 1)]
-        require(min(map(len, cells)) >= 2, "双重差分四组各需至少两条记录")
+        require(min(map(len, cells)) >= 5, "双重差分四组各需至少五条记录")
         u, v, w, z = [g.mean() for g in cells]
         return report([[u, v, w, z, (z - w) - (v - u)]])
     if op == "optimize":
@@ -445,7 +478,7 @@ def model(op, features, target, add, report):
     return report(rows)
 
 
-def execute(result, steps, export=False):
+def execute(result, steps, export=False, page=None, expected=None):
     import pandas as pd
 
     frames = [pd.DataFrame(result["rows"], columns=result["columns"])]
@@ -455,10 +488,33 @@ def execute(result, steps, export=False):
         start = time.monotonic()
         source = frames[step["input"]]
         try:
-            table = compute(source, step).reset_index(drop=True)
+            if step["op"] == "compare":
+                other = frames[step.get("right", 0)]
+
+                def profile(df, k):
+                    return [int(df[k].isna().sum()), df[k].nunique()] if k in df else [None, None]
+
+                rows = []
+                for k in dict.fromkeys([*source, *other]):
+                    a, b = profile(source, k), profile(other, k)
+                    rows.append([k, len(source), len(other), a[0], b[0], a[1], b[1]])
+                table = pd.DataFrame(rows, columns=OPS["compare"][4].split())
+            else:
+                table = compute(source, step).reset_index(drop=True)
+                if step['op'] in ('count','group','monthly'):
+                    support='记录数' if step['op']=='count' else '有效数'
+                    table=table.loc[table[support]>=5].reset_index(drop=True)
             require(table.columns.is_unique and len(table.columns) <= 100, "输出列重名或超过100列")
             require(len(table) <= 20000, "中间结果超过两万行")
-            return table, {"rows": len(table), "ms": round((time.monotonic() - start) * 1000, 1)}
+            content = table.to_json(
+                orient="split", index=False, force_ascii=False, double_precision=15
+            ).encode()
+            require(len(content) <= 16000000, "中间结果超过 16 MB，请缩小输入范围")
+            return table, {
+                "hash": hashlib.sha256(content).hexdigest(),
+                "rows": len(table),
+                "ms": round((time.monotonic() - start) * 1000, 1),
+            }
         except DomainError:
             raise
         except (ValueError, TypeError, ArithmeticError, KeyError, IndexError):
@@ -468,7 +524,7 @@ def execute(result, steps, export=False):
         while len(frames) <= len(steps):
             batch = []
             for step in steps[len(frames) - 1 :]:
-                if step["input"] >= len(frames):
+                if max(step["input"], step.get("right", 0)) >= len(frames):
                     break
                 batch.append(pool.submit(evaluate, step))
             require(batch, "任务存在循环依赖")
@@ -477,8 +533,21 @@ def execute(result, steps, export=False):
                     table, record = future.result()
                 except DomainError as exc:
                     raise DomainError(f"第 {len(frames)} 步失败：{exc}") from None
+                if expected and len(records) < len(expected):
+                    require(record["hash"] == expected[len(records)], "重算结果已变化，已停止使用旧版本")
                 frames.append(table)
                 records.append(record)
+    if page is not None:
+        table = frames[-1]
+        sample = table.iloc[page * 50 : page * 50 + 50]
+        return dict(
+            columns=list(table.columns),
+            rows=len(table),
+            missing=int(table.isna().sum().sum()),
+            duplicates=int(table.duplicated().sum()),
+            numeric=list(table.select_dtypes(include="number").columns[:3]),
+            preview=json.loads(sample.to_json(orient="values", force_ascii=False, double_precision=15)),
+        )
     if export:
         from execution.result_workbook import _write_cell
         from openpyxl import Workbook

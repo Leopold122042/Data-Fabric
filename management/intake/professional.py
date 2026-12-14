@@ -247,7 +247,7 @@ def workbench_policy(shape, allow_missing=False):
     common={'time_field':None,'circulation_modes':['download' if file_allowed else 'controlled_compute'],
             'quality_min_complete':0 if allow_missing or shape.get('analysis_columns') or shape.get('cleaning') else 1,
             'max_rows':shape['max_rows'],
-            'min_group_size':0}
+            'min_group_size':5 if calculation else 0}
     if shape.get('cleaning'):
         common['cleaning']=shape['cleaning']
     if calculation:

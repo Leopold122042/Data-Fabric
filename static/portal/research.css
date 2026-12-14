@@ -27,3 +27,41 @@ dialog.research-dialog{width:min(590px,94vw);max-height:86vh;overflow:auto;borde
 .dg-tag{display:inline-block;border-radius:6px;padding:4px 8px;font-size:13px;background:#edf1f4;color:#355665}
 .dg-1{background:#e0f4eb;color:#11634b}.dg-2{background:#e6f0fc;color:#225a96}.dg-3{background:#fff5ce;color:#795509}.dg-4{background:#ffebda;color:#994003}.dg-5{background:#ffe8e9;color:#a52130}
 .dg-stats{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}.dg-stats div{flex:1;padding:15px;border:1px solid #dae6e1;border-radius:12px;color:#536963}.dg-stats b{display:block;font-size:24px;color:#164a3c}
+
+.panel.result-panel.analysis-overview,
+dialog.research-dialog.analysis-modal {
+  --analysis-inset: clamp(16px, 3vw, 26px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.panel.result-panel.analysis-overview {
+  padding: var(--analysis-inset);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.analysis-overview.result-panel > :is(.result-head, .actions, p, .details, .dg-stats) {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.analysis-overview.result-panel > .details {
+  padding-block: 16px;
+  border-block: 1px solid #e3e4ed;
+}
+.analysis-overview .details[open] > div {margin-top: 12px; max-height: 38vh}
+.analysis-overview .dg-stats > div {flex: 1 1 110px; min-width: 0}
+.analysis-overview.result-panel > p {line-height: 1.65; color: #53596c}
+.analysis-overview .actions, .analysis-modal .actions {display: flex; flex-wrap: wrap; gap: 10px}
+dialog.research-dialog.analysis-modal {width: min(660px, 94vw)}
+dialog.analysis-modal > :is(header, section, details.details) {
+  margin: 0;
+  padding: 20px var(--analysis-inset);
+}
+dialog.analysis-modal > details.details {background: #f8f8fc; border-top: 1px solid #e3e4ed}
+dialog.analysis-modal > details .actions {margin: 16px 0 0}
+dialog.analysis-modal > [role=alert]:empty {display:none}
+dialog.analysis-modal > [role=alert]:not(:empty) {padding-inline: var(--analysis-inset)}
+dialog.analysis-modal select {box-sizing:border-box; min-height:40px; padding-inline:10px}
+dialog.analysis-modal [data-product] {max-width:100%; overflow:auto}
+dialog.analysis-modal [data-run] {margin:16px 0 0}

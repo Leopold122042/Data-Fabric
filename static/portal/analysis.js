@@ -1,12 +1,12 @@
-export async function openAnalysis(request, esc, provider, canDownload, initialGoal) {
+export async function openAnalysis(request, esc, provider, canDownload, initialGoal, editor={}) {
   const {operations, columns, fields, rows} = await request('options', {});
   const dialog = document.createElement('dialog');
   dialog.className = 'analysis-workspace';
   document.body.append(dialog);
   dialog.addEventListener('close', () => dialog.remove(), {once:true});
   dialog.innerHTML = `
-    <header><strong>复杂分析</strong><button class="button small" data-close>关闭</button></header>
-    <p>当前交付共 ${rows} 行 · ${columns.length} 列。分析仅覆盖这次返回的记录。</p>
+    <header><strong>继续处理 · ${esc(editor.title||"当前结果")}</strong><button class="button small" data-close>关闭</button></header>
+    <p>输入共 ${rows} 行 · ${columns.length} 列。分析仅覆盖这次返回的记录。</p>
     <textarea aria-label="分析目标" rows="3" maxlength="1200" placeholder="例如：先按整行去重，再按月份汇总温度，同时检查去重后的数据质量"></textarea>
     <div class="analysis-actions"><button class="button primary" data-plan>生成分析方案</button>
     <button class="button" data-check>检查数据质量</button></div>
@@ -29,12 +29,12 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
   const label = c => fields[c]?.label && fields[c].label !== c ? fields[c].label+' ('+c+')' : c;
   const selected = [];
   const sections = {
-    '质量与整理':'quality dedup trim median outlier fusion sensitivity split',
+    '质量与整理':'quality drop_missing dedup trim median outlier fusion sensitivity split',
     '统计与比较':'describe group count correlation welch anova drift contribution did',
     '时序与队列':'monthly rolling trend cohort retention lag',
     '特征与建模':'ratio scale distance cluster pca predict classify importance',
     '网络、文本与影像':'network keywords text_group image',
-    '决策优化':'optimize'
+    '决策优化':'optimize','图表与报告':'chart report'
   };
   for(const [title,keys] of Object.entries(sections)){
     const group=document.createElement('optgroup');
@@ -74,14 +74,14 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
   function render(next){
     plan=next;
     results.replaceChildren();
-    source.replaceChildren(new Option('原始查询结果','0'));
+    source.replaceChildren(new Option('当前版本','0'));
     plan.steps.forEach((s,i)=>source.add(new Option('第 '+(i+1)+' 步 · '+operations[s.op][0],String(i+1))));
     source.value=String(plan.steps.length);
     showFields();
     run.hidden=undo.hidden=!plan.steps.length;
     find('[data-list]').innerHTML=plan.steps.map((s,i)=>{
       const [title,,,help]=operations[s.op];
-      return `<article><strong>${i+1}. ${esc(title)}</strong> · ${s.input?'来自第 '+s.input+' 步':'来自原结果'}
+      return `<article><strong>${i+1}. ${esc(title)}</strong> · ${s.input?'来自第 '+s.input+' 步':'来自当前版本'} ${s.op==='compare'?'及第 '+(s.right||0)+' 步':''}
        <p>${esc(help)} ${esc(s.fields.map(label).join(' → '))} ${s.budget!=null?'预算 '+esc(String(s.budget)):''}</p>
        <small>输出 · ${esc(plan.schemas[i+1].map(label).join('、'))}</small></article>`;
     }).join('');
@@ -116,6 +116,7 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
   action('[data-undo]','正在更新…',()=>update(plan.steps.slice(0,-1)));
   action('[data-run]','正在执行已确认的分析…',async()=>{
     const {records,id}=await request('run',{steps:plan.steps,revision:plan.revision,confirmed:true});
+    if(editor.done){dialog.close();await editor.done(id);return;}
     results.innerHTML=records.map((record,i)=>`
       <details open><summary>${i+1}. ${esc(operations[plan.steps[i].op][0])} · 已完成 · ${record.ms} ms · ${record.rows} 行</summary>
       ${record.rows>30?'<p>预览前 30 行，后续步骤使用所有行。</p>':''}
@@ -146,6 +147,8 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
   });
   render(plan);
   dialog.showModal();
+  if(editor.steps)await update(editor.steps).catch(e=>note.textContent=e.message);
+  if(editor.op){op.value=editor.op;showFields();find("details").open=true;}
   if(initialGoal){
     goal.value=initialGoal;
     find('[data-plan]').click();

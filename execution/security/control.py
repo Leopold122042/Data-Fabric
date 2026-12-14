@@ -67,6 +67,8 @@ class Security:
         min_group=number(body.get('min_group_size',minimum),'最小分组记录数',0,100000,True)
         row_cap=DATASET_MAX_ROWS if policy.get('complete_dataset') is True else QUERY_MAX_ROWS
         max_rows=number(body.get('max_rows',policy['max_rows']),'最大交付行数',1,row_cap,True)
+        if plan['output_mode']=='aggregate':
+            min_group=max(5,min_group)
         if min_group<minimum or max_rows>policy['max_rows']:raise DomainError('授权不得放宽规格的分组或行数限制',403)
         data={k:body[k] for k in ('subject','purpose','plan_id','plan_version','expires_at')}
         data.update(mode=mode,status='active',scope='local-demo',min_group_size=min_group,max_rows=max_rows,
@@ -137,7 +139,9 @@ class Security:
                 if self.plan_validator:self.plan_validator(plan)
                 from execution.constraints import verify_plan_policy
                 policy=verify_plan_policy(plan,catalog_store=self.catalog_store)
-                minimum=policy['min_group_size']
+                minimum=max(5 if plan['output_mode']=='aggregate' else 0,policy['min_group_size'])
+                if grant['min_group_size']<minimum and plan['output_mode']=='aggregate':
+                    raise DomainError('旧统计交付不满足当前最小分组要求，请重新查询。',403)
                 if timestamp(grant['expires_at'])>instant(policy['deadline_at']) or grant['max_rows']>policy['max_rows'] or grant['min_group_size']<minimum:
                     raise DomainError('授权放宽了规格的期限或输出限制',403)
                 from execution.security.output_policy import output_authorization_requirements

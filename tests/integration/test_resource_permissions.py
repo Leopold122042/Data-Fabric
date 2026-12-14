@@ -53,7 +53,9 @@ class PermissionsTest(unittest.TestCase):
             self.assertEqual(c.post(self.root+'center',json={}).status_code,401)
             self.assertEqual(c.post('/api/portal/data-access/center',json={}).status_code,401)
             self.assertEqual(c.post(self.root+'notice',json={}).json()['level'],n)
-        self.assertEqual(member.get('/api/portal/catalog').json()['tables'],[])
+        tables=member.get('/api/portal/catalog').json()['tables']
+        self.assertTrue(tables)
+        self.assertNotIn('view',tables[0]['permissions'])
         def run(client,action,**args):
             res=client.post(self.root+action,json=args)
             self.assertEqual(res.status_code,200,res.text)
@@ -63,7 +65,7 @@ class PermissionsTest(unittest.TestCase):
         field=next(r['id'] for r in first['resources'] if r['kind']=='field')
         rule=dict(resource=table,subject='level:1',actions=['discover'],mode='allow',reason='登记')
         run(admin,'rule',**rule)
-        self.assertIn(table,str(member.get('/api/portal/catalog').json()))
+        self.assertNotIn(table,str(member.get('/api/portal/catalog').json()))
         actions=['discover','overview','view','download']
         req=run(member,'apply',resources=[table],actions=actions,days=3,reason='科研')
         decision=dict(**req,version=1,resources=[table],actions=actions[:-1],approve=True,days=2,reason='同意限时查看')
@@ -104,8 +106,8 @@ class PermissionsTest(unittest.TestCase):
         self.post(self.root+'rule',rule)
         r=member.post('/api/portal/professional/preview',json={'sql':"SELECT value FROM observations WHERE cohort='A' LIMIT 2"})
         self.assertEqual(r.status_code,403,r.text)
-        self.assertEqual(set(r.json()['operations']),{'overview','view'})
-        self.assertEqual(len(r.json()['resources']),2)
+        self.assertEqual(set(r.json()['operations']),{'discover'})
+        self.assertFalse(r.json()['resources'])
         field=next(v['id'] for v in Scope(self.runtime).resources.values() if v['name'].endswith('/ value'))
         self.post(self.root+'rule',{**rule,'resource':field,'mode':'deny'})
         data=member.get('/api/portal/catalog').json()['tables']
@@ -133,4 +135,8 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(result['result']['columns'],['value'])
         self.assertFalse(result['can_download'])
         self.post(self.root+'rule',{**body,'mode':'inherit','version':1})
+        restricted=run(path+'/result')
+        self.assertFalse(restricted['result']['rows'])
+        self.assertIsNone(restricted['overview']['rows'])
+        self.post(self.root+'rule',{**body,'mode':'deny','actions':['discover'],'version':2})
         self.assertEqual(member.post('/api/portal/'+path+'/result',json={}).status_code,403)

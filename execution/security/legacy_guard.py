@@ -29,7 +29,11 @@ def install(app):
                 if path=='/api/orchestrator/patrol':require_action(user,'rule.patrol')
                 elif path.startswith('/api/rules/') and path.endswith('/toggle'):require_action(user,'rule.toggle')
                 elif path.startswith('/api/security/risks/') and path.endswith('/resolve'):require_action(user,'risk.resolve')
-                restricted=path.startswith(('/api/patients','/api/search','/api/query/','/api/graph','/api/tasks','/api/security/')) or '/invoke' in path or path.endswith('/run') or '/toggle' in path or path.endswith('/patrol')
+                # These handlers check ownership and current resource ACLs themselves.
+                import re
+                controlled_run=request.method=='POST' and re.fullmatch(
+                    r'/api/portal/(?:sandbox|research|federation|queries/[^/]+/analysis|service-discovery/[^/]+)/run',path)
+                restricted=path.startswith(('/api/patients','/api/search','/api/query/','/api/graph','/api/tasks','/api/security/')) or '/invoke' in path or (path.endswith('/run') and not controlled_run) or '/toggle' in path or path.endswith('/patrol')
                 if restricted and app.state.runtime.management.store.environment!='demo':raise DomainError('真实执行授权尚未接入，旧演示入口关闭',503)
                 if restricted and user['role']!='platform':raise DomainError('旧演示入口仅供本机平台方；请通过B方案授权执行',403)
             except DomainError as exc:return JSONResponse({'error':str(exc)},status_code=exc.status)

@@ -76,6 +76,8 @@ def create_router(runtime, identity):
         scope=current(runtime)
         fields=shape.get('fields',[])
         scope.require(principal,fields,'discover')
+        if any(not scope.visible(principal,k) for k in fields):
+            raise Missing(scope,principal,[],'discover')
         checks=['overview']
         if len(shape['tables'])>1:checks.append('join')
         if shape.get('calculation'):checks.append('compute')
@@ -208,7 +210,7 @@ def create_router(runtime, identity):
                 card=dataset_card(item,principal,reason,in_scope)
                 if publishable and not reason:
                     registered.append(card)
-                elif card['owned']:
+                elif card['owned'] and in_scope:
                     owned_pending.append(card)
                 continue
             if publishable:
@@ -303,6 +305,10 @@ def create_router(runtime, identity):
         signatures=discovery.DiscoveryCatalog(runtime).signatures if any(
             service.get('source_signatures') for service in saved_custom) else {}
         for service in saved_custom:
+            try:
+                require_object_scope(principal,store,service.get('source_objects') or [])
+            except DomainError:
+                continue
             if not (card:=custom.service_card(store,service,principal)):
                 continue
             if any(signatures.get(oid)!=digest for oid,digest in service.get('source_signatures',{}).items()):
@@ -319,7 +325,7 @@ def create_router(runtime, identity):
                 'capabilities':list(CAPABILITIES) if can_prepare and connected_ids else [],
                 'query_tools':query_tools,
                 'can_prepare_custom_service':can_prepare,
-                'openalex_sync':runtime.openalex.status() if runtime.openalex is not None else None,
+                'openalex_sync':runtime.openalex.status() if runtime.openalex is not None and any(t['source']=='openalex' for t in available) else None,
                 'doris_sources':doris.statuses() if level==5 and doris else [],
                 'doris_config_error':doris.config_error if level==5 and doris else None,
                 'permission':{'level':level,'label':f'{level}级 · '+principal.get('visibility','按账户权限提供服务'),
@@ -407,12 +413,13 @@ def create_router(runtime, identity):
             fields=[]
             for field in fields_by_table[table['id']]:
                 allowed=scope.rights(principal,field['id'])
-                if 'discover' not in allowed:continue
+                if not scope.visible(principal,field['id']):continue
                 definition=definitions.get(field['id'],{})
                 fields.append({'permissions':sorted(allowed),'grade':grades.get(field['id'],3),'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
                     'definition':definition.get('definition',''),'aliases':definition.get('aliases',[]) if definition.get('status')=='confirmed' else [],
                     'status':definition.get('status','draft'),
                     'classification':field_classification(field),'type':field.get('structure',{}).get('type','unknown')})
+            if not fields and level_for(principal)<5:continue
             tables.append({'permissions':sorted(scope.rights(principal,table['id'])),'grade':max((f['grade'] for f in fields),default=3),'id':table['id'],'name':table.get('table') or table['name'],'source':table.get('source_id'),
                 'source_label':source_names.get(table.get('source_id')),
                 'connected':intake._source_connection_status(table)=='connected','fields':fields,
@@ -777,6 +784,12 @@ def create_router(runtime, identity):
         result=handle(runtime,user(request,'delivery.read'),flow_id,action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
+    @router.post('/sandbox/{action}')
+    def sandbox(action:str,body:dict,request:Request):
+        from execution.sandbox_products import handle
+        return JSONResponse(handle(runtime,user(request,'delivery.read'),action,body),
+                            headers={'Cache-Control':'no-store'})
+
     @router.post('/research/{action}')
     def research(action:str, body:dict, request:Request):
         from execution.research import handle
@@ -953,7 +966,63 @@ def create_router(runtime, identity):
                  and can_access_table(principal,table)}
         return allowed,tools
 
-    def candidate_output_blocker(card, principal):
+    def scope_candidates(snapshot,principal):
+        # Filter only the request-local view, never the discovery worker or its fingerprints.
+        from platform_core.resource_acl import current
+        if level_for(principal)==5:return set()
+        acl=current(runtime)
+        hidden={ref for key,(_,ref) in snapshot.field_index.items() if not acl.visible(principal,key)}
+        for oid,fields in snapshot.fields.items():
+            snapshot.fields[oid]=[f for f in fields if f['ref'] not in hidden]
+        for oid,links in snapshot.links.items():
+            snapshot.links[oid]=[link for link in links if not hidden.intersection(link['fields'])]
+        return hidden
+
+    def hidden_dependency(row,hidden):
+        if not hidden:return False
+        def includes(value):
+            if isinstance(value,str):return value in hidden
+            if isinstance(value,dict):return any(map(includes,value.values()))
+            if isinstance(value,list):return any(map(includes,value))
+            return False
+        return includes(row['proposal']) or includes(row.get('plan')) or includes(row.get('hints'))
+
+    def candidate_output_blocker(card, principal, *, listing=False):
+        from platform_core.resource_acl import Missing, ACTIONS
+        if card['status']!='ready' or level_for(principal)==5:
+            return None
+        row=store.require(discovery.CANDIDATE,card['id'])
+        proposal=row['proposal']
+        try:
+            if proposal['operation']=='modules':
+                refs=set()
+                for sid in card['plan']['service_versions']:
+                    refs.update(store.require('service',sid)['source_objects'])
+                shape={'tables':[store.require('object',oid) for oid in refs],
+                       'fields':list(refs),'calculation':bool(card['plan'].get('metrics'))}
+            else:
+                shape=discovery.compile_intent(proposal['intent'],store,set(row['table_ids']),
+                                               complete_dataset=proposal['operation']=='dataset')
+            check_shape(principal,shape)
+            if shape.get('fields'):
+                from platform_core.resource_acl import current
+                scope=current(runtime)
+                rights=set.intersection(*(scope.rights(principal,k) for k in shape['fields']))
+                card['sandbox_only']='view' not in rights and 'sandbox' in rights
+        except Missing as exc:
+            if not listing:raise
+            if exc.action=='discover':
+                card['hidden']=True
+                return str(exc)
+            actions=getattr(exc,'operations',[exc.action])
+            card['permission_request']={'resources':exc.resources,
+                'actions':list(dict.fromkeys(['discover','overview',*actions]))}
+            if set(actions)<={'compute','sandbox','join'}:
+                return '当前数据范围不允许本次计算。请申请数据使用范围，或由管理员核对字段分级和禁用规则。'
+            return '当前账户缺少'+ '、'.join(ACTIONS[a] for a in actions)+'权限，授权后可运行。'
+        except DomainError as exc:
+            if not listing:raise
+            return str(exc)
         return None
 
     @router.get('/service-discovery')
@@ -965,19 +1034,28 @@ def create_router(runtime, identity):
         runtime.service_discovery.reconcile_imaging_preview(snapshot)
         runtime.service_discovery.reconcile_parameter_templates(snapshot,tools)
         can_manage=False
+        hidden=scope_candidates(snapshot,principal)
         cards=[card for row in store.list(discovery.CANDIDATE)
+               if not hidden_dependency(row,hidden)
                if (card:=discovery.candidate_card(row,snapshot,allowed,tools,can_review_all=can_manage))]
         from management.catalog.grading import catalog_rows, ROUTES
         ratings={(row['meta']['source'],row['meta']['table'],row['meta']['field']):row['level']
-                 for row in catalog_rows(store)}
+                 for row in catalog_rows(store)
+                 if row['meta']['table']+'.'+row['meta']['field'] not in hidden}
         for card in cards:
             candidate=store.require(discovery.CANDIDATE,card['id'])
             tables=[store.require('object',t) for t in candidate['table_ids']]
             used={(t['source_id'],t.get('table') or t['name']) for t in tables}
             high=max((v for (sid,table,_),v in ratings.items() if (sid,table) in used),default=3)
             card['grading_hint']='来源最高 L'+str(high)+' · '+ROUTES[high]+'，按最终输出重新判定'
-            if blocker:=candidate_output_blocker(card,principal):
+            if blocker:=candidate_output_blocker(card,principal,listing=True):
                 card.update(status='restricted',gap=blocker)
+            elif card.get('sandbox_only'):
+                card['grading_hint']='自动进入数据沙箱，仅交付允许的统计产品，不显示原始明细。'
+        cards=[card for card in cards if not card.get('hidden')]
+        if not can_prepare_custom_service(principal):
+            for card in cards:
+                if card['status']=='ready':card.update(status='restricted',gap='当前账户不能创建查询。')
         cards.sort(key=lambda item:(item['status']!='ready',item['name']))
         return {**runtime.service_discovery.status(),'candidates':cards,
                 'can_manage':can_manage,
@@ -1006,12 +1084,14 @@ def create_router(runtime, identity):
         if row.get('superseded_by') or type(version) is not int or version!=row['version']:
             raise DomainError('候选方案已变化，请返回候选服务使用当前版本。',409)
         snapshot=discovery.DiscoveryCatalog(runtime)
+        if hidden_dependency(row,scope_candidates(snapshot,principal)):
+            raise DomainError('此服务已不在当前数据使用范围内，请刷新服务列表。',403)
         scope=set(row['table_ids'])
         tools=[tool for tool in tools if set(tool['source_objects'])<=scope]
         card=discovery.candidate_card(row,snapshot,allowed,tools)
         if not card:
             raise DomainError('当前账户无法使用这项候选服务或其中的模块',403)
-        if complete and (blocker:=candidate_output_blocker(card,principal)):
+        if blocker:=candidate_output_blocker(card,principal):
             raise DomainError(blocker,403)
         if card['status'] not in (('ready',) if complete else ('needs_context','ready')):
             raise DomainError(card['gap'] or '请补充查询条件后提交',503 if card['status']=='offline' else 409)
@@ -1080,8 +1160,6 @@ def create_router(runtime, identity):
             else:
                 template=candidate_templates.build(row,card,snapshot,tools)
                 intent,steps,unchanged=candidate_templates.configured(row,template,options,ready=card['status']=='ready')
-                if unchanged and (blocker:=candidate_output_blocker(card,principal)):
-                    raise DomainError(blocker,403)
             binding={key:card[key] for key in ('id','version','name')}
             binding.update(fixed=unchanged,editor_options=options)
             if unchanged:
@@ -1414,6 +1492,12 @@ def create_router(runtime, identity):
               'execution_policy':{'scope':{'filters':shape['filters'],'kind':'aggregate_lookup' if calculation else 'lookup'},
                                   'calculation':calculation},
               'output_mode':'aggregate' if calculation else 'object'})
+        if level_for(principal)<5 and shape.get('fields'):
+            from platform_core.resource_acl import current
+            scope=current(runtime)
+            rights=set.intersection(*(scope.rights(principal,k) for k in shape['fields']))
+            if 'view' not in rights and 'sandbox' in rights:
+                preview_grade['route']='自动进入数据沙箱，仅交付授权产品'
         return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,'grading':preview_grade,
             'filters':shape['filters'],'max_rows':shape['max_rows'],'tables':[t['name'] for t in shape['tables']],
             'order_by':shape['order_by'],'complete_dataset':dataset}

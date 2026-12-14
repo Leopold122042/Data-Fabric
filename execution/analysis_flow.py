@@ -17,8 +17,8 @@ SLOTS = BoundedSemaphore(2)
 MODELS = {"predict", "classify", "pca", "cluster", "importance", "text_group"}
 
 
-def validate(steps, columns):
-    require(isinstance(steps, list) and 1 <= len(steps) <= 12, "请规划1至12个处理步骤")
+def validate(steps, columns, limit=12):
+    require(isinstance(steps, list) and 1 <= len(steps) <= limit, f"请规划1至{limit}个处理步骤")
     schemas = [list(columns)]
     for i, step in enumerate(steps, 1):
         require(
@@ -48,6 +48,10 @@ def validate(steps, columns):
             f"第{i}步「{label}」字段不匹配，请检查输入及字段顺序",
         )
         allowed = {"op", "input", "fields"}
+        if op == "compare":
+            allowed.add("right")
+            right = step.get("right", 0)
+            require(type(right) is int and 0 <= right < i, "对照版本不可用")
         if op == "optimize":
             allowed.add("budget")
             budget = step.get("budget")
@@ -71,12 +75,14 @@ def validate(steps, columns):
 
 def authorize(runtime, principal, flow_id, delivery_id):
     require(isinstance(delivery_id, str) and delivery_id, "需要有效查询交付")
-    ctx = context_for(runtime, flow_id, delivery_id, principal)
+    ctx = context_for(runtime, flow_id, delivery_id, principal, processing=True)
     if ctx.flow.get("created_by") != principal["id"]:
         raise DomainError("仅能处理自己的查询结果", 403)
     grade = permit(runtime, ctx.plan, "sandbox", principal)["level"]
     rights = plan_rights(runtime, principal, ctx.plan, "compute")
-    if grade >= 3:
+    # context_for has already required direct access and verified the projected columns.
+    # Only the delivered aggregate is in scope; a restricted detail still needs the sandbox.
+    if grade >= 3 and ctx.plan.get("output_mode") != "aggregate":
         raise DomainError("本次数据仅允许受控汇总，请使用科研沙箱中的授权方法", 403)
     require(
         len(ctx.result["rows"]) <= 10000
@@ -170,31 +176,108 @@ def handle(runtime, principal, flow_id, action, body):
     fields = {
         k: {key: v[key] for key in ("label", "type", "unit", "definition")} for k, v in metadata.items()
     }
-    columns = ctx.result["columns"]
-    if action == "options":
-        return {
-            "operations": operations,
-            "fields": fields,
-            "columns": columns,
-            "rows": len(ctx.result["rows"]),
-        }
-    require(action in ("plan", "run", "export"), "未知分析操作")
-    export = action == "export"
-    if export:
-        from execution.result_downloads import read_download
+    store = runtime.execution.store
+    owner = principal["id"]
+    product = body.get("product") or ""
+    require(isinstance(product, str), "数据集版本无效")
+    source = ctx.result
+    if product:
+        require(ctx.plan.get("output_mode") == "object", "汇总结果不支持载入明细版本")
+        from execution.dataset_quality_product import read_product
 
-        read_download(runtime, flow_id, delivery_id, principal)
-        run_id = body.get("run_id")
-        require(isinstance(run_id, str), "请先执行方案")
-        saved = runtime.execution.store.require("analysis_run", run_id)
+        _, source, _ = read_product(ctx, product)
+    columns = source["columns"]
+    fields = {key: fields.get(key, {"label": key, "type": "unknown"}) for key in columns}
+
+    def version(key):
+        item = store.require("analysis_run", key)
         require(
-            saved["delivery"] == delivery_id and saved["revision"] == body.get("revision"),
-            "请使用已执行的方案",
+            item.get("owner") == owner
+            and item["delivery"] == delivery_id
+            and item.get("product", "") == product,
+            "此版本不属于当前交付",
         )
-    steps = body.get("steps")
-    if action == "plan" and steps is None:
-        steps = propose(body.get("goal"), fields, operations, body.get("provider"))
-    schemas = validate(steps, columns)
+        return item
+
+    if action == "options":
+        from execution.dataset_quality_product import KIND
+
+        history = [
+            {k: v[k] for k in ("id", "steps", "parent", "metrics", "updated_at", "revision")}
+            for v in store.list("analysis_run")
+            if v.get("owner") == owner and v["delivery"] == delivery_id and v.get("product", "") == product
+        ]
+        recipes = [
+            {"name": v["name"], "steps": v["steps"], "id": v["id"]}
+            for v in store.list("processing_recipe")
+            if v["owner"] == owner and v["columns"] == columns
+        ]
+        products = [
+            {"id": v["id"], "rows": v["rows"], "updated_at": v["updated_at"]}
+            for v in ctx.store.list(KIND)
+            if v["actor"] == owner and v["delivery_id"] == delivery_id
+        ]
+        rows = source["rows"]
+        tips = []
+        if rows:
+            gaps = sum(x is None for row in rows for x in row)
+            repeats = len(rows) - len({json.dumps(r, sort_keys=True) for r in rows})
+            if repeats:
+                tips.append(["dedup", f"{repeats} 条整行重复"])
+            if gaps:
+                tips.append(["quality", f"{gaps} 个空值"])
+            numeric = [c for i, c in enumerate(columns) if any(type(r[i]) in (int, float) for r in rows)]
+            if numeric:
+                tips.append(["describe", "描述统计", numeric[:3]])
+            tips.append(["report", "生成数据概况"])
+        return dict(
+            operations=operations,
+            fields=fields,
+            columns=columns,
+            rows=len(rows),
+            history=history,
+            services=recipes,
+            products=products,
+            tips=tips[:3],
+        )
+    require(action in ("plan", "run", "export", "save", "page"), "未知分析操作")
+    export = action == "export"
+    saved = None
+    if action in ("export", "save", "page"):
+        run_id = body.get("run_id")
+        require(isinstance(run_id, str), "请选择加工版本")
+        saved = version(run_id)
+        if export:
+            from execution.result_downloads import read_download
+
+            read_download(runtime, flow_id, delivery_id, principal)
+            require(saved["revision"] == body.get("revision"), "请使用已执行的方案")
+    parent = saved["parent"] if saved else body.get("parent") or ""
+    require(isinstance(parent, str), "输入版本无效")
+    ancestor = version(parent) if parent else None
+    prior = ancestor["steps"] if ancestor else []
+    expected = (saved or ancestor or {}).get("hashes", [])
+    schemas = validate(prior, columns, 48) if prior else [columns]
+    steps = saved["steps"] if saved else body.get("steps")
+    if action == "plan":
+        if steps is None:
+            steps = propose(
+                body.get("goal"),
+                {k: fields.get(k, {"label": k, "type": "unknown"}) for k in schemas[-1]},
+                operations,
+                body.get("provider"),
+            )
+        validate(steps, schemas[-1], 48 if not prior else 12)
+        steps = prior + [
+            {
+                **step,
+                "input": step["input"] + len(prior),
+                **({"right": step.get("right", 0) + len(prior)} if step["op"] == "compare" else {}),
+            }
+            for step in steps
+        ]
+    schemas = validate(steps, columns, 48)
+    require(steps[: len(prior)] == prior, "上游版本不一致")
     if any(s["op"] not in operations for s in steps):
         raise DomainError("当前授权范围不包含该模型计算", 403)
     binding = digest(
@@ -204,13 +287,34 @@ def handle(runtime, principal, flow_id, action, body):
             principal["id"],
             ctx.delivery["receipt"]["result_digest"],
             steps,
+            parent,
+            product,
             fields,
             operations,
         ]
     )
     if action == "plan":
         return {"steps": steps, "schemas": schemas, "revision": binding}
-    require(body.get("confirmed") is True and body.get("revision") == binding, "请重新核对并确认当前处理方案")
+    if saved:
+        require(binding == saved["revision"], "处理方法或权限已变化，请重新生成")
+    if action == "save":
+        name = body.get("name")
+        require(isinstance(name, str) and 0 < len(name.strip()) <= 60, "服务名称须为1至60字")
+        item = store.save(
+            "processing_recipe",
+            new_id("RECIPE"),
+            dict(owner=owner, name=name.strip(), columns=columns, steps=steps),
+            0,
+            owner,
+            "保存个人处理服务",
+        )
+        return {"id": item["id"]}
+    page = body.get("page", 0) if action == "page" else None
+    require(action != "page" or type(page) is int and 0 <= page <= 400, "页码无效")
+    if action != "page":
+        require(
+            body.get("confirmed") is True and body.get("revision") == binding, "请重新核对并确认当前处理方案"
+        )
     if not SLOTS.acquire(blocking=False):
         raise DomainError("分析任务正在排队，请稍后重试", 429)
     try:
@@ -219,9 +323,11 @@ def handle(runtime, principal, flow_id, action, body):
                 "analysis",
                 [],
                 {
-                    "result": {"columns": columns, "rows": ctx.result["rows"]},
+                    "result": {"columns": columns, "rows": source["rows"]},
                     "steps": steps,
                     "export": export,
+                    "page": page,
+                    "expected": expected,
                 },
                 0,
                 None,
@@ -235,6 +341,8 @@ def handle(runtime, principal, flow_id, action, body):
         and latest.delivery["receipt"]["result_digest"] == ctx.delivery["receipt"]["result_digest"],
         "交付或权限已变化，请重新规划",
     )
+    if action == "page":
+        return records
     if export:
         read_download(runtime, flow_id, delivery_id, principal)
         runtime.execution.store.save(
@@ -247,8 +355,12 @@ def handle(runtime, principal, flow_id, action, body):
         run_id,
         {
             "delivery": delivery_id,
+            "owner": owner,
+            "product": product,
+            "parent": parent,
             "steps": steps,
             "revision": binding,
+            "hashes": [r.pop("hash") for r in records],
             "metrics": [{k: r[k] for k in ("rows", "ms")} for r in records],
         },
         0,

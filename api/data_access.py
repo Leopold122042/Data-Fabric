@@ -310,7 +310,7 @@ def create_router(runtime,identity):
                 count=run(runtime,plan)
                 current(runtime,who,item['flow'],item['delivery'])
                 external.save(REQUEST,oid,{**item,'status':'计数已使用'},item['version'],who['id'],'使用专项单次计数')
-                return reply({'count':count})
+                return reply({'count':count if count>=5 else None,'suppressed':count<5})
         if action=='options':
             with runtime.execution.lock,store.lock:
                 return reply(scope_options(runtime,who,body)[0])

@@ -54,7 +54,7 @@ def build_skill_report(flow, result, principal):
     }
     binding = flow.get('candidate_query')
     dimensions = []
-    if binding or skill_id in HTML_SKILLS:
+    if binding or skill_id in HTML_SKILLS or result.get('calculation')=='analysis':
         preview = flow.get('professional_preview') or {}
         dimensions = [item['name'] for item in preview.get('analysis_columns',[]) if item.get('field')]
         dimensions = dimensions or (binding or {}).get('group_columns',[])
@@ -82,6 +82,7 @@ def build_skill_report(flow, result, principal):
                     for row in rows if number(row[index])
                 ])
             else:
-                chart['bins'] = histogram(numeric)
+                chart['bins'] = [b for b in histogram(numeric) if b['count']>=5]
+                if not chart['bins']:continue
             report['charts'].append(chart)
     return report

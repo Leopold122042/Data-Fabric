@@ -100,6 +100,8 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     if ctx.flow.get('created_by') != owner:
         raise DomainError('只能使用本人创建的查询',403)
     result = ctx.result
+    if len(result['rows'])<5:
+        raise DomainError('有效记录少于 5 条，已隐藏本次分析。',403)
     rules = policy_for(ctx.plan)['columns']
     fields = {name:i for i,name in enumerate(result['columns'])}
     types, options = capabilities(result,rules,METHODS)
@@ -113,7 +115,8 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
         raise DomainError('交付内容已变化，请重新创建项目',410)
     from management.catalog.grading import decide,switches
     grade=decide(runtime,ctx.plan)['level']
-    if grade>=3:
+    from platform_core.resource_acl import plan_rights
+    if grade>=3 or 'view' not in plan_rights(runtime,principal,ctx.plan):
         for method in ('frequency','cross','keywords'):
             options.pop(method,None)
     if grade>=4:
@@ -169,4 +172,5 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     if direct:
         spec.update(flow=ref['flow'],delivery=ref['delivery'])
     store.save('research_run',new_id('RUN'),spec,0,owner,'科研分析' if action=='run' else '科研成果导出')
-    return {**spec,'label':METHODS[method],**output}
+    from execution.sandbox_products import protect
+    return {**spec,'label':METHODS[method],**protect(output)}

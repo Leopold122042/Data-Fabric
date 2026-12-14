@@ -141,7 +141,7 @@ class DiscoveryCatalog:
         self.tables,_,edges=executable_links(self.store)
         definitions={row['field_id']:row for row in FieldLibrary(self.store).items()}
         self.fields=defaultdict(list)
-        field_index={}
+        field_index=self.field_index={}
         for field in self.store.list('object'):
             if field.get('kind')!='field' or field.get('status')!='active' or field.get('parent_id') not in self.tables:
                 continue

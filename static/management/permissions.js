@@ -11,7 +11,7 @@ const button=(action,label,id='')=>`<button type="button" class="mf-button" data
 const accounts=()=>data.accounts.filter(a=>a.level<5).map(a=>option(a.id,a.display_name+' · '+a.id+' · A'+a.level,account===a.id)).join('');
 const box=(name,id,label,on)=>`<label><input type="checkbox" name="${name}" value="${esc(id)}" ${on?'checked':''}> ${esc(label)}</label>`;
 const checks=(keys,active=[])=>'<div class="rights">'+keys.map(k=>box('actions',k,data.actions[k],active.includes(k))).join('')+'</div>';
-const template=()=>'<select id="preset">'+option('','套用权限模板')+Object.keys(data.templates).map(n=>option(n,n)).join('')+'</select>';
+const template=()=>'<select id="preset">'+option('','按数据使用范围授权')+Object.keys(data.templates).map(n=>option(n,n)).join('')+'</select>';
 const duration=d=>`<label>有效天数（0 为长期） <input type="number" name="days" value="${d}" min="0" max="3650" required></label>`;
 async function call(action,body={}){
  const res=await fetch('/api/portal/permissions/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -71,11 +71,34 @@ function form(title,html,submit){
 function edit(id,subject){
  const r=index[id];if(!r)throw Error('资源已停用');
  const options=[1,2,3,4].map(n=>option('level:'+n,'A'+n+' 等级')).join('')+data.accounts.filter(a=>a.level<5).map(a=>option('user:'+a.id,a.id+' · A'+a.level)).join('');
- form('资源授权',`<p>${esc(r.name)} · L${r.grade}</p><p>${esc(r.reason||'按下级字段综合判断')}。等级配置替换继承权限，账号授权补充权限。数据交付仍受来源合同和分级开关限制。</p><select name="subject" id="subject">${options}</select><select name="mode" id="mode">${option('allow','允许')+option('deny','明确禁止')+option('inherit','撤销本条配置，恢复继承')}</select><p id="suggest"></p>${template()+checks(Object.keys(data.actions))+duration(0)}`,b=>call('rule',{...b,resource:id,version:existing()?.version||0}));
+ form('资源授权',`<p>${esc(r.name)} · L${r.grade}</p><p>${esc(r.reason||'按下级字段综合判断')}。数据沙箱可统计、清洗、建模和关联，不提供原始明细。明细查看与导出单独控制。等级配置替换继承权限，账号授权补充权限。数据交付仍受来源合同和分级开关限制。</p><select name="subject" id="subject">${options}</select><select name="mode" id="mode">${option('allow','允许')+option('deny','明确禁止')+option('inherit','撤销本条配置，恢复继承')}</select><p id="suggest"></p>${template()+'<p><label>使用范围 <select id="dataUse"><option value="custom">沿用下方设置</option><option value="discover">仅发现</option><option value="overview">可看总览</option><option value="sandbox">数据沙箱</option></select></label> <label>明细 <select id="visibility"><option value="">不查看</option><option value="mask">脱敏预览</option><option value="view">授权查看</option></select></label> <label>交付 <select id="output"><option value="">在线使用</option><option value="product">汇总产品下载</option><option value="download">明细与产品下载</option></select></label></p><details><summary>高级权限与明确禁止项</summary>'+checks(Object.keys(data.actions))+'</details>'+duration(0)}`,b=>call('rule',{...b,resource:id,version:existing()?.version||0}));
+ const use=$('#dataUse'),visibility=$('#visibility'),output=$('#output');
+ const sync=()=>{
+  if(use.value==='custom')return;
+  const rights=new Set(['discover']);
+  if(use.value!=='discover')rights.add('overview');
+  if(use.value==='sandbox'){
+   for(const k of ['compute','sandbox','model','join',visibility.value,output.value])rights.add(k);
+   if(output.value==='download'){rights.add('view');visibility.value='view';rights.delete('mask');rights.add('product')}
+  }else{visibility.value='';output.value=''}
+  dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=rights.has(c.value));
+  $('#preset').value='';
+ };
+ use.onchange=sync;
+ visibility.onchange=output.onchange=()=>{use.value='sandbox';sync()};
+ const reset=()=>{use.value='custom';visibility.value='';output.value='';};
+ dialog.querySelector('details').onchange=reset;
+ $('#preset').addEventListener('change',reset);
+ function modeChange(){
+  const allow=$('#mode').value==='allow';
+  use.parentElement.parentElement.hidden=!allow;$('#preset').hidden=!allow;
+  dialog.querySelector('details').open=!allow;
+ }
+ $('#mode').onchange=()=>{modeChange();reset();dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=false)};
  const select=$('#subject'),existing=()=>data.rules.find(v=>v.resource===id&&v.subject===select.value);
  function redraw(){
   const old=existing(),level=select.value.startsWith('level:')?select.value.slice(6):data.accounts.find(a=>'user:'+a.id===select.value)?.level;
-  $('#mode').value=old?.mode||'allow';
+  $('#mode').value=old?.mode||'allow';reset();modeChange();$('#preset').value='';
   $('#suggest').textContent='建议 · '+(labels(r.suggested[level])||'不开放')+(old?' ｜ 原授权至 '+date(old.expires):'');
   dialog.querySelector('[name=days]').value=old?.expires?Math.max(1,Math.ceil((Date.parse(old.expires)-Date.now())/86400000)):0;
   dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=(old?.actions||r.suggested[level]).includes(c.value));
@@ -100,7 +123,7 @@ async function click(e){
   if(op==='revoke')form('撤销 '+r.owner+' 的权限','<p>'+esc(names(r.approved))+'</p>',v=>call('revoke',{...v,id,version:r.version}));
   if(op==='review'){
    const resources=r.resources.length?r.resources:Object.keys(index);
-   form('审核申请 · '+r.owner,'<p>'+esc(r.reason)+'</p><select name="decision" required>'+option('','选择处理方式')+option('yes','批准勾选范围')+option('no','拒绝')+'</select><h3>授权范围</h3><div class="rights">'+resources.map(k=>box('resources',k,index[k]?.name||'已失效',r.resources.length>0)).join('')+'</div>'+checks(r.requested,r.requested)+(r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):'')+duration(r.days),v=>call('review',{...v,approve:v.decision==='yes',mask:v.mask==='yes',id,version:r.version}));
+   form('审核申请 · '+r.owner,'<p>'+esc(r.reason)+'</p><select name="decision" required>'+option('','选择处理方式')+option('yes','批准勾选范围')+option('no','拒绝')+'</select><h3>授权范围</h3><div class="rights">'+resources.map(k=>box('resources',k,index[k]?.name||'已失效',r.resources.length>0)).join('')+'</div>'+'<h3>申请权限 · '+esc(labels(r.requested.filter(k=>!['discover','overview'].includes(k)))||labels(r.requested))+'</h3><p>请保留必要的资源发现和数据总览。沙箱允许受控处理，汇总产品下载不含明细。查看明细不包含下载。</p>'+checks(r.requested,r.requested)+(r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):'')+duration(r.days),v=>call('review',{...v,approve:v.decision==='yes',mask:v.mask==='yes',id,version:r.version}));
   }
  }catch(err){message(err.message,true)}
 }

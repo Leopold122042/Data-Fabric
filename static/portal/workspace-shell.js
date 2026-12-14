@@ -111,7 +111,7 @@ document.querySelector('#logout-button')?.addEventListener('click',async()=>{
 
 const permissionEntry=document.querySelector('#permission-pill')||document.querySelector('.profile');
 if(permissionEntry){
- const open=async(ctx={})=>(await import('./permissions.js?v=1')).permissions(ctx);
+ const open=async(ctx={})=>(await import('./permissions.js?v=0.1.1291')).permissions(ctx);
  permissionEntry.style.cursor='pointer';
  permissionEntry.onclick=()=>open();
  const refresh=async()=>{

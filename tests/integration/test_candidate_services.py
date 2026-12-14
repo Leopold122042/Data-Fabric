@@ -56,8 +56,40 @@ class CandidateServicesTest(unittest.TestCase):
         return self.post(f"{QUERIES}/{flow['id']}/execute",
                          {'expected_version':flow['version'],'confirmed':True})['flow']
 
+    def test_compute_required_before_listing_as_ready(self):
+        from tests.integration.test_resource_permissions import PermissionsTest
+        intent=self.intent('analysis',[],analysis={'groups':['observations.cohort'],'measures':[]})
+        card=self.propose(intent,distribution={'groups':['observations.cohort'],'metrics':['count']})
+        admin,_=PermissionsTest.login(self,5)
+        member,user=PermissionsTest.login(self,3)
+        root='/api/portal/permissions/'
+        entries=admin.post(root+'center',json={}).json()['resources']
+        table=next(r['id'] for r in entries if r['kind']=='table')
+        field=next(r['id'] for r in entries if r['kind']=='field' and 'cohort' in r['name'])
+        def rule(key,mode,actions):
+            res=admin.post(root+'rule',json=dict(resource=key,subject='user:'+user['id'],actions=actions,mode=mode,reason='test'))
+            self.assertEqual(res.status_code,200,res.text)
+        def status():
+            return next(c for c in member.get(BASE).json()['candidates'] if c['id']==card['id'])
+        rule(table,'allow',['discover','overview','compute'])
+        self.assertEqual(status()['status'],'ready')
+        rule(field,'deny',['compute'])
+        restricted=status()
+        self.assertEqual(restricted['status'],'restricted')
+        self.assertIn(field,restricted['permission_request']['resources'])
+        self.assertIn('compute',restricted['permission_request']['actions'])
+        self.assertEqual(member.get(BASE+'/'+card['id']+'/draft?expected_version='+str(card['version'])).status_code,403)
+
     def test_click_executes_single_group_and_empty_result_with_stable_headers(self):
-        for value, rows in (('A', [['A', 3]]), ('missing', [])):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+        from tests.integration.test_resource_permissions import PermissionsTest
+        member,user=PermissionsTest.login(self,1)
+        self.post('/api/portal/permissions/rule',dict(resource='source:his',subject='user:'+user['id'],
+                  mode='deny',actions=['compute'],reason='验证执行时复核'))
+        for value, rows in (('A', [['A', 5]]), ('B', []), ('missing', [])):
             with self.subTest(value=value):
                 intent = self.intent('analysis', [{'field': 'observations.cohort', 'op': '=', 'value': value}],
                                      analysis={'groups': ['observations.cohort'], 'measures': []})
@@ -69,8 +101,7 @@ class CandidateServicesTest(unittest.TestCase):
                 self.assertEqual(unconfirmed.status_code,409)
                 stale = self.client.post(endpoint, json={'expected_version': card['version']-1,'confirmed':True}, headers=PLATFORM)
                 self.assertEqual(stale.status_code, 409, stale.text)
-                denied = self.client.post(endpoint, json={'expected_version': card['version'],'confirmed':True},
-                                          headers={'X-Demo-Role': 'requester'})
+                denied = member.post(endpoint, json={'expected_version': card['version'],'confirmed':True})
                 self.assertEqual(denied.status_code, 403, denied.text)
                 with patch('management.intake.semantic_query.interpret') as model:
                     flow = self.post(endpoint, {'expected_version': card['version'],'confirmed':True})['flow']
@@ -137,6 +168,10 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertCountEqual(result['rows'], [[2], [3]])
 
     def test_inline_candidate_keeps_scope_with_visualization_skill(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
         filters = [{'field': 'observations.cohort', 'op': '=', 'value': 'A'}]
         intent = self.intent('analysis', filters, analysis={'groups': ['observations.cohort'], 'measures': []})
         card = self.propose(intent, distribution={'groups': ['observations.cohort'], 'metrics': ['count']})
@@ -156,8 +191,8 @@ class CandidateServicesTest(unittest.TestCase):
         model.assert_not_called()
         self.assertTrue(flow['candidate_query']['fixed'])
         result = self.result(self.confirm(flow))
-        self.assertEqual(result['result']['rows'], [['A',3]])
-        self.assertEqual(result['skill_report']['charts'][0]['bins'], [{'label':'A','count':3}])
+        self.assertEqual(result['result']['rows'], [['A',5]])
+        self.assertEqual(result['skill_report']['charts'][0]['bins'], [{'label':'A','count':5}])
 
     def test_inline_options_complete_missing_filter_and_use_new_outputs(self):
         intent = self.intent('records', [{'field':'observations.value','op':'>=','value':'【值】'}],
@@ -179,6 +214,10 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertCountEqual(result['rows'],[[3],[4]])
 
     def test_inline_accepts_empty_cleaning_and_preserves_declared_group(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
         intent = self.intent('analysis', [], limit=None, cleaning=None)
         card = self.propose(intent, distribution={'groups':['observations.cohort'], 'metrics':['count','metric_1']})
         self.assertEqual(card['status'],'needs_context')
@@ -193,7 +232,7 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertIn('统计指标',blocked.json()['error'])
         options['metrics'] = ['sum|observations.value']
         result = self.result(self.confirm(self.post(QUERIES,body)['flow']))['result']
-        self.assertCountEqual(result['rows'],[['A',3,6.0],['B',1,4.0]])
+        self.assertCountEqual(result['rows'],[['A',5,17.0]])
 
     def test_existing_candidate_with_empty_options_is_rechecked(self):
         intent = self.intent('analysis', [], limit=None, cleaning=None,
@@ -253,3 +292,59 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(blocked.status_code,409)
         self.assertIn('输入框选定',blocked.text)
         self.assertFalse(self.e.store.list('job'))
+
+    def test_reviewed_definition_pending_grade_allows_only_grouped_product(self):
+        from tests.integration.test_resource_permissions import PermissionsTest
+        from management.catalog.grading import refresh
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+        store=self.m.store
+        field=next(f for f in refresh(store) if f['meta']['field']=='cohort')
+        store.save('data_grade',field['id'],{**field,'level':4,'review':True},field['version'],'system','复核')
+        member,user=PermissionsTest.login(self,4)
+        intent=self.intent('analysis',[],analysis={'groups':['observations.cohort'],'measures':[]})
+        card=self.propose(intent,distribution={'groups':['observations.cohort'],'metrics':['count']})
+        current=next(c for c in member.get(BASE).json()['candidates'] if c['id']==card['id'])
+        self.assertTrue(current['sandbox_only'])
+        r=member.post(BASE+'/'+card['id']+'/run',json={'expected_version':card['version'],'confirmed':True})
+        self.assertEqual(r.status_code,200,r.text[:180])
+        flow=r.json()['flow']
+        job=self.e.run(self.e.store.require('job',flow['job_id']))
+        self.assertEqual(job['state'],'success',job.get('error'))
+        path=QUERIES+'/'+flow['id']
+        member.get(path)
+        result=member.post(path+'/result',json={}).json()
+        self.assertTrue(result['sandbox_result'])
+        self.assertTrue(result['can_process'])
+        options=member.post(path+'/analysis/options',json={'delivery_id':result['delivery_id']})
+        self.assertEqual(options.status_code,200,options.text[:120])
+        self.assertEqual(options.json()['rows'],1)
+        self.assertEqual(result['result']['rows'],[['A',5]])
+        self.assertFalse(result['can_download'])
+
+    def test_unusable_fields_remove_dependencies_and_block_old_links(self):
+        from tests.integration.test_resource_permissions import PermissionsTest
+        member,user=PermissionsTest.login(self,4)
+        card=self.propose(self.intent('analysis',[],analysis={'groups':['observations.cohort'],'measures':[]}),
+                          distribution={'groups':['observations.cohort'],'metrics':['count']})
+        catalog='/api/portal/catalog?include_relations=true'
+        table=member.get(catalog).json()['tables'][0]
+        fields={f['name']:f['id'] for f in table['fields']}
+        path=BASE+'/'+card['id']+'/draft?expected_version='+str(card['version'])
+        def deny(key):
+            self.post('/api/portal/permissions/rule',dict(resource=key,subject='user:'+user['id'],
+                mode='deny',actions=['overview'],reason='排除无使用权限的字段'))
+        deny(fields['observed_at'])
+        draft=member.get(path)
+        self.assertEqual(draft.status_code,200,draft.text[:150])
+        self.assertNotIn('observations.observed_at',draft.text)
+        self.assertIn('observations.cohort',draft.text)
+        deny(fields['cohort'])
+        self.assertNotIn(card['id'],member.get(BASE).text)
+        self.assertEqual(member.get(path).status_code,403)
+        self.assertEqual([f['name'] for f in member.get(catalog).json()['tables'][0]['fields']],['value'])
+        deny(fields['value'])
+        self.assertEqual(member.get(catalog).json()['tables'],[])
+        self.assertFalse(member.get('/api/portal/services').json()['capabilities'])

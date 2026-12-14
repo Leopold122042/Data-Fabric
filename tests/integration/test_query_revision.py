@@ -97,6 +97,10 @@ class QueryRevisionTest(unittest.TestCase):
         self.assertEqual(self.post(path+'/result',{})['delivery_id'],original['delivery_id'])
 
     def test_statistical_revision_checks_fields_and_delivers_selected_metrics(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES (?,?,'2026-01-05')",[('A',2.5)]*3+[('B',4)]*4)
         intent={'entity':'observations','selection':'analysis','summary':'按组汇总',
                 'outputs':[],'filters':[],'order_by':[],'limit':20,'questions':[],
                 'analysis':{'groups':['observations.cohort'],'measures':[]}}
@@ -112,9 +116,23 @@ class QueryRevisionTest(unittest.TestCase):
         invalid={**payload,'filters':[{'field':fields['value'],'op':'>','value':'无效数字'}]}
         self.assertEqual(self.client.post(path,json=invalid,headers=ADMIN).status_code,422)
         revision=self.post(path,payload)['flow']
-        result=self.execute(revision)['result']
+        delivery=self.execute(revision)
+        self.assertTrue(delivery['is_aggregate'])
+        result=delivery['result']
+        url=ROOT+'/'+revision['id']+'/analysis/'
+        body={'delivery_id':delivery['delivery_id']}
+        self.assertEqual(self.post(url+'options',body)['rows'],2)
+        plan=self.post(url+'plan',{**body,'steps':[{'input':0,'op':'chart','fields':['cohort','count']}]})
+        run=self.post(url+'run',{**body,**plan,'confirmed':True})
+        self.assertEqual(run['records'][0]['preview'],result['rows'])
+        row=next(f for f in self.post('/api/portal/data-access/center',{})['fields'] if f['meta']['field']=='value')
+        self.post('/api/portal/data-access/change',{'id':row['id'],'level':5,'version':row['version'],'note':'受控汇总'})
+        admin={'id':'demo-platform','role':'platform','level':5,'enabled':True}
+        with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
+            self.assertEqual(self.post(url+'options',body)['columns'],result['columns'])
+        self.assertEqual(self.client.post(url+'options',json=body,headers=ADMIN).status_code,403)
         self.assertEqual(result['columns'],['cohort','count','metric_1'])
-        self.assertEqual(result['rows'],[['A',2,2.5],['B',1,4.0]])
+        self.assertEqual(result['rows'],[['A',5,2.5],['B',5,4.0]])
 
     def test_registered_service_revision_uses_declared_parameters_and_outputs(self):
         from management.catalog.openalex import SEARCH

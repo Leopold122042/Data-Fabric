@@ -297,5 +297,5 @@ def result_summary(flow, result):
     else:
         counts = Counter(tuple(row[index] for index in indices) for row in result['rows'])
         label = '行数'
-    return {'columns':[*config['groups'],label], 'rows':[[*values,count] for values,count in counts.items()],
-            'note':'汇总基于本次按当前账户权限交付的完整明细。'}
+    return {'columns':[*config['groups'],label], 'rows':[[*values,count] for values,count in counts.items() if count>=5],
+            'note':'按完整交付明细汇总，少于 5 的分组已隐藏。'}

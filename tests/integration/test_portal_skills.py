@@ -45,6 +45,8 @@ class PortalSkillsTest(unittest.TestCase):
         return self.post(url+'/result',{})
 
     def test_automatic_research_visualization_waits_for_confirmation(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES (?,?,'2026-01-05')",[('A',2)]*2+[('B',4)]*4)
         self.assertEqual([item['id'] for item in self.get('/skills')['skills']],
                          ['analysis-flow','dataset-quality','data-quality','scientific-visualization','xlsx'])
         intent = {'entity':'observations','selection':'analysis','summary':'按组统计',
@@ -58,9 +60,9 @@ class PortalSkillsTest(unittest.TestCase):
         self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
         self.assertNotIn('job_id',flow)
         result = self.execute(flow)
-        self.assertEqual(result['result']['rows'],[['A',3,2],['B',1,4]])
+        self.assertEqual(result['result']['rows'],[['A',5,2],['B',5,4]])
         chart = next(item for item in result['skill_report']['charts'] if item['column']=='metric_1')
-        self.assertEqual(sum(bucket['count'] for bucket in chart['bins']),2)
+        self.assertEqual([bucket['count'] for bucket in chart['bins']],[2,4])
 
     def test_skillhub_dashboard_download_and_qr_follow_delivery_permissions(self):
         from fastapi.testclient import TestClient
@@ -81,7 +83,7 @@ class PortalSkillsTest(unittest.TestCase):
             item, = [item for item in self.get('/skills')['skills'] if item['id']==skill_id]
             self.assertEqual(item['source'], {'coordinate':f'@{namespace}/{skill_id}', 'version':'1.0.0'})
             with closing(sqlite3.connect(self.data/'his.db')) as db:
-                db.execute('INSERT INTO observations VALUES (?, ?, ?)', ('</script><script>bad()</script>', 8, '2026-01-06'))
+                db.executemany('INSERT INTO observations VALUES (?, ?, ?)', [('</script><script>bad()</script>', 8, '2026-01-06')]*5)
                 db.commit()
             intent = {'entity':'observations','selection':'analysis','summary':'按组统计',
                       'outputs':[],'filters':[],'order_by':[],'limit':20,'questions':[],
@@ -127,17 +129,17 @@ class PortalSkillsTest(unittest.TestCase):
         self.assertEqual(flow['skill_summary'],{'groups':['cohort'],'distinct_field':None})
         result = self.execute(flow)
         self.assertCountEqual(result['result']['rows'],[['A',1],['A',2],['A',3]])
-        self.assertEqual(result['skill_summary']['rows'],[['A',3]])
+        self.assertEqual(result['skill_summary']['rows'],[])
         report = result['skill_report']
         value = next(field for field in report['profile'] if field['column']=='value')
         self.assertEqual((value['missing'],value['distinct'],value['min'],value['max']),(0,3,1,3))
-        self.assertEqual(sum(item['count'] for item in report['charts'][0]['bins']),3)
+        self.assertFalse(report['charts'])
         url = ROOT+'/queries/'+flow['id']+'/download'
         response = self.client.get(url,params={'delivery_id':result['delivery_id']},headers=PLATFORM)
         self.assertEqual(response.status_code,200)
         workbook = load_workbook(BytesIO(response.content))
-        self.assertEqual(list(workbook['分组汇总'].values)[2],('A',3))
-        self.assertEqual(len(workbook['数值分布']._charts),1)
+        self.assertEqual(len(list(workbook['分组汇总'].values)),2)
+        self.assertFalse(workbook['数值分布']._charts)
         self.assertEqual(workbook['数据体检']['B3'].value,0)
         self.assertIn(('Skill 版本',1),list(workbook['取数说明'].values))
         workbook.close()
@@ -168,9 +170,7 @@ class PortalSkillsTest(unittest.TestCase):
         delivery = self.execute(flow)
         self.assertEqual(delivery['result']['rows'],[['Publication fixture',7]])
         self.assertEqual(delivery['skill_report']['skill_version'],1)
-        chart, = delivery['skill_report']['charts']
-        self.assertEqual(chart['column'],'cited_by_count')
-        self.assertEqual(sum(bucket['count'] for bucket in chart['bins']),1)
+        self.assertFalse(delivery['skill_report']['charts'])
         self.assertTrue(delivery['can_download'])
         self.assertTrue(delivery['can_qr_download'])
         self.assertFalse(delivery['can_share'])
@@ -200,7 +200,7 @@ class PortalSkillsTest(unittest.TestCase):
         with closing(load_workbook(BytesIO(scanned.content))) as workbook:
             self.assertEqual(list(workbook.active.values)[1],('Publication fixture',7))
             self.assertIn('数据体检',workbook.sheetnames)
-            self.assertEqual(len(workbook['数值分布']._charts),1)
+            self.assertFalse(workbook['数值分布']._charts)
             self.assertIn(('Skill 版本',1),list(workbook['取数说明'].values))
 
     def test_old_skills_are_hidden_and_history_still_loads(self):

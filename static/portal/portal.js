@@ -1,5 +1,6 @@
-import {research} from '/static/portal/research.js?v=8';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=5';
+import {arrangeTools} from './processing.js?v=0.1.1291';
+import {research} from '/static/portal/research.js?v=0.1.1291';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.133';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -24,10 +25,7 @@ const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valu
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
 async function api(path,body,signal){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok){
  if(response.status===403&&currentAccess()?.principal?.level<5){
-  const sql=$('#sql-editor')?.value;
-  const context={apply:true,operation:result.operation,actions:result.operations?[...new Set(['discover','overview',...result.operations])]:undefined,resources:result.resources||[],flow:flow?.id||new URL(location.href).searchParams.get('flow'),
-   sql:Boolean(sql||flow?.query_mode==='professional'),draft:sql||$('#question')?.value||''};
-  import('./permissions.js?v=1').then(m=>m.permissions(context));
+  toast(result.error||result.detail||'数据使用范围已变化，请刷新后重试。',true);
  }
  throw Error(result.error||result.detail||'请求未完成');
 }return result;}
@@ -179,7 +177,7 @@ async function home(gen){
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
  fieldChangeController = new AbortController();
- button('my-permissions',async()=> (await import('./permissions.js?v=1')).permissions());
+ button('my-permissions',async()=> (await import('./permissions.js?v=0.1.1291')).permissions());
  button('home-grants',()=>accessDialog({api,esc}));
  refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
 }
@@ -211,7 +209,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  const candidate=datasetDraft.candidate;
  const voiceControls=enabled?`<button class="button small voice-button" id="voice-input" type="button" data-press-feedback aria-pressed="false" aria-describedby="voice-status" title="使用浏览器识别语音">${icon('mic')}<span class="qj-hover-label">语音输入</span></button>
   <button class="voice-dictation" id="voice-dictation" type="button" data-press-feedback><span class="qj-hover-label">系统听写</span></button>`:'';
- $('#main').innerHTML=heading('自然语言查询','描述想要的结果，数据助手会安排查询和服务步骤。','','Natural language')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
+ $('#main').innerHTML=heading('自然语言查询','描述要查的数据，确认后取数。结果可以继续加工。','','Natural language')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
   <form id="ask-form" class="composer">
    ${candidate?`<div class="notice operation-summary"><strong>${esc(candidate.name)}</strong>
     ${candidate.gap?`<p>${esc(candidate.gap)}</p>`:''}
@@ -222,22 +220,12 @@ function ask(initial='',initialService='',datasetDraft={}){
    <div id="template-options" hidden></div>
    <div class="composer-options">
     <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status">仅向模型发送需求文字和当前可见目录元数据。</small></div>
-    ${enabled?`${candidate?'':`<div class="query-service-picker">
-     <label for="query-service">数据服务</label>
-     <select id="query-service" aria-describedby="query-service-status" disabled><option value="">正在读取服务…</option></select>
-     <button class="button small query-service-template" id="query-service-template" type="button" data-press-feedback title="用所选服务的模板替换查询内容" hidden><span class="qj-hover-label">使用模板</span></button>
-    </div>`}<div class="query-service-picker">
-     <label for="query-skill">Skill</label>
-     <select id="query-skill" aria-describedby="query-skill-status" disabled>
-      <option value="auto">自动选择</option><option value="none">普通查询</option>
-     </select>
-     <small id="query-skill-status" role="status">加载可用 Skill…</small>
-    </div><div id="dataset-parameters" class="dataset-parameters" hidden></div>
+    ${enabled?`${initialService?'<div hidden><select id="query-service"></select><button type="button" id="query-service-template"></button></div>':''}<div id="dataset-parameters" class="dataset-parameters" hidden></div>
     <small id="query-service-hint" class="query-service-hint" role="status" hidden></small>
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
    <div class="composer-foot"><small>${enabled?'Enter 换行 · Ctrl / ⌘ + Enter 提交':'当前身份不能新建查询，可返回总览查看已有记录。'}</small>
-    <div class="composer-actions"><button type="button" id="make-product" class="button small">加工产品</button><button type="button" id="source-calc" class="button small">源端计算</button>${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
+    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
    <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
@@ -267,44 +255,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  let selectedService=initialService,toolsById=new Map();
  let insertedTemplate='',freeText=null,providerConfigured=false;
  let parameterService='';
- const skillSelect=$('#query-skill'),skillStatus=$('#query-skill-status');
- const skillChoice=datasetDraft.skill||(candidate?'none':'auto'),skillTrial=datasetDraft.skillTrial===true;
- let skillsLoading=enabled,skillsReady=false,skillOptions=new Map();
- function updateSkill(){
-  if(!skillSelect)return;
-  skillSelect.disabled=!skillsReady||skillTrial;
-  if(skillSelect.value.startsWith('product:')){skillStatus.textContent='按选定加工步骤匹配可用的产品方案，确认后执行。';return}
-  const selected=skillOptions.get(skillSelect.value);
-  skillStatus.textContent=selected
-   ?(skillTrial?'试运行 · ':'')+'v'+selected.version+' · '+selected.description
-   :skillTrial?'所选草稿已变化，请在数据服务重新开始试运行。'
-   :skillsReady?'':'目前只能使用普通查询。';
- }
- if(enabled){
-  skillSelect.onchange=updateSkill;
-  api('/api/portal/skills').then(data=>{
-   if(generation!==routeGeneration)return;
-   skillOptions=new Map(data.skills.map(item=>[item.id,skillTrial&&item.id===skillChoice?item.draft:item]).filter(([,item])=>item));
-   for(const [id,item] of skillOptions)skillSelect.add(new Option(item.name,id));
-   if(!skillTrial&&!candidate)fetch('/api/portal/resident/product-skills',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.ok?r.json():{}).then(items=>{
-    if(generation!==routeGeneration)return;
-    const group=document.createElement('optgroup');group.label='产品加工';
-    for(const [k,v] of Object.entries(items))group.append(new Option(v,'product:'+k));
-    skillSelect.append(group)
-   }).catch(()=>{});
-   if(skillTrial&&!skillOptions.has(skillChoice))return;
-   skillSelect.value=skillOptions.has(skillChoice)||skillChoice==='none'?skillChoice:'auto';
-   skillsReady=true;
-  }).catch(()=>{
-   if(generation!==routeGeneration)return;
-   skillSelect.value='none';
-  }).finally(()=>{
-   if(generation!==routeGeneration)return;
-   skillsLoading=false;
-   updateSkill();
-   updateSubmission();
-  });
- }
+ const skillTrial=datasetDraft.skillTrial===true,skillsReady=Boolean(skillTrial&&datasetDraft.skill);
  const parametersByService=new Map(initialService?[[initialService,datasetDraft.parameters||{}]]:[]);
  const currentTool=()=>toolsById.get(selectedService);
  const isDatasetTool=()=>currentTool()?.dataset_service===true;
@@ -312,7 +263,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  const updateSubmission=()=>{
   providerSelect.disabled=!enabled||!providerConfigured;
   const fixedCandidate=candidate&&editor.isCurrent()&&!editor.manual()&&!candidateManual;
-  submit.disabled=!enabled||skillsLoading||(skillTrial&&!skillsReady)
+  submit.disabled=!enabled||(skillTrial&&!skillsReady)
     ||(!fixedCandidate&&!isDatasetTool()&&!providerConfigured);
  };
  if(candidate)$('#ask-form').addEventListener('input',updateSubmission);
@@ -404,15 +355,12 @@ function ask(initial='',initialService='',datasetDraft={}){
  }
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
- const makeProduct=async()=>{const {openProducts}=await import('./weave.js?v=2');await openProducts(question.value.trim(),'products',skillSelect?.value.split(':')[1]||'')};
- $('#make-product').onclick=makeProduct;
- $('#source-calc').onclick=async()=>{const {launch}=await import('/static/shared/resident.js?v=1');launch(false,question.value.trim())};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
   const text=question.value.trim(),provider=providerSelect.value,fixed=isDatasetTool();
   const editedCandidate=candidate?(candidateManual||!editor.isCurrent()||editor.manual()):false;
-  if(!enabled||!text||skillsLoading||(!fixed&&(!candidate||editedCandidate)&&!providerConfigured))return;
+  if(!enabled||!text||(!fixed&&(!candidate||editedCandidate)&&!providerConfigured))return;
   if(skillTrial&&!skillsReady){
    showServiceStatus('当前无法读取所选草稿，请从数据服务重新关联。');
    return;
@@ -420,15 +368,6 @@ function ask(initial='',initialService='',datasetDraft={}){
   if(selectedService&&!toolsById.has(selectedService)){
    showServiceStatus(serviceSelect.disabled?'正在核对所选服务，请稍候。':'原选服务当前不可调用，请重新选择。');
    return;
-  }
-  if(skillSelect?.value.startsWith('product:')){
-   if(selectedService){showServiceStatus('产品加工独立选择输入来源，请先切换到自动选择数据服务。');return}
-   makeProduct();return;
-  }
-  if(!selectedService&&!candidate&&!skillTrial&&(!skillSelect||skillSelect.value==='auto')&&
-    /澄川|city_health|空气质量|空气污染|污染物|气象|PM2[.]?5|门诊负荷|公共健康|呼吸系统就诊|八张表/i.test(text)&&
-    /预测|关联分析|周报|质量报告|科研数据集|数据治理|数据产品|融合/.test(text)){
-    makeProduct();return;
   }
   const capabilityTokens=['【数据范围】','【所需字段】','【字段和规则】','【维度】','【指标及计算方式】'];
   const missing=fixed?[]:[...missingFields(currentTool()),...capabilityTokens.filter(token=>text.includes(token))];
@@ -450,7 +389,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     const response=await api('/api/portal/queries',{text,...parameters,
      ...(candidate?{candidate:{id:candidate.id,version:candidate.version,
       options:editor.isCurrent()?editor.parameters():candidateDraft||{},manual:editedCandidate}}:{}),
-     skill:skillsReady?skillSelect.value:'none',...(skillTrial?{skill_trial:true}:{}),
+     skill:skillsReady?datasetDraft.skill:'none',...(skillTrial?{skill_trial:true}:{}),
      ...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
     if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
     go('ask',response.flow.id);
@@ -563,13 +502,13 @@ function operationSummary(f){
   const base=shape.tables.find(table=>table.id===shape.calculation.table);
   return path+`<div class="notice operation-summary"><strong>组合统计计划</strong>
    <ol><li>从 ${esc(base?.name||'基础表')} 取数，${esc(conditions||'使用可访问的整表范围')}。</li>
-    <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。</li>
+    <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。有效样本或去重计数不足 5 的分组不交付。</li>
     <li>交付${esc(candidateLabels?.count||'基础记录数')}${metrics.length?'、'+esc(metrics.join('、')):''}。${groups.length?'最多返回 '+shape.max_rows+' 组。':''}</li></ol></div>`;
  }
  if(calculation){
   const scope=['diabetes_count','doris_people_count'].includes(shape.calculation.kind)?cohortLabels[shape.filters[0]?.value]:conditions;
   const minimum=f.draft?.execution_constraints?.min_group_size ?? 0;
-  return path+`<div class="notice operation-summary"><strong>统计方式 · ${esc(calculation)}</strong><p>${esc(scope||'整张表')}</p><p>${minimum===0?'本次交付实际'+esc(calculation)+'。':`本次交付一个汇总值。少于 ${minimum} 时隐藏具体数量。`}</p></div>`;
+  return path+`<div class="notice operation-summary"><strong>统计方式 · ${esc(calculation)}</strong><p>${esc(scope||'整张表')}</p><p>${minimum===0?'本次交付实际'+esc(calculation)+'。':`按有效样本统计，每组少于 ${minimum} 时隐藏具体数量。`}</p></div>`;
  }
  const order=shape.order_by?.map(x=>`${label(x.field)}${x.direction==='desc'?'降序':'升序'}`).join('、');
  const distinct=shape.distinct?'<p>按结果表的全部列比较，完全相同的行只保留一条。</p>':'';
@@ -799,7 +738,7 @@ function renderFlow(){
    const context={apply:true,sql:f.query_mode==='professional',draft:f.query_draft&&f.query_mode==='professional'?f.query_draft:f.request_text||'',
      flow:f.state==='attention'||f.state==='awaiting_chain_confirmation'?null:f.id,
      resources:(f.resources||[]).filter(r=>r.kind==='field').map(r=>r.id)};
-   return (await import('./permissions.js?v=1')).permissions(context);
+   return (await import('./permissions.js?v=0.1.1291')).permissions(context);
   });
  }
  if(assistantService)host.insertAdjacentHTML('beforebegin',serviceQueryConditions(f));
@@ -985,7 +924,7 @@ async function readResult(gen,expectedDelivery=null){
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
-  $('#flow-content').innerHTML=result.overview?'<p>已按本次数据等级生成受控总览。</p>':result.data_read?.mode==='fallback'
+  $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.can_research?'<p>查询已完成，可进一步分析。</p>':'<p>已生成受控总览。</p>'):result.data_read?.mode==='fallback'
    ?'<p>实时来源暂不可用，已按本次条件交付上一版结果。</p>'
    :result.result?.notice==='完整数据集'
    ?'<p>已完成查询。以下是本次授权范围内的完整匹配结果。</p>'
@@ -1192,7 +1131,7 @@ function renderSkillReport(report, label, canDownloadCode) {
   ${charts ? `<section class="panel result-panel" aria-labelledby="skill-chart-title">
    <div class="result-head"><div><h2 id="skill-chart-title">${grouped?'分组图表':'数值分布'}</h2><small>${esc(scope)} ${grouped?'横条显示各组的指标值。':'横条表示区间内的记录数。'}</small></div>
    ${canDownloadCode?downloadCodeButton('skill-chart-code'):''}</div>
-   ${figures || '<p class="empty">本次结果没有可绘图的纯数值字段。</p>'}
+   ${figures || '<p class="empty">暂无可展示的数值分布。每个区间至少需要 5 条有效记录。</p>'}
   </section>` : ''}`;
 }
 
@@ -1211,13 +1150,13 @@ function renderJoinCoverage(coverage){
 function renderResult(){
  const view=delivery,activeFlow=flow;
  const analyze=async()=>{
-  if(view.overview||view.grading?.level>=3){
+  if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
    return research({api,esc,analysis:true,source:{flow:currentFlowId,delivery:currentDeliveryId}});
   }
-  const {openAnalysis}=await import('./analysis.js?v=0.1.125');
+  const {workspace}=await import('./processing.js?v=0.1.1291');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
-  await openAnalysis((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow.skill?.id==='analysis-flow'?activeFlow.request_text:'');
+  await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow);
  };
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
  if(view.overview)return overview({host:$('#results'),delivery,flow,api,esc,research,analyze});
@@ -1269,7 +1208,7 @@ function renderResult(){
  const datasetSource=checkedScope||(Array.isArray(dataset?.sources)?dataset.sources.join('、'):'');
  const datasetDetails=dataset?[dataset.grain&&'数据粒度 '+dataset.grain,datasetSource&&'数据来源 '+datasetSource].filter(Boolean):[];
  const emptyScope=checkedScope?`已查询「${checkedScope}」。`:'已完成查询。';
- const restrictedGroups=(aggregateService||result.calculation==='analysis')&&
+ const restrictedGroups=!!result.minimum_group||(aggregateService||result.calculation==='analysis')&&
   Number(flow.draft?.execution_constraints?.min_group_size||0)>0;
  const skipped=service&&original.length&&!result.suppressed
   ?assistantEvidence(flow).filter(step=>step.status==='skipped')
@@ -1313,15 +1252,15 @@ function renderResult(){
    ${summary.rows.length?`<details class="details" open><summary>查看分组</summary><div class="table-scroll"><table class="result-table">
     <thead><tr>${summary.columns.map(c=>`<th>${esc(resultLabel(c))}</th>`).join('')}</tr></thead>
     <tbody>${summary.rows.map(row=>`<tr>${row.map(value=>`<td>${esc(value??'—')}</td>`).join('')}</tr>`).join('')}</tbody>
-   </table></div></details>`:'<p class="empty">没有符合筛选条件的记录。</p>'}</section>`:'';
+   </table></div></details>`:'<p class="empty">没有可交付的分组。</p>'}</section>`:'';
  $('#results').innerHTML=`<section class="panel result-panel">
-  <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small></div>
+  <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small>${result.minimum_group?'<small>'+(delivery.sandbox_result?'沙箱统计 · ':'')+'每组至少 '+esc(result.minimum_group)+' 个有效样本，未达门槛的分组不显示。</small>':''}</div>
    <div class="result-tools">${delivery.grading?`<span class="dg-tag dg-${delivery.grading.level}">L${delivery.grading.level} · ${esc(delivery.grading.label)}</span>`:''}${delivery.can_download&&delivery.grading?.channels.token?'<button id="read-token" class="button small">读取令牌</button>':''}${delivery.grading?'<button id="apply-special" class="button small">申请专项使用</button>':''}<input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_research&&delivery.grading?.channels.sandbox?'<button id="research-create" class="button small">加入科研沙箱</button>':''}
+    ${delivery.can_research&&delivery.grading?.channels.sandbox?'<button id="research-create" class="button small">加入数据沙箱</button>':''}
     <button id="open-analysis" class="button small">复杂分析</button>
     <button id="open-result-cleaning"   type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
     <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
@@ -1333,7 +1272,7 @@ function renderResult(){
     <p>${esc(delivery.data_read.reason)}</p></div>`
    :delivery.data_read?.mode==='live'?`<p class="result-sources">实时读取 · ${esc(date(delivery.data_read.read_at))}</p>`:''}
   ${delivery.can_compare_previous?'<div class="result-sources"><button id="compare-previous-result" type="button" class="button small">对比上一版</button><div id="previous-result" aria-live="polite"></div></div>':''}
-  <p id="dataset-quality-note" class="result-sources" role="status" ${hasQuality?'hidden':''}>${hasQuality?'':esc(qualityReason)}</p>
+  <p id="dataset-quality-note" class="result-sources" role="status" ${hasQuality||view.is_aggregate?'hidden':''}>${hasQuality?'':esc(qualityReason)}</p>
   ${flow.skill?.id==='xlsx'&&!canDownloadCode?'<p class="result-sources">下载工作簿需要本次结果的导出权限。</p>':''}
   ${datasetDetails.length?`<div class="result-sources">${datasetDetails.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
   ${reports.length?`<div class="result-sources"><strong>本次交付结果的质量检查</strong>${reports.map(line=>`<p>${esc(line)}</p>`).join('')}</div>`:''}
@@ -1431,7 +1370,7 @@ function renderResult(){
   paint();
  });
  paint();
- if(result.suppressed&&canRecount){
+ if(result.suppressed&&canRecount&&Number(flow.draft?.execution_constraints?.min_group_size)<5){
   $('#empty-result').insertAdjacentHTML('afterend','<div class="actions"><button class="button small" id="recount">按最新规则重新统计</button></div>');
   button('recount',async()=>{
    const response=await queryAction(flow.id,'recount',{expected_version:flow.version});
@@ -1506,7 +1445,9 @@ function renderResult(){
  };
  if(hasQuality&&flow.skill?.id==='dataset-quality')void buildQuality().catch(()=>{});
  button('open-analysis',analyze);
- if(flow.skill?.id==='analysis-flow'&&$('#open-analysis')&&!sessionStorage.getItem('analysis-open-'+currentDeliveryId)){
+ arrangeTools($('#results'),view,activeFlow);
+
+ if(delivery.can_process!==false&&flow.skill?.id==='analysis-flow'&&$('#open-analysis')&&!sessionStorage.getItem('analysis-open-'+currentDeliveryId)){
   sessionStorage.setItem('analysis-open-'+currentDeliveryId,'1');
   setTimeout(()=>{if(delivery?.delivery_id===currentDeliveryId)$('#open-analysis')?.click();},0);
  }
@@ -1547,7 +1488,7 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=1')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=0.1.1291')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
 }
@@ -1605,7 +1546,7 @@ function renderBuilder() {
   const groupTitle = tables.length > 1 ? `<h3 class="fields-from">${esc(table.label || table.name)}${code}</h3>` : '';
   const choices = table.fields.map(f => `<label class="field-check">
    <input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id) ? 'checked' : ''}>
-   <span>${esc(f.label)}<small>${esc(f.name)} · L${f.grade||3} ${(f.grade||3)>=5?'专项授权':(f.grade||3)>=3?'受控使用':'可查看'}</small></span></label>`).join('');
+   <span>${esc(f.label)}<small>${esc(f.name)} · L${f.grade||3} ${f.permissions?.includes('view')?'可查看':f.permissions?.includes('sandbox')?'沙箱使用':'需授权'}</small></span></label>`).join('');
   return `${groupTitle}<div class="field-grid">${choices}</div>`;
  }).join('');
  host.innerHTML = `

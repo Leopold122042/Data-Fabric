@@ -104,7 +104,7 @@ class DeliveryPolicyBindingTests(unittest.TestCase):
     def test_quality_true_cannot_override_missing_data(self):
         plan, grant = self.authorized()
         result = {'columns': ['age_group', 'category', 'count'], 'rows': [['40—49岁', None, 5]]}
-        with self.assertRaisesRegex(DomainError, 'quality'):
+        with self.assertRaisesRegex(DomainError, '输出字段完整率'):
             self.e.delivery.create(result, plan, grant['id'], 'demo-platform', 'RUN-quality', quality=True)
         self.assertEqual(self.e.store.list('delivery'), [])
 

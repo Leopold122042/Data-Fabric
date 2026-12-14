@@ -1213,7 +1213,9 @@ def create_router(runtime,identity):
                 flags.update(download=True,sandbox=True,token=True,qr=True)
         if plan.get('output_mode')!='aggregate' and 'view' not in rights:
             grade['restricted']=True
-        if grade['restricted']:
+        from management.catalog.grading import grouped_product
+        sandbox_result=grade['restricted'] and grouped_product(runtime,plan,grade,rights)
+        if grade['restricted'] and not sandbox_result:
             raw=delivery['result']
             if grade['level']==5:
                 from execution.source_count import recipe
@@ -1221,21 +1223,30 @@ def create_router(runtime,identity):
                     grade['source_count']=bool(recipe(runtime,plan))
                 except DomainError:
                     grade['source_count']=False
-            eligible=(flags['sandbox'] and grade['level']<5 and flow.get('created_by')==user['id']
+            eligible=(flags['sandbox'] and 'compute' in rights and grade['level']<5 and flow.get('created_by')==user['id']
                       and dataset_quality_reason(plan,raw,{**user,'level':max(2,level_for(user))}) is None)
             summary={'fields':raw['columns'],'rows':None,'completeness':None}
             definitions=(plan.get('output_policy') or {}).get('columns') or {}
             summary['schema']=[{'name':key,'type':definitions.get(key,{}).get('type','unknown'),
                                 'missing':sum(row[i] is None or row[i]=='' for row in raw['rows'])
-                                    if grade['level']<5 and level_for(user)>=2 else None}
+                                    if grade['level']<5 and 'view' in rights else None}
                                for i,key in enumerate(raw['columns'])]
             if grade['level']<5:
                 cells=[v for row in raw['rows'] for v in row]
                 summary.update(rows=len(raw['rows']),completeness=round(100*sum(v is not None and v!='' for v in cells)/len(cells),1) if cells else None)
-            if level_for(user)<2:
+            if level_for(user)<2 or 'view' not in rights:
                 summary['completeness']=None
-            if grade['level']<=3 and 'mask' in rights:
+            if len(raw['rows'])<max(5,grant['min_group_size']):
+                summary.update(rows=None,completeness=None)
+                for col in summary['schema']:col['missing']=None
+                eligible=False
+                summary['notice']='有效记录不足最小分组要求，已隐藏数量和样例。'
+            elif grade['level']<=4 and 'mask' in rights:
                 summary['preview']=[['—' if v is None else '•••' for v in row] for row in raw['rows'][:3]]
+            from platform_core.resource_acl import delivery_access
+            summary['access']=delivery_access(runtime,user,plan,grade,eligible,
+                (delivery['receipt'].get('data_read') or {}).get('mode')=='metadata_only',
+                len(raw['rows'])<max(5,grant['min_group_size']))
             return {'flow':flow,'delivery_id':delivery['id'],'grading':grade,'overview':summary,
                     'result':{'columns':[],'rows':[],'suppressed':True},'can_research':eligible,
                     'can_download':False,'can_share':False,'can_qr_download':False,
@@ -1253,7 +1264,7 @@ def create_router(runtime,identity):
         permissions['can_qr_download']=(permissions['can_download']
                                        or account_qr_download_allowed(runtime,plan,grant,user))
         if flow.get('dataset_service'):permissions['can_share']=False
-        if not flags['download'] or 'download' not in rights:
+        if sandbox_result or not flags['download'] or 'download' not in rights:
             permissions.update(can_download=False,can_share=False,can_qr_download=False)
         if not flags['qr']:
             permissions.update(can_share=False,can_qr_download=False)
@@ -1262,6 +1273,8 @@ def create_router(runtime,identity):
         from execution.skill_report import build_skill_report
         result=project_result(delivery['result'],user,grant.get('min_group_size',5),authorized=True,
                               calculation=plan.get('execution_policy',{}).get('calculation'))
+        if plan['output_mode']=='aggregate':
+            result={**result,'minimum_group':grant['min_group_size']}
         quality_reason=dataset_quality_reason(plan,result,user)
         summary=result_summary(flow,result)
         report=build_skill_report(flow,result,user)
@@ -1274,9 +1287,13 @@ def create_router(runtime,identity):
                 coverage = {**coverage, 'source_label':source.get('name') or coverage['source_id']}
         return {'flow':flow,'delivery_id':delivery['id'],
                 'grading':grade,
+                'is_aggregate':plan.get('output_mode')=='aggregate','sandbox_result':sandbox_result,
+                'can_process':flags['sandbox'] and 'compute' in rights and not result.get('suppressed')
+                    and bool(result['rows']) and (plan.get('output_mode')=='aggregate' or
+                    grade['level']<3 or len(result['rows'])>=5),
                 'image_columns':list(image_columns(runtime,plan)) if level_for(user)==5 else [],
                 **permissions,
-                'can_clean':can_clean(plan,result,user), 'can_research':flags['sandbox'] and dataset_quality_reason(plan,result,{**user,'level':max(2,level_for(user))}) is None,
+                'can_clean':can_clean(plan,result,user), 'can_research':flags['sandbox'] and len(result.get('rows',[]))>=5 and dataset_quality_reason(plan,result,{**user,'level':max(2,level_for(user))}) is None,
                 'can_build_dataset':quality_reason is None,
                 'dataset_quality_reason':quality_reason,
                 'join_coverage':coverage,

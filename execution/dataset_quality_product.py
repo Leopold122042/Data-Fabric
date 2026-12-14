@@ -41,7 +41,7 @@ def unavailable_reason(plan, result, principal):
     return None
 
 
-def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False):
+def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False, processing=False):
     from execution.result_downloads import read_active_delivery
 
     require_action(principal,'delivery.read')
@@ -49,7 +49,13 @@ def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False):
     flow=store.require('intake_flow',flow_id)
     if not can_read_management(runtime,'demand',store.require('demand',flow['demand_id']),principal):
         raise DomainError('当前账户无权读取此结果',403)
-    plan,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal,controlled=sandbox)
+    plan,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal,controlled=sandbox or processing)
+    if processing:
+        from management.catalog.grading import decide,direct,grouped_product
+        from platform_core.resource_acl import plan_rights
+        rights=plan_rights(runtime,principal,plan)
+        if not grouped_product(runtime,plan,decide(runtime,plan),rights):
+            direct(runtime,plan,principal)
     if sandbox:
         from platform_core.resource_acl import plan_rights
         plan_rights(runtime,principal,plan,'sandbox')
@@ -59,6 +65,14 @@ def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False):
             raise DomainError('该资源仅支持专项授权或已登记的源端服务',403)
     result=project_result(delivery['result'],principal,grant['min_group_size'],authorized=True,
                           calculation=(plan.get('execution_policy') or {}).get('calculation'))
+    if sandbox and plan.get('output_mode')=='aggregate':
+        raise DomainError('这份结果是汇总表，请在查询结果的「继续处理」中分析已返回的分组和指标。',409)
+    if processing and plan.get('output_mode')=='aggregate':
+        rules=(policy_for(plan) or {}).get('columns') or {}
+        if (not result.get('suppressed') and rules
+                and set(result.get('columns',[]))==set(rules)):
+            return cleaner.CleaningInput(runtime,flow,plan,delivery,result,principal)
+        raise DomainError('本次统计结果没有可授权加工的完整输出列',403)
     if not available(plan,result,{**principal,'level':2} if sandbox and level_for(principal)==1 else principal):
         raise DomainError('数据集质量检查需要当前账户有权查看的单份明细结果',403)
     return cleaner.CleaningInput(runtime,flow,plan,delivery,result,principal)

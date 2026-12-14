@@ -14,9 +14,10 @@ class AnalysisTest(unittest.TestCase):
     sample = test_grading.GradeTest.sample
 
     def test_confirmed_graph(self):
+        test_grading.GradeTest.more_rows(self)
         path, delivery, _ = self.sample()
-        self.assertTrue(delivery['can_build_dataset'] and delivery['can_research'])
-        self.assertTrue(delivery['grading']['channels']['sandbox'])
+        self.assertTrue(delivery["can_build_dataset"] and delivery["can_research"])
+        self.assertTrue(delivery["grading"]["channels"]["sandbox"])
         base = path + "/analysis/"
         body = {"delivery_id": delivery["delivery_id"]}
         options = self.post(base + "options", body)
@@ -55,9 +56,46 @@ class AnalysisTest(unittest.TestCase):
             )
             self.assertEqual(denied.status_code, 403)
 
+    def test_replay_branch_and_service(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+        path, d, _ = self.sample()
+        url = path + "/analysis/"
+
+        def post(op, **body):
+            return self.post(url + op, dict(delivery_id=d["delivery_id"], **body))
+
+        def run(parent, steps):
+            plan = post("plan", parent=parent, steps=steps)
+            return post("run", parent=parent, confirmed=True, **plan)["id"]
+
+        a = run("", [dict(input=0, op="dedup", fields=[])])
+        b = run(a, [dict(input=0, op="count", fields=["cohort"])])
+        c = run(a, [dict(input=0, op="report", fields=[])])
+        self.assertEqual(post("page", run_id=b)["rows"], 1)
+        self.assertEqual(post("page", run_id=c)["columns"][0], "字段")
+        post("save", run_id=b, name="test")
+        opts = post("options")
+        self.assertEqual(sum(i["parent"] == a for i in opts["history"]), 2)
+        again = run("", opts["services"][0]["steps"])
+        self.assertEqual(post("page", run_id=again), post("page", run_id=b))
+
+        comparison = run(
+            "",
+            [
+                dict(op="dedup", input=0, fields=[]),
+                dict(op="count", input=0, fields=["cohort"]),
+                dict(op="compare", input=1, right=2, fields=[]),
+            ],
+        )
+        self.assertEqual(post("page", run_id=comparison)["preview"][0][1:3], [6, 1])
+
     def test_invalid_graph(self):
         for step in [
             dict(op="quality", fields=[], input=1),
+            dict(op="compare", fields=[], input=0, right=1),
             dict(op="sql", fields=[], input=0),
             dict(op="ratio", fields=["x", "hidden"], input=0),
         ]:
@@ -95,7 +133,7 @@ def test_operator_contracts():
         "keywords": ["text"],
         "text_group": ["day"],
         "cohort": ["group", "day"],
-        "retention": ["group", "day"],
+        "retention": ["a", "day"],
         "lag": ["day", "a"],
         "anova": ["group", "a"],
         "drift": ["period", "a"],
@@ -115,7 +153,7 @@ def test_numerical_results():
     record = execute(dict(columns=cols, rows=rows), [dict(op="optimize", input=0, fields=cols, budget=6)])[0]
     assert [r[-1] for r in record["preview"]] == [False, True, True]
     cols = ["treatment", "post", "value"]
-    rows = [[0, 0, 1], [0, 1, 3], [1, 0, 2], [1, 1, 9]] * 2
+    rows = [[0, 0, 1], [0, 1, 3], [1, 0, 2], [1, 1, 9]] * 5
     assert (
         execute(dict(columns=cols, rows=rows), [dict(op="did", input=0, fields=cols)])[0]["preview"][0][-1]
         == 5

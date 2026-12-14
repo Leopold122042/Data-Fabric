@@ -162,7 +162,7 @@ def add_skill_sheets(workbook, report, header):
         sheet = workbook.create_sheet('分组图表' if grouped else '数值分布')
         sheet.column_dimensions['A'].width = 35
         if not report['charts']:
-            _write_cell(sheet.cell(1, 1), '本次结果没有可绘图的纯数值字段。')
+            _write_cell(sheet.cell(1, 1), '暂无可展示的数值分布。每个区间至少需要 5 条有效记录。')
         start = 1
         for distribution in report['charts']:
             name = header(distribution['column'])

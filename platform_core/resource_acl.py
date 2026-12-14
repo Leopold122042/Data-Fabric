@@ -5,22 +5,24 @@ from platform_core.storage import DomainError
 POLICY='resource_rule'
 TEMP='resource_request'
 ACTIONS={'discover':'资源发现','overview':'数据总览','view':'原交付明细','mask':'脱敏查看','compute':'统计计算',
-         'sandbox':'科研沙箱','model':'模型计算','download':'数据下载','qr':'二维码','token':'API 令牌','join':'组合查询'}
+         'sandbox':'数据沙箱','model':'模型计算','product':'汇总产品下载','download':'数据下载','qr':'二维码','token':'API 令牌','join':'组合查询'}
 ALL=set(ACTIONS)
 BASIC={'discover','overview'}
 ANALYSIS=BASIC|{'compute','sandbox','model','join','token'}
-TEMPLATES={'仅发现':['discover'],'总览':sorted(BASIC),'可用不可见':sorted(ANALYSIS),
+USE=BASIC|{'compute','sandbox','model','join'}
+TEMPLATES={'沙箱与汇总产品下载':sorted(USE|{'product'}),'沙箱使用（无明细）':sorted(USE),'查看脱敏数据':sorted(USE|{'mask'}),
+           '查看明细（不含下载）':sorted(USE|{'view'}),'仅发现':['discover'],'总览':sorted(BASIC),'可用不可见':sorted(ANALYSIS),
            '脱敏使用':sorted(ANALYSIS|{'mask'}),'完整使用':sorted(ALL)}
 state=ContextVar('resource_permissions',default=None)
 
 
 def default(level,grade):
-    if level==5 or grade==1:return ALL.copy()
-    if level==1:return set()
-    if grade==2:return ALL.copy()
-    if grade==3:return BASIC.copy() if level==2 else ANALYSIS|{'mask','qr'}
-    if grade==4:return set() if level==2 else ANALYSIS|{'qr'}
-    return {'discover'} if level>=3 else set()
+    if level not in range(1,6) or grade not in range(1,6):return set()
+    if level==5 or grade==1 or (grade==2 and level>=2):return ALL.copy()
+    if grade==5:return {'discover'} if level>=3 else set()
+    if level==4 and grade==3:return ANALYSIS|{'view','mask','qr'}
+    if level>=grade:return ANALYSIS|{'mask','qr'}
+    return USE.copy()
 
 
 def expired(entry):
@@ -45,6 +47,7 @@ class Scope:
         self.rules={}
         self.grants={}
         self.index={}
+        self.confirmed={d['id'] for d in store.list('field_definition') if d.get('status')=='confirmed'}
         grades={f['id']:f for f in catalog_rows(store)}
         sources={s['id']:s.get('name') or s['id'] for s in store.list('source')}
         objects=[o for o in store.list('object') if o.get('status')=='active']
@@ -66,7 +69,7 @@ class Scope:
             grade=row['level']
             table=self.resources[tid]
             self.resources[f['id']]=dict(id=f['id'],name=table['name']+' / '+f['name'],kind='field',
-                parent=tid,grade=grade,signature=row['signature'],review=row['review'],reason=row['reason'])
+                parent=tid,grade=grade,signature=row['signature'],review=row['review'],manual=row['manual'],reason=row['reason'])
             self.children[tid].append(f['id'])
             table['grade']=max(table['grade'],grade)
             src=self.resources[table['parent']]
@@ -99,7 +102,11 @@ class Scope:
         while self.resources[chain[-1]]['parent']:
             chain.append(self.resources[chain[-1]]['parent'])
         base=default(level,obj['grade'])
-        if obj.get('review') and obj['grade']>=3:base &= BASIC
+        if obj.get('review') and obj['grade']>=3:
+            # An automated grade disagreement must not imply a raw-view grant.
+            eligible=(obj['grade']<5 and key in self.confirmed
+                      and not obj.get('manual') and obj.get('reason')!='来源或业务语义未明确')
+            base &= USE if eligible else BASIC
         grants=set()
         denies=set()
         for rid in reversed(chain):
@@ -113,7 +120,12 @@ class Scope:
                 else:base &= BASIC
             for req in self.grants.get((rid,uid),[]):
                 if not expired(req) and self.valid(req,key):grants.update(req['actions'])
-        rights=(base|grants)-denies
+        # Resolve legacy grants at read time, without editing signed approval records.
+        effective=base|grants
+        if 'sandbox' in effective:
+            effective |= USE
+        rights=effective-denies
+        if 'download' in denies:rights.discard('product')
         return rights if 'discover' in rights else set()
 
     def valid(self,rule,key):
@@ -128,6 +140,16 @@ class Scope:
                 and (k in selected or v['parent'] in selected or self.resources[v['parent']]['parent'] in selected)}
 
     def visible(self,user,key):
+        obj=self.resources.get(key)
+        if not obj:return False
+        if obj['kind']=='source':
+            return any(self.visible(user,t) for t in self.children if self.resources[t]['parent']==key)
+        if obj['kind']=='table' and self.children.get(key):
+            return any(self.visible(user,f) for f in self.children[key])
+        rights=self.rights(user,key)
+        return BASIC<=rights and bool(rights & {'sandbox','compute','mask','view'})
+
+    def discoverable(self,user,key):
         return ('discover' in self.rights(user,key) or
                 any('discover' in self.rights(user,f) for f in self.children.get(key,[])))
 
@@ -140,7 +162,9 @@ class Missing(DomainError):
     def __init__(self,scope,user,keys,action):
         self.resources=[k for k in dict.fromkeys(keys) if scope.visible(user,k)]
         self.action=action
-        super().__init__('当前账户缺少'+ACTIONS[action]+'权限，可向管理员申请。',403)
+        super().__init__('当前资源已不在可用范围内，请刷新列表或按用途申请。' if action=='discover' else
+                         '当前数据未授权使用，请申请数据使用范围。' if action in USE-BASIC else
+                         '当前账户缺少'+ACTIONS[action]+'权限，可向管理员申请。',403)
 
 
 def plan_keys(runtime,plan):
@@ -169,13 +193,19 @@ def explicit_view(runtime,user,plan):
     scope=current(runtime)
     keys=plan_keys(runtime,plan)
     if not keys or not all('view' in scope.rights(user,k) for k in keys):return False
-    return all(any(scope.valid(rule,k) and 'view' in rule.get('actions',[]) and not expired(rule)
+    from management.catalog.grading import decide
+    if level_for(user)==4 and decide(runtime,plan)['level']<=3:return True
+    return all(has_explicit_view(scope,user,k) for k in keys)
+
+
+def has_explicit_view(scope,user,k):
+    from platform_core.access import level_for
+    return any(scope.valid(rule,k) and 'view' in rule.get('actions',[]) and not expired(rule)
                    and rule.get('mode','allow')=='allow' and not rule.get('removed')
                    for rid in lineage(scope,k)
                    for rule in [scope.rules.get((rid,'level:'+str(level_for(user)))),
                                 scope.rules.get((rid,'user:'+user['id'])),
                                 *scope.grants.get((rid,user['id']),[])] if rule)
-               for k in keys)
 
 
 def lineage(scope,key):
@@ -204,3 +234,54 @@ def plan_rights(runtime,user,plan,action=None):
             for k in keys if k in scope.resources}
     if len(tables)>1:scope.require(user,keys,'join')
     return set.intersection(*(scope.rights(user,k) for k in keys))
+
+
+def delivery_access(runtime,user,plan,grade,eligible,metadata,small):
+    """Explain only resources already in this delivery, without enlarging its scope."""
+    from platform_core.access import level_for
+    from management.catalog.grading import switches
+    from execution.result_downloads import download_permissions
+    from platform_core.residency import guard_plan
+    scope=current(runtime)
+    keys=sorted(plan_keys(runtime,plan))
+    choices=[]
+    notes=[]
+    info=dict(choices=choices,notes=notes)
+    if metadata or grade['level']==5:
+        notes.append('本次交付仅提供结构信息，普通授权不能解锁本次明细。')
+        return info
+    if not keys or level_for(user)==5 or any(k not in scope.resources or not scope.discoverable(user,k) for k in keys):
+        notes.append('本次结果无法按资源追加授权，请联系管理员核对交付范围。')
+        return info
+    rights={k:scope.rights(user,k) for k in keys}
+    channels=switches(runtime.management.store,grade['level'])
+    def add(action,effect,explicit=False):
+        ids=[k for k in keys if action not in rights[k] or (explicit and not has_explicit_view(scope,user,k))]
+        if not ids:return
+        for k in ids:
+            for rid in lineage(scope,k):
+                for subject in ('user:'+user['id'],'level:'+str(level_for(user))):
+                    rule=scope.rules.get((rid,subject))
+                    if rule and not rule.get('removed') and not expired(rule) and rule['mode']=='deny' and (
+                        action in rule['actions'] or action=='product' and 'download' in rule['actions']
+                        or action=='sandbox' and 'compute' in rule['actions']):
+                        notes.append(ACTIONS[action]+'已被明确禁止，需管理员先调整资源策略。')
+                        return
+        choices.append(dict(action=action,label=ACTIONS[action],effect=effect,resources=ids,
+                            names=[scope.resources[k]['name'] for k in ids]))
+    if plan.get('output_mode')!='aggregate':
+        composite=grade['level']>=3 and not (level_for(user)==4 and grade['level']==3)
+        add('view','允许在线查看授权明细，不包含下载。'+('组合结果需要所有参与字段明确授权。' if composite else ''),composite)
+        if not small:add('mask','仅显示掩码样例，不显示原值。')
+    if small:notes.append('未达到最小分组要求，不能通过申请取消分组保护。')
+    elif not channels['sandbox']:notes.append('当前分级策略未开放数据沙箱。')
+    elif not eligible and plan.get('output_mode')!='aggregate':
+        add('sandbox','允许在沙箱中处理数据，不开放原始明细。')
+    if eligible:
+        export=channels['download'] and download_permissions(plan,user)['can_download']
+        try:guard_plan(runtime,plan,'download')
+        except DomainError:export=False
+        if not export:notes.append('分级或交付策略限制下载，普通授权不能解除。')
+        elif not all({'download','view'}<=r for r in rights.values()):
+            add('product','仅下载通过分组保护的沙箱汇总产品，不含原始数据。')
+    return info

@@ -38,6 +38,9 @@ def dispatch(request):
 def run(kind, paths, params, minimum, service):
     if type(minimum) is not int or minimum < 0:
         raise DomainError('统计参数无效')
+    if kind == 'sandbox' and not paths:
+        from execution.sandbox_products import transform
+        return transform(**params)
     if kind == 'analysis' and not paths:
         from execution.analysis_ops import execute
         return execute(**params)

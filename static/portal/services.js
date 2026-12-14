@@ -4,7 +4,7 @@ const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tabs={available:'可用服务',mine:'我的服务',skills:'Skill',products:'数据产品',tasks:'我的任务'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
-const candidateStates={all:'全部',ready:'可运行',needs_context:'需补充'};
+const candidateStates={all:'全部',ready:'可运行',needs_context:'需补充',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
 let directory;
 let view='available';
 let personalState='owned';
@@ -128,12 +128,14 @@ function discoveryCard(item,canRun) {
   ];
   return `<article class="service-card">
     <div class="service-card-heading"><h2>${esc(item.name)}</h2>
-      ${runnable||canComplete?`<span class="service-kind" data-kind="${runnable?'query':'analysis'}">${runnable?'可运行':'需补充'}</span>`:''}</div>
+      ${item.status==='restricted'?'<span class="service-kind">权限受限</span>':''}
+      ${item.permission_request?`<button class="button small" data-request-candidate="${esc(item.id)}">申请权限</button>`:''}
+      ${runnable||canComplete?`<span class="service-kind" data-kind="${runnable?'query':'analysis'}">${runnable?(item.sandbox_only?'沙箱运行':'可运行'):'需补充'}</span>`:''}</div>
     <p class="service-summary">${esc(item.description)}</p>
     ${definitionList(lines)}
     ${item.gap?`<p class="service-summary" role="status">${esc(item.gap)}</p>`:''}
     ${canRun&&(runnable||canComplete)?`<div class="service-card-actions">
-      <a class="button small primary" href="/user?${esc(params.toString())}">${runnable?'带入查询':'补充后查询'}</a></div>`:''}
+      <a class="button small primary" href="/user?${esc(params.toString())}">${runnable?(item.sandbox_only?'进入沙箱查询':'带入查询'):'补充后查询'}</a></div>`:''}
     ${detail.some(([,value])=>value)?`<details><summary data-press-feedback><span class="qj-hover-label">候选详情</span></summary>
       ${definitionList(detail)}
     </details>`:''}
@@ -240,6 +242,10 @@ function renderFilters(){
   host.hidden=!Object.keys(choices).length;
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
     const candidates=discoveryData?.candidates;
+    if(view==='available'&&candidates&&key!=='all'&&!candidates.some(item=>item.status===key)){
+      if(candidateState===key)candidateState='all';
+      return '';
+    }
     const count=view==='available'&&candidates
       ?` <span>${key==='all'?candidates.length:candidates.filter(item=>item.status===key).length}</span>`:'';
     return `<button type="button" data-filter="${key}" data-press-feedback><span class="qj-hover-label">${label}${count}</span></button>`;
@@ -278,6 +284,11 @@ function renderCards(){
       ?'当前账户暂无需要补充条件的服务。':'没有匹配的服务。';
     host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
+    host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
+      const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
+      const {permissions}=await import('./permissions.js?v=0.1.1291');
+      await permissions({apply:true,...item.permission_request});
+    });
     return;
   }
   const matches=items.filter(item=>[item.name,item.description].some(value=>normalize(value).includes(search)));

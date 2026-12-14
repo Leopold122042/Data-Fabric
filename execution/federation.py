@@ -78,6 +78,7 @@ def combine(task, responses):
     n,x,xx=values[:3]
     if not 0<=n<=2*LIMIT or any(abs(v)>n*10**24 for v in values[1:]):
         raise ValueError()
+    if 0<n<5:raise DomainError('联合统计样本不足 5 条，已隐藏。')
     if not n:
         raise DomainError('两端都没有有效数值')
     dx=n*xx-x*x

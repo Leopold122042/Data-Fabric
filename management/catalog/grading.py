@@ -238,6 +238,46 @@ def decide(runtime,plan):
             'sources':sorted(sources),'fields':list(columns),'restricted':level>=3}
 
 
+def grouped_product(runtime,plan,grade,rights):
+    # Release checked aggregate projections only. Keep the underlying resource grade.
+    if (plan.get('output_mode')!='aggregate' or grade['level']>=5
+            or not {'sandbox','compute'}<=rights
+            or not switches(runtime.management.store,grade['level'])['sandbox']):
+        return False
+    policy=policy_for(plan) or {}
+    calc=(plan.get('execution_policy') or {}).get('calculation') or {}
+    groups=calc.get('groups') or []
+    cols=policy.get('columns') or {}
+    if policy.get('origin')!='catalog' or cols.get('count',{}).get('transform')!='count':
+        return False
+    if calc.get('kind')!='analysis':
+        return bool(calc) and set(cols)=={'count'}
+    measures=calc.get('measures') or []
+    if len(cols)!=len(groups)+len(measures)+1:return False
+    metrics={'count'}
+    for index,measure in enumerate(measures,1):
+        key=f'metric_{index}'
+        rule=cols.get(key,{})
+        op=measure.get('op')
+        refs=rule.get('source_fields') or []
+        if (op not in ('count_distinct','avg','sum') or rule.get('transform')!='analysis_'+op
+                or rule.get('classification')!='aggregate' or len(refs)!=1
+                or refs[0].get('id')!=measure.get('field')
+                or (runtime.management.store.get('field_definition',measure['field']) or {}).get('status')!='confirmed'):
+            return False
+        metrics.add(key)
+    ids=set()
+    for name,rule in cols.items():
+        if name in metrics:continue
+        refs=rule.get('source_fields') or []
+        if len(refs)!=1 or rule.get('classification') not in ('public','internal','health'):return False
+        fid=refs[0].get('id')
+        if not fid or (runtime.management.store.get('field_definition',fid) or {}).get('status')!='confirmed':
+            return False
+        ids.add(fid)
+    return ids==set(groups)
+
+
 def direct(runtime,plan,user=None):
     from platform_core.resource_acl import verified_admin,plan_rights
     if user:

@@ -14,7 +14,14 @@ class GradeTest(unittest.TestCase):
         path,d=self.query("SELECT cohort, value FROM observations WHERE cohort >= 'A' ORDER BY cohort LIMIT 100")
         return path,d,{'flow':path.split('/')[-1],'delivery':d['delivery_id']}
 
+    def more_rows(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+
     def test_restricted(self):
+        self.more_rows()
         path,d,b=self.sample()
         self.assertEqual(d['grading']['level'],2)
         center=self.post(self.base+'center',{})
@@ -31,17 +38,17 @@ class GradeTest(unittest.TestCase):
         opts=self.post(analysis_url+'options',b)
         self.assertNotIn('frequency',opts['methods'])
         spec={**b,'revision':opts['revision'],'method':'summary','x':'value','confirmed':True}
-        self.assertEqual(self.post(analysis_url+'run',spec)['metrics']['有效行数'],4)
+        self.assertEqual(self.post(analysis_url+'run',spec)['metrics']['有效行数'],6)
         for change in ({'confirmed':False},{'method':'frequency'},{'revision':'old'}):
             self.assertGreaterEqual(self.client.post(analysis_url+'run',json={**spec,**change},headers={'X-Demo-Role':'platform'}).status_code,400)
         project=self.post('/api/portal/research/save',{**b,'name':'研究'})
         self.assertFalse(project['can_export'])
         self.assertNotIn('frequency',project['methods'])
-        self.assertEqual(self.post('/api/portal/research/run',{'id':project['id'],'method':'summary','x':'value'})['metrics']['有效行数'],4)
+        self.assertEqual(self.post('/api/portal/research/run',{'id':project['id'],'method':'summary','x':'value'})['metrics']['有效行数'],6)
         for url,body in [(self.base+'issue',{**b,'mode':'read'}),(path+'/dataset-quality/auto',{'delivery_id':b['delivery']})]:
             self.assertEqual(self.client.post(url,json=body,headers={'X-Demo-Role':'platform'}).status_code,403)
         set_grade(4)
-        self.assertNotIn('preview',self.post(path+'/result',{})['overview'])
+        self.assertEqual(self.post(path+'/result',{})['overview']['preview'][0],['•••','•••'])
         set_grade(5)
         self.assertEqual(self.client.post(analysis_url+'run',json=spec,headers={'X-Demo-Role':'platform'}).status_code,403)
         admin={'id':d['flow']['created_by'],'role':'platform','level':5}
@@ -49,7 +56,7 @@ class GradeTest(unittest.TestCase):
             opts=self.post(analysis_url+'options',b)
             self.assertEqual(opts['level'],5)
             self.assertFalse(opts['can_export'])
-            self.assertEqual(self.post(analysis_url+'run',{**spec,'revision':opts['revision']})['metrics']['有效行数'],4)
+            self.assertEqual(self.post(analysis_url+'run',{**spec,'revision':opts['revision']})['metrics']['有效行数'],6)
         self.assertIsNone(self.post(path+'/result',{})['overview']['rows'])
         self.assertEqual(self.client.post('/api/portal/research/open',json={'id':project['id']},headers={'X-Demo-Role':'platform'}).status_code,403)
         req=self.post(self.base+'request',{**b,'reason':'测试用途'})
@@ -57,6 +64,7 @@ class GradeTest(unittest.TestCase):
         self.assertEqual(self.post(self.base+'list',{})['requests'][0]['status'],'已回复')
 
     def test_restricted_special(self):
+        self.more_rows()
         _,d,b=self.sample()
         row=next(r for r in self.post(self.base+'center',{})['fields'] if r['meta']['field']=='value')
         def grade(n):
@@ -82,6 +90,7 @@ class GradeTest(unittest.TestCase):
             self.assertEqual(self.client.post(self.base+'exercise',json=req,headers={'X-Demo-Role':'platform'}).status_code,403)
 
     def test_special(self):
+        self.more_rows()
         _,d,b=self.sample()
         owner={'id':d['flow']['created_by'],'role':'platform','level':5}
         admin={**owner,'id':'second'}
@@ -124,6 +133,7 @@ class GradeTest(unittest.TestCase):
             deny('exercise',q)
 
     def test_tokens(self):
+        self.more_rows()
         path,d,b=self.sample()
         principal={'id':d['flow']['created_by'],'role':'platform','level':5}
         project=self.post('/api/portal/research/save',{**b,'name':'analysis'})
@@ -145,6 +155,7 @@ class GradeTest(unittest.TestCase):
             self.assertNotIn(token['token'],str(self.post(self.base+'list',{})))
 
     def test_switches_revoke_existing_capability(self):
+        self.more_rows()
         path,d,b=self.sample()
         who={'id':d['flow']['created_by'],'level':5,'role':'platform'}
         project=self.post('/api/portal/research/save',{**b,'name':'stats'})
@@ -179,10 +190,11 @@ class GradeTest(unittest.TestCase):
         with patch.object(self.app.state.identity,'principal',return_value=second):
             self.post(self.base+'review',review)
         with patch.object(self.runtime.account_store,'account',return_value=second):
-            self.assertEqual(self.post(self.base+'source-count',item),{'count':4})
+            self.assertEqual(self.post(self.base+'source-count',item),{'count':None,'suppressed':True})
             self.assertEqual(self.client.post(self.base+'source-count',json=item,headers={'X-Demo-Role':'platform'}).status_code,403)
 
     def test_reclassification_blocks_previous_tokens_and_qr(self):
+        self.more_rows()
         path,d,b=self.sample()
         principal={'id':d['flow']['created_by'],'role':'platform','level':5}
         project=self.post('/api/portal/research/save',{**b,'name':'test'})
@@ -204,6 +216,7 @@ class GradeTest(unittest.TestCase):
         from contextlib import closing
         import sqlite3
         with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(i,) for i in range(5,26)])
             db.execute('UPDATE observations SET cohort=CAST(value*2 AS TEXT)')
         path,d=self.query('SELECT cohort, value FROM observations WHERE value >= 1 LIMIT 100')
         p=self.post('/api/portal/research/save',{'flow':path.split('/')[-1],'delivery':d['delivery_id'],'name':'model'})
