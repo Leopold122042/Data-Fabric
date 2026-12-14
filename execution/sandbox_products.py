@@ -117,6 +117,7 @@ def handle(runtime, user, action, body):
     if len(rows) > 10000 or len(cols) > 80:
         raise DomainError("沙箱单次处理上限为一万行、80列。")
     versions = [v for v in store.list(KIND) if v["binding"] == key and v["owner"] == owner]
+    versions.sort(key=lambda v: v["updated_at"])
     parent = body.get("parent", "")
     prior = next((v for v in versions if v["id"] == parent), None)
     if parent and not prior:

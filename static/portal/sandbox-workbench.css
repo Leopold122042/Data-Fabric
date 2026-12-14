@@ -1,0 +1,26 @@
+.sb-work [hidden]{display:none!important}
+.sb-work .sb-tabs{display:flex;border-bottom:1px solid var(--qj-border,#dadce6);gap:clamp(8px,3vw,32px)}
+.sb-tabs button{background:none;border:0;border-bottom:3px solid transparent;color:var(--qj-muted,#55596c);font:inherit;font-weight:600;padding:10px 0;cursor:pointer}
+.sb-tabs button[aria-selected=true]{color:var(--qj-brand,#4934a9);border-color:currentColor}
+.sb-work [role=tabpanel]{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+.sb-work .sb-facts{display:flex;flex-wrap:wrap;gap:16px 32px;margin:0;padding:12px 0}
+.sb-facts div{min-width:0;flex:1 1 130px}
+.sb-facts dt,.sb-work [data-status]{color:var(--qj-muted,#55596c);font-size:14px}
+.sb-facts dd{margin:4px 0 0;font-size:17px;font-weight:650;font-variant-numeric:tabular-nums}
+.sb-work .details{padding:12px 0;border-top:1px solid #dedfe8;margin:0}
+.sb-work label{display:grid;gap:6px;font-weight:600;min-width:0}
+.sb-work :is(select,textarea){width:100%;min-width:0;box-sizing:border-box;font:inherit;font-weight:400;border:1px solid #a6a8bb;border-radius:5px;padding:10px;background:white;color:#222434}
+.sb-work :is([data-config],[data-prompt]){display:grid;gap:14px;justify-items:start}
+.sb-work :is([data-config],[data-prompt])>label,.sb-work [data-fields]{width:100%}
+.sb-work [data-fields]{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.sb-work .sb-modes{display:flex;gap:8px;flex-wrap:wrap}
+.sb-work [aria-pressed=true]{color:var(--qj-brand,#4934a9);background:var(--qj-brand-soft,#eeebff);border-color:currentColor}
+.sb-work .actions{align-items:center}
+.sb-work [data-start]{margin-inline-start:auto}
+.sb-work :is([data-status],[data-fields]):empty{display:none}
+.sb-work :is(.sb-scroll,.insight-scroll){overflow:auto}
+.sb-work figure{margin:0}
+.sb-work figure div{display:grid;grid-template-columns:minmax(60px,1fr) 2fr auto;align-items:center;gap:12px}
+.sb-work meter{width:100%}
+.sb-work :focus-visible{outline:2px solid var(--qj-brand,#4934a9);outline-offset:3px}
+@media(max-width:520px){.sb-work .sb-tabs{justify-content:space-between;font-size:14px}.sb-work [data-start]{width:100%}}

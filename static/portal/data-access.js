@@ -133,30 +133,28 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
  });
 }
 
+import {mountWorkbench} from './sandbox-workbench.js?v=1';
 export function overview({host,delivery,flow,api,esc,research,analyze}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
- host.innerHTML=`<section class="panel result-panel analysis-overview"><div class="result-head"><h2>数据集总览</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
- <p>${esc(g.reasons.join(' · ')||g.route)}。${delivery.can_research?'可分析数据并获取汇总产品，原始明细不可见。':'当前交付不显示原始明细。'} ${esc(o.notice||"少于 5 条的分组不展示。")}</p>
- <div class="dg-stats">${o.rows===null?'':`<div><b>${o.rows}</b>记录数</div>`}<div><b>${o.fields.length}</b>字段数</div>${o.completeness===null?'':`<div><b>${o.completeness}%</b>非空单元格</div>`}</div>
- <p>来源 ${esc(g.sources.join('、')||'已登记服务')} · 有效至 ${esc(date(delivery.expires_at))}</p>
- <details class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
- <p data-stage hidden role="status"></p>
- <div class="actions">${delivery.can_research?'<button class="button primary" data-quality>构建高质量数据集</button><button class="button" data-process>进一步分析</button>':''}${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-files>下载 ▾</button><button class="button" data-request>权限说明与申请</button></div>
- ${o.access?.choices?.length?'<p>可申请 · '+esc(o.access.choices.map(v=>v.label).join('、'))+'</p>':''}</section>`;
-
- const open=async mode=>{
-  const {sandbox}=await import('./sandbox.js?v=135');
-  sandbox({api,esc,source,analyze,mode,onChange:label=>{
-   const stage=host.querySelector('[data-stage]');
-   if(stage){stage.hidden=!label;stage.textContent='当前处理版本 · '+label+'。上方为原查询总览。'}
-  },save:()=>research({api,esc,source}),permissions:()=>permissionDialog({api,esc,source,delivery})});
- };
- host.querySelector('[data-process]')?.addEventListener('click',()=>open('analysis'));
- host.querySelector('[data-quality]')?.addEventListener('click',()=>open('quality'));
- host.querySelector('[data-files]').onclick=()=>delivery.can_research?open('files'):permissionDialog({api,esc,source,delivery});
-
+ const facts=[['字段数',o.fields.length],['数据来源',g.sources.join('、')||'已登记服务'],['有效至',date(delivery.expires_at)],['记录数',o.rows],['非空单元格',o.completeness==null?null:o.completeness+'%']];
+ host.innerHTML=`<section class="panel result-panel analysis-overview sb-work">
+ <div class="result-head"><h2>数据沙箱</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
+ <div class="sb-tabs" role="tablist" aria-label="沙箱步骤">${['数据集总览','数据分析','分析结果'].map((name,i)=>`<button role="tab" id="sb-tab-${i}" aria-controls="sb-pane-${i}" aria-selected="${!i}" tabindex="${i?-1:0}">${name}</button>`).join('')}</div>
+ <section role="tabpanel" id="sb-pane-0" aria-labelledby="sb-tab-0">
+ <dl class="sb-facts">${facts.filter(([,v])=>v!=null).map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}</dl>
+ <details open class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
+ <details class="details"><summary>数据权限与使用限制</summary><p>${esc(g.reasons.join(' · ')||g.route)}。本次交付不显示原始明细。</p>
+ ${(o.access?.notes||[]).map(n=>'<p>'+esc(n)+'</p>').join('')}</details>
+ </section>
+ <section hidden role="tabpanel" id="sb-pane-1" aria-labelledby="sb-tab-1"></section>
+ <section hidden role="tabpanel" id="sb-pane-2" aria-labelledby="sb-tab-2"></section>
+ <div role="status" data-status></div>
+ <div class="actions">${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-request>权限说明与申请</button>
+ <a class="button" data-requery href="?page=${flow.query_mode==='professional'?'query':'ask'}">重新查询</a>
+ <button class="button primary" data-start>开始数据分析</button></div></section>`;
  host.querySelector('[data-code]')?.addEventListener('click',()=>accessDialog({api,esc,source,mode:'qr'}));
  host.querySelector('[data-request]').onclick=()=>permissionDialog({api,esc,source,delivery});
+ mountWorkbench(host.querySelector('.sb-work'),{delivery,source,api,esc,analyze,save:()=>research({api,esc,source})});
 }
 
 function permissionDialog({api,esc,source,delivery}){
