@@ -73,7 +73,14 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       button.className = 'kg-star' + (node.field ? ' kg-field-star' : ' kg-table-star')
         + (node.above ? ' kg-above' : '') + (node.core ? ' is-core' : '') + (node.selected ? ' is-active' : '')
         + (node.changeLabel ? ' has-field-change' : '');
-      button.dataset[node.field ? 'starField' : 'tableIndex'] = node.index;
+      const attribute = node.attributeOf != null;
+      if (attribute) {
+        button.dataset.erTable = node.attributeOf;
+        button.dataset.erField = node.index;
+      } else {
+        button.dataset[node.field ? 'starField' : 'tableIndex'] = node.index;
+      }
+      if (node.muted) button.classList.add('is-muted');
       button.style.left = x + 'px';
       button.style.top = y + 'px';
       button.style.width = node.width + 'px';
@@ -85,9 +92,10 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       const caption = button.querySelector('small');
       caption.textContent = [node.changeLabel, node.caption].filter(Boolean).join(' · ');
       caption.hidden = !caption.textContent;
-      const movable = node.field || node.cluster != null;
+      const movable = (node.field && !attribute) || node.cluster != null;
       const description = [node.description, node.changeLabel].filter(Boolean).join(' · ');
-      button.title = description + (movable ? ' · 拖动或按方向键移动' : '');
+      if (attribute) button.removeAttribute('title');
+      else button.title = description + (movable ? ' · 拖动或按方向键移动' : '');
       if (movable) button.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown');
       else button.removeAttribute('aria-keyshortcuts');
       button.setAttribute('aria-label', description);
@@ -303,6 +311,106 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
     }
   }
 
+  // Reuse the atlas label metrics and collision grid. Field captions are
+  // painted in the SVG so a long name never enlarges a star's hit target.
+  function drawGalaxy(map, highlighting) {
+    clear();
+    svg.classList.toggle('has-selection', highlighting);
+    svg.innerHTML = map.pathsMarkup;
+    if (!map.target) return;
+    const space = labelSpace(map.width, map.height);
+    const style = getComputedStyle(svg);
+    const nameSize = parseFloat(style.getPropertyValue('--kg-attribute-size')) || 12;
+    const typeSize = parseFloat(style.getPropertyValue('--kg-relation-size')) || 11;
+    const textWidth = text => Math.ceil(measure?.measureText(text).width ?? text.length * fontSize);
+    for (const star of map.stars) {
+      const size = star.selected ? 38 : star.lit ? 20 : 11;
+      space.reserve(star.x, star.y, size, size);
+      if (star.table) {
+        const width = Math.min(star.width, textWidth(star.table.display) * 1.2);
+        space.reserve(star.x, star.y + 25, width + 10, 24);
+      }
+    }
+    // Prefer a free side of each star. An edge type belongs on its curve,
+    // but a field name on the curve would look like another edge type.
+    const lines = labelSpace(map.width, map.height);
+    for (const path of svg.querySelectorAll('path.is-active')) {
+      const length = path.getTotalLength();
+      for (let t = 0; t < length; t += Math.max(9, length / 150)) {
+        const {x, y} = path.getPointAtLength(t);
+        lines.reserve(x, y, 9, 5);
+      }
+    }
+    const fragment = document.createDocumentFragment();
+    function annotate(text, points, star) {
+      const width = textWidth(text) * (star ? nameSize : typeSize) / fontSize + 14;
+      const h = labelHeight + 4;
+      let best;
+      for (const [dx, dy] of callouts) {
+        for (const p of points) {
+          const x = Math.max(width / 2 + 4, Math.min(map.width - width / 2 - 4, p.x + dx));
+          const y = p.y + dy;
+          if (!space.fits(x, y, width, h)) continue;
+          const shifted = Math.hypot(x - p.x, y - p.y);
+          const cost = shifted + (star && !lines.fits(x, y, width, h) ? 42 : 0);
+          if (!best || cost < best.cost) best = {x, y, p, shifted, cost};
+          if (!cost) break;
+        }
+        if (best?.cost === 0) break;
+      }
+      // Dense rings can leave a narrow gap between spokes, beyond the
+      // standard callout positions. Search the nearby rows before giving up.
+      if (star && (!best || best.cost > 45)) {
+        for (let dx = -150; dx <= 150; dx += 10) {
+          for (let dy = -130; dy <= 130; dy += 10) {
+            const x = star.x + dx, y = star.y + dy;
+            const shifted = Math.hypot(Math.max(0, Math.abs(dx) - width / 2), dy);
+            const cost = shifted + 10 + (lines.fits(x, y, width, h) ? 0 : 42);
+            if (cost >= (best?.cost ?? Infinity) || !space.fits(x, y, width, h)) continue;
+            best = {x, y, p: star, shifted, cost};
+          }
+        }
+      }
+      // The inspector keeps the full text even in a crowded cluster.
+      if (!best) return;
+      const {x, y, p, shifted} = best;
+      space.reserve(x, y, width, h);
+      if (shifted > 22) {
+        const anchor = star || p;
+        const line = svgNode('line');
+        line.setAttribute('class', 'kg-label-leader');
+        line.setAttribute('x1', anchor.x);
+        line.setAttribute('y1', anchor.y);
+        line.setAttribute('x2', x);
+        line.setAttribute('y2', y);
+        fragment.append(line);
+      }
+      const label = svgNode('text');
+      label.setAttribute('class', star ? 'kg-edge-label kg-attribute-name' : 'kg-edge-label is-active');
+      label.setAttribute('x', x);
+      label.setAttribute('y', y);
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('dominant-baseline', 'central');
+      label.textContent = text;
+      fragment.append(label);
+    }
+    const links = svg.querySelectorAll('path.is-active:not(.kg-membership)');
+    map.labels.forEach(({text, hub}, i) => {
+      const path = links[i];
+      const length = path.getTotalLength();
+      const samples = hub ? [hub] : [.5, .35, .65, .22, .78].map(t => path.getPointAtLength(length * t));
+      annotate(text, samples);
+    });
+    const fields = map.stars.filter(s => s.field && s.label).sort((a, b) => b.selected - a.selected);
+    for (const star of fields) {
+      const {x, y, label} = star;
+      const gap = star.selected ? 33 : 25;
+      const side = textWidth(label) * nameSize / (2 * fontSize) + gap;
+      annotate(label, [{x, y: y - gap}, {x, y: y + gap}, {x: x + side, y}, {x: x - side, y}], star);
+    }
+    svg.append(fragment);
+  }
+
   function draw(nextLayout, table, neighbours, fieldId) {
     clear();
     layout = nextLayout;
@@ -395,5 +503,5 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
     hovered = index;
     if (!frame) frame = requestAnimationFrame(placeLabels);
   }
-  return {draw, move, highlight, clear};
+  return {draw, drawGalaxy, move, highlight, clear};
 }
