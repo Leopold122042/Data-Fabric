@@ -162,17 +162,19 @@ async function home(gen){
    <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1></div></div>
    <div class="home-tools"><button class="button small" id="my-permissions">我的权限</button><button class="button small" id="home-grants">我的访问凭证</button><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></div>
   </section>
-  <section class="entry-grid" aria-label="开始查询">
-   <a class="entry ai qj-motion-card" data-qj-motion href="?page=ask" aria-labelledby="home-ask-title">
-    <div class="qj-card-copy"><h2 class="qj-card-title" id="home-ask-title">用自然语言提问</h2></div>
-    <span class="arrow qj-card-arrow" aria-hidden="true">↗</span>
-   </a>
-   <a class="entry" href="?page=query" aria-labelledby="home-query-title">
-    <div><h2 id="home-query-title">自主构建查询</h2></div>
-    <span class="arrow" aria-hidden="true">↗</span>
-   </a>
-  </section>
-  <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database'],[data.tables,'可见数据表','table'],[data.fields,'目录字段','grid'],[data.query_count,'查询记录','chart']].map(([n,l,i])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div></div>`).join('')}</section>
+  <div class="home-overview">
+   <section class="entry-grid" aria-label="开始查询">
+    <a class="entry ai qj-motion-card" data-qj-motion href="?page=ask" aria-labelledby="home-ask-title">
+     <div class="qj-card-copy"><h2 class="qj-card-title" id="home-ask-title">用自然语言提问</h2><span class="entry-caption" lang="en">Natural Language Query</span></div>
+     <span class="arrow qj-card-arrow" aria-hidden="true">↗</span>
+    </a>
+    <a class="entry" href="?page=query" aria-labelledby="home-query-title">
+     <div><h2 id="home-query-title">自主构建查询</h2><span class="entry-caption" lang="en">Query Builder</span></div>
+     <span class="arrow" aria-hidden="true">↗</span>
+    </a>
+   </section>
+   <section class="stats" aria-label="数据资源统计">${[[data.sources,'已连接数据源','database'],[data.tables,'可见数据表','table'],[data.fields,'目录字段','grid'],[data.query_count,'查询记录','chart']].map(([n,l,i])=>`<div class="stat"><div class="stat-label">${l}${icon(i)}</div><div class="stat-number">${n.toLocaleString('zh-CN')}</div></div>`).join('')}</section>
+  </div>
   <div class="activity">
    <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
    ${fieldChanges}
