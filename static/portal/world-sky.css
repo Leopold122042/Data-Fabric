@@ -16,6 +16,19 @@
     linear-gradient(135deg, #11101e, var(--sky-paper) 55%, #0e0c18);
 }
 [data-sky="lingzhi"] .kg-sky {opacity: .88}
+[data-sky="lingzhi"] .kg-is-focus .kg-sky {display: none}
+[data-sky="lingzhi"] .kg-is-focus .kg-atlas {background: #10101d}
+[data-sky="lingzhi"] .kg-relations-arc {
+  position: absolute; inset-inline: 0; color: var(--sky-muted);
+  font: 500 12px/1.5 var(--qj-font-ui); letter-spacing: .15em;
+}
+[data-sky="lingzhi"] .kg-relations-arc svg {
+  display: block; overflow: visible; fill: none; stroke: #aaa2d486; stroke-width: 1.25;
+  mask-image: linear-gradient(90deg, transparent, black 8%, black 92%, transparent);
+}
+[data-sky="lingzhi"] .kg-relations-arc span {
+  position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); text-shadow: 0 1px 4px var(--sky-paper);
+}
 [data-sky="lingzhi"] .kg-atlas::before,
 [data-sky="lingzhi"] .kg-atlas::after {border-color: #aba5bd; opacity: .48}
 [data-sky="lingzhi"] .kg-galaxy-core,
@@ -36,11 +49,29 @@
 [data-sky="lingzhi"] .kg-star {color: var(--sky-ink); font-family: var(--qj-font-ui)}
 [data-sky="lingzhi"] .kg-star small {color: var(--sky-muted)}
 [data-sky="lingzhi"] .kg-field-star,
-[data-sky="lingzhi"] .kg-is-focus .kg-table-star {grid-template-columns: minmax(0, 1fr)}
+[data-sky="lingzhi"] :is(.kg-is-focus,.kg-is-galaxy) .kg-table-star {grid-template-columns: minmax(0, 1fr)}
 [data-sky="lingzhi"] .kg-field-star strong,
-[data-sky="lingzhi"] .kg-is-focus .kg-table-star:not(.is-core) strong {font-size: 16px; font-weight: 600}
-[data-sky="lingzhi"] .kg-is-focus .kg-star small {font-size: 13px}
-[data-sky="lingzhi"] .kg-star.is-core strong {font-family: var(--qj-font-title); font-weight: 750}
+[data-sky="lingzhi"] :is(.kg-is-focus,.kg-is-galaxy) .kg-table-star:not(.is-core) strong {font-size: 14px; font-weight: 600}
+[data-sky="lingzhi"] .kg-is-focus .kg-star small {font-size: 11.5px}
+[data-sky="lingzhi"] .kg-is-focus .kg-star.is-core {
+  grid-template-columns: 28px minmax(0, 1fr); column-gap: 9px; justify-items: start;
+  align-items: center; align-content: center; text-align: left; border-radius: 2px;
+}
+[data-sky="lingzhi"] .kg-star.is-core .kg-marker {grid-row: 1 / span 2}
+[data-sky="lingzhi"] .kg-star.is-core strong {margin: 0; font: 750 20px/1.35 var(--qj-font-title)}
+[data-sky="lingzhi"] .kg-star.is-core small {font-size: 12px}
+[data-sky="lingzhi"] .kg-field-star strong {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+}
+[data-sky="lingzhi"] .kg-field-star.kg-above {
+  transform: translate(-50%, calc(-100% + 14px)); padding-bottom: 0;
+}
+[data-sky="lingzhi"] .kg-above .kg-marker {order: 1}
+@media (max-width: 760px) {
+  [data-sky="lingzhi"] :is(.kg-is-focus,.kg-is-galaxy) .kg-star:not(.is-core) strong {font-size: 13px}
+  [data-sky="lingzhi"] .kg-is-focus .kg-star small {font-size: 11px}
+}
 [data-sky="lingzhi"] .kg-marker::before {
   background: radial-gradient(circle, hsl(var(--kg-hue) 60% 78% / .3), hsl(var(--kg-hue) 54% 73% / .07) 24%, transparent 65%);
 }
@@ -77,7 +108,7 @@
 [data-sky="lingzhi"] .kg-edges .kg-membership:is(.is-active,.is-highlighted) {stroke: #d1c8ff}
 [data-sky="lingzhi"] .kg-edges .kg-link-registered:is(.is-active,.is-highlighted) {stroke: #dfd7ff}
 [data-sky="lingzhi"] .kg-edges .kg-link-candidate:is(.is-active,.is-highlighted) {stroke: #e3e1e9}
-[data-sky="lingzhi"] .kg-edges {--kg-edge-label-size: 13px}
+[data-sky="lingzhi"] .kg-edges {--kg-edge-label-size: 12px}
 [data-sky="lingzhi"] .kg-edge-label {font-size: var(--kg-edge-label-size); fill: #e4dff2; stroke: var(--sky-paper)}
 [data-sky="lingzhi"] .kg-edge-label[data-kind="membership"] {fill: var(--sky-muted)}
 [data-sky="lingzhi"] .kg-edge-label:is(.is-active,.is-highlighted) {fill: #fff}
@@ -101,4 +132,53 @@
 [data-sky="lingzhi"] .kg-legend .kg-legend-star {
   background: linear-gradient(135deg, var(--qj-brand) 53%, #858497 53%);
   clip-path: polygon(37% 23%, 46% 32%, 67% 10%, 100% 43%, 65% 78%, 57% 70%, 36% 92%, 1% 57%);
+}
+
+/* Galaxy relationship view shares the atlas, inspector and navigation. */
+.qj-world .kg-galaxy-core button {cursor: pointer}
+.qj-world :is(.kg-is-galaxy,.kg-is-focus) [data-graph-mode="focus"],
+.qj-world .kg-is-galaxy .kg-source-picker {display: none}
+.qj-world .kg-panel.kg-is-galaxy .kg-relation-filter {display: flex}
+.qj-world .kg-modes [data-graph-back] {color: var(--qj-brand-deep)}
+.qj-world .er-name {
+  min-width: 0; margin-right: auto; color: var(--qj-ink); font: 750 18px/1.4 var(--qj-font-title);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.qj-world .kg-is-galaxy .kg-search-box {margin-left: 0}
+.qj-world .kg-is-galaxy .kg-scene {overflow-x: auto}
+.qj-world .kg-is-galaxy .kg-star {cursor: grab; touch-action: none; scroll-margin-block: 32px}
+.qj-world .kg-is-galaxy .kg-star.is-dragging {cursor: grabbing}
+[data-sky="lingzhi"] .kg-is-galaxy .kg-edges {--kg-attribute-size: 12px; --kg-relation-size: 11px}
+[data-sky="lingzhi"] .kg-is-galaxy .kg-attribute-name {fill: var(--sky-ink); font: 600 var(--kg-attribute-size) var(--qj-font-ui)}
+[data-sky="lingzhi"] .kg-is-galaxy .kg-edge-label.is-active {fill: #dfd7ff; font-size: var(--kg-relation-size)}
+.qj-world .kg-is-galaxy .kg-edge-label {pointer-events: none}
+.qj-world .kg-is-galaxy .kg-field-star {min-height: 28px; padding: 0; gap: 0}
+.qj-world .kg-is-galaxy .kg-field-star strong {display: none}
+.qj-world .kg-is-galaxy .kg-edges path {pointer-events: none}
+.qj-world .kg-is-galaxy .kg-membership:not(.is-active) {opacity: .64}
+.qj-world .kg-is-galaxy .kg-edges.has-selection path:not(.is-active) {opacity: .16}
+.qj-world .kg-is-galaxy .kg-star.is-muted:not(:hover,:focus-visible) {opacity: .32}
+.qj-world .kg-is-galaxy .kg-table-star.is-muted:not(:hover,:focus-visible) {opacity: .56}
+.qj-world .kg-legend .er-field-key {width: 7px; height: 7px; border: 0; transform: rotate(45deg); background: var(--qj-brand)}
+.qj-world .kg-is-galaxy .kg-field-row {display: grid; gap: 2px; text-align: left; overflow-wrap: anywhere}
+.qj-world .kg-is-galaxy .kg-field-row code {font-size: 12px; color: var(--qj-muted)}
+.qj-world .kg-is-galaxy .kg-inspector-heading {overflow-wrap: anywhere}
+.qj-world :is(.er-dismiss,.er-open) {
+  background: transparent; border: 0; padding: 0; color: var(--qj-brand-deep); font: inherit; cursor: pointer;
+}
+.qj-world .er-dismiss {float: right; width: 28px; height: 28px; font-size: 20px; line-height: 1}
+.qj-world .er-open {display: block; margin-top: 12px; font-size: 14px}
+.qj-world .er-open:hover {text-decoration: underline}
+.qj-world .er-dismiss:hover {background: var(--qj-brand-soft)}
+@media (max-width: 1100px) {
+  .qj-world .kg-is-galaxy .kg-layout {flex-direction: column}
+  .qj-world .kg-is-galaxy .kg-inspector {position: sticky; top: 0; z-index: 1}
+  .qj-world .kg-is-galaxy .kg-star {scroll-margin-block: min(39svh, 350px) 20px}
+}
+@media (max-width: 760px) {
+  .qj-world .kg-is-galaxy .kg-toolbar {grid-template-columns: minmax(118px,.85fr) minmax(0,1fr) auto}
+  .qj-world .kg-is-galaxy .kg-modes {grid-area: 1 / 1}
+  .qj-world .er-name {grid-area: 1 / 2; align-self: center; font-size: 16px; max-width: 100%}
+  .qj-world .kg-is-galaxy .kg-relation-filter {grid-area: 2 / 1}
+  .qj-world .kg-is-galaxy .kg-search-box {grid-area: 2 / 2 / 3 / -1}
 }

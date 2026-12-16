@@ -66,47 +66,117 @@ function staggeredFields(count, width, areaHeight, columns, labelWidth, rowHeigh
   return {center, fields};
 }
 
-function boundedPoint(x, y, fieldWidth, width, areaHeight, bottomInset) {
+function boundedPoint(x, y, fieldWidth, layout) {
   const margin = fieldWidth / 2 + edgeInset;
-  return {x: clamp(x, margin, width - margin), y: clamp(y, 24, areaHeight - bottomInset), width: fieldWidth};
+  x = clamp(x, margin, layout.width - margin);
+  const bottom = layout.arc ? layout.relationTop - layout.arc.rise(x) : layout.fieldAreaHeight;
+  return {x, y: clamp(y, layout.topInset, bottom - layout.bottomInset), width: fieldWidth};
 }
 
-export function fieldLayout(table, neighbours, width, minHeight, positions, showFieldNames = false) {
-  const count = table.fields.length;
-  // The portal's two-line labels include both the display name and the physical identifier.
-  const extraLabelHeight = showFieldNames ? 26 : 0;
-  const fieldHeight = 54 + extraLabelHeight;
-  // Leave a lane for relationship captions between rows in the detailed view.
-  const rowHeight = fieldHeight + (showFieldNames ? 22 : 8);
-  const bottomInset = 39 + extraLabelHeight;
-  const fieldWidth = Math.min(width - 2 * edgeInset, showFieldNames
-    ? clamp(Math.round(width * .24), 110, 174) : clamp(Math.round(width * .18), 78, 118));
+// The divider, field rows and destinations share a circular segment. A point
+// at either end of the chord sits "depth" pixels above its midpoint.
+function circularArc(width) {
+  const depth = Math.min(142, Math.round(width * .13));
+  const radius = (width ** 2 / 4 + depth ** 2) / (2 * depth);
+  const rise = x => radius - Math.sqrt(radius ** 2 - (x - width / 2) ** 2);
+  return {depth, radius, rise};
+}
+
+function portalLayout(table, relatedCount, width, minHeight, linkedFields) {
+  const headerWidth = Math.min(400, Math.max(width - 118, width * .6));
+  const header = {x: 20 + headerWidth / 2, y: 35, width: headerWidth, height: 78};
+  const arc = circularArc(width);
+  const available = width - 2 * edgeInset;
+  const columns = Math.max(1, Math.floor(available / (width < 480 ? 122 : 154)));
+  const tableColumns = Math.max(1, Math.floor(available / 124));
+  const plain = [], linked = [];
+  table.fields.forEach((field, i) => (linkedFields.has(field.id) ? linked : plain).push(i));
+
+  // Balance the arcs and give the outside row any extra fields. Keep original
+  // indices for selection, the inspector and saved positions.
+  function split(indices, capacity) {
+    const count = Math.ceil(indices.length / capacity);
+    return Array.from({length: count}, (_, i) => indices.slice(
+      Math.floor(i * indices.length / count), Math.floor((i + 1) * indices.length / count)));
+  }
+  const rows = [...split(plain, columns), ...split(linked, columns)];
+  const destinations = split(Array.from({length: relatedCount}, (_, i) => i), tableColumns);
+  const hasLinks = linked.length > 0 || relatedCount > 0;
+  const lane = hasLinks ? 108 : 34;
+  function place(rows, firstY, spacing, inset = 0) {
+    const points = [];
+    let previous = [], baseline = firstY;
+    rows.forEach((row, r) => {
+      const spread = rows.length === 1 || width < 480 ? 1 : .76 + .24 * r / (rows.length - 1);
+      const step = Math.min(available / row.length, 420);
+      const labelWidth = Math.min(240, Math.floor(step) - 10);
+      const span = Math.min(available - labelWidth, (row.length - 1) * 470) * spread;
+      const dx = row.length === 1 ? 0 : span / (row.length - 1);
+      const w = dx ? Math.min(labelWidth, Math.floor(dx) - 8) : labelWidth;
+      const rowPoints = row.map((index, i) => {
+        const x = Math.round((width - span) / 2 + i * dx);
+        points[index] = {x, y: -Math.round(arc.rise(x)), width: w};
+        return points[index];
+      });
+      // Different arc spans can put one row's outer labels near the preceding row.
+      if (r > 0) baseline += spacing;
+      for (const point of rowPoints) {
+        if (inset) baseline = Math.max(baseline, inset - point.y);
+        for (const other of previous) {
+          if (Math.abs(point.x - other.x) < (point.width + other.width) / 2 + 4) {
+            baseline = Math.max(baseline, other.y + spacing - point.y);
+          }
+        }
+      }
+      for (const point of rowPoints) point.y += baseline;
+      previous = rowPoints;
+    });
+    return {points, baseline};
+  }
+  const topInset = header.height + 82;
+  const {points: fields, baseline} = place(rows, 0, 100, topInset);
+  const relationTop = Math.max(baseline + lane, minHeight - (hasLinks ? 108 : 0));
+  const spare = relationTop - baseline - lane;
+  rows.forEach((row, i) => {
+    for (const index of row) fields[index].y += Math.round(spare * (i + .5) / rows.length);
+  });
+  const related = place(destinations, relationTop + 40, 98);
+  const height = Math.max(minHeight, related.points.length ? related.baseline + 68 : relationTop);
+  return {width, height, header, arc, fields, points: related.points,
+    center: {x: width / 2, y: (header.height + relationTop) / 2},
+    fieldAreaHeight: relationTop, relationTop, topInset, bottomInset: 30};
+}
+
+function reportLayout(count, relatedCount, width, minHeight) {
+  const fieldWidth = Math.min(width - 2 * edgeInset, clamp(Math.round(width * .18), 78, 118));
   const columns = Math.max(1, Math.floor((width - 2 * edgeInset) / (fieldWidth + 10)));
   const rowsPerSide = Math.ceil(Math.ceil(count / 2) / columns);
-  const fieldAreaHeight = Math.ceil(Math.max(minHeight * .79, 278 + 2 * extraLabelHeight,
-    258 + 2 * extraLabelHeight + 2 * rowHeight * Math.max(0, rowsPerSide - 1)));
+  const fieldAreaHeight = Math.ceil(Math.max(minHeight * .79, 278, 258 + 124 * Math.max(0, rowsPerSide - 1)));
   const core = {width: Math.min(172, width * .50), height: 100};
-  const {center, fields} = orbitalFields(count, width, fieldAreaHeight, fieldWidth, core, fieldHeight) ||
-    staggeredFields(count, width, fieldAreaHeight, columns, fieldWidth, rowHeight);
-  const saved = positions.get(table.id);
-  for (let i = 0; i < fields.length; i++) {
-    const pin = saved?.get(table.fields[i].id);
-    if (pin) fields[i] = boundedPoint(pin.x * width, pin.y * fieldAreaHeight, fieldWidth, width, fieldAreaHeight, bottomInset);
-  }
-
-  const labelWidth = Math.min(width - 2 * edgeInset, showFieldNames
-    ? clamp(Math.round(width * .23), 116, 166) : clamp(Math.round(width * .19), 86, 134));
+  const {center, fields} = orbitalFields(count, width, fieldAreaHeight, fieldWidth, core, 54) ||
+    staggeredFields(count, width, fieldAreaHeight, columns, fieldWidth, 62);
+  const labelWidth = Math.min(width - 2 * edgeInset, clamp(Math.round(width * .19), 86, 134));
   const tableColumns = Math.max(1, Math.floor((width - 2 * edgeInset) / (labelWidth + 12)));
-  const relationTop = fieldAreaHeight;
-  const points = neighbours.map((_, i) => {
+  const points = Array.from({length: relatedCount}, (_, i) => {
     const row = Math.floor(i / tableColumns);
-    const inRow = Math.min(tableColumns, neighbours.length - row * tableColumns);
+    const inRow = Math.min(tableColumns, relatedCount - row * tableColumns);
     const pitch = Math.min(labelWidth * 1.68, (width - 2 * edgeInset) / inRow);
     return {x: Math.round(center.x + ((i % tableColumns) - (inRow - 1) / 2) * pitch),
-      y: relationTop + 42 + (66 + extraLabelHeight) * row};
+      y: fieldAreaHeight + 42 + 66 * row};
   });
-  const height = Math.max(minHeight, (points.at(-1)?.y ?? fieldAreaHeight) + 42 + extraLabelHeight);
-  return {width, height, fieldAreaHeight, relationTop, center, core, labelWidth, points, fields, bottomInset, extraLabelHeight};
+  const height = Math.max(minHeight, (points.at(-1)?.y ?? fieldAreaHeight) + 42);
+  return {width, height, fieldAreaHeight, relationTop: fieldAreaHeight, center, core, labelWidth, points, fields, topInset: 24, bottomInset: 39};
+}
+
+export function fieldLayout(table, neighbours, width, minHeight, positions, portal = false, linkedFields = new Set()) {
+  const layout = portal ? portalLayout(table, neighbours.length, width, minHeight, linkedFields)
+    : reportLayout(table.fields.length, neighbours.length, width, minHeight);
+  const saved = positions.get(table.id);
+  if (saved) layout.fields.forEach((point, i) => {
+    const pin = saved.get(table.fields[i].id);
+    if (pin) layout.fields[i] = boundedPoint(pin.x * width, pin.y * layout.fieldAreaHeight, point.width, layout);
+  });
+  return layout;
 }
 
 export function bindFieldDrag(atlas, signal, positions, onMove, onCommit) {
@@ -125,7 +195,7 @@ export function bindFieldDrag(atlas, signal, positions, onMove, onCommit) {
       start() { for (const flight of flights) flight.cancel(); },
       move(dx, dy) {
         const point = boundedPoint(start.x + (offset[0] || 0) + dx, start.y + (offset[1] || 0) + dy,
-          start.width, layout.width, layout.fieldAreaHeight, layout.bottomInset);
+          start.width, layout);
         layout.fields[index] = point;
         onMove(index, point);
       },

@@ -154,23 +154,21 @@
 @media (max-width: 1230px) {.common-service-list {grid-template-columns: repeat(min(2, var(--service-count)), minmax(0, 1fr))}}
 @media (max-width: 560px) {.common-service-list {grid-template-columns: minmax(0, 1fr)}}
 .common-service {
-  position: relative; height: 84px; min-width: 0; padding: 11px;
-  border: 1px solid var(--qj-border-strong); border-radius: 6px;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px;
+  min-width: 0; border: 1px solid var(--qj-border-strong); border-radius: 6px;
 }
 .common-service:hover, .common-service:focus-within {border-color: var(--qj-brand)}
 .common-service-link {
-  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 8px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  min-height: 50px; padding: 8px 12px; overflow-wrap: anywhere;
   color: var(--qj-ink); text-decoration: none; font-size: 15px; line-height: 20px;
 }
 .common-service-link:hover {color: var(--qj-brand)}
 .common-service-link svg {width: 18px; height: 18px}
-.common-preview {
-  grid-column: 2; display: block; height: 36px; overflow-y: auto;
-  color: var(--qj-muted); font-size: 12px; line-height: 18px; scrollbar-width: thin;
-}
 .common-toggle {
-  position: absolute; right: 4px; bottom: 6px; width: 30px; height: 36px;
-  padding: 0; background: transparent; border: 0; color: var(--qj-brand-deep); cursor: pointer;
+  display: grid; place-items: center; min-height: 44px; padding: 0; border: 0;
+  background: linear-gradient(var(--qj-border) 0 0) left center / 1px 22px no-repeat;
+  color: var(--qj-brand-deep); cursor: pointer;
 }
 .common-toggle::after {content: ""; display: inline-block; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg)}
 .common-toggle[aria-expanded=true]::after {transform: rotate(225deg)}
