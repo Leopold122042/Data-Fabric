@@ -76,34 +76,34 @@ def review_context(scope,request,account,body):
         raise DomainError('资源已变化，请重新申请',409)
     selected=body.get('resources',keys)
     actions=body.get('actions',request['requested'])
-    if not isinstance(selected,list) or any(k not in keys for k in selected) or not isinstance(actions,list) or any(a not in request['requested'] for a in actions):
+    if not isinstance(selected,list) or any(k not in keys for k in selected):
         raise DomainError('请检查审批内容')
-    if body.get('mask') and 'view' in actions:
-        actions=[a for a in actions if a!='view']+['mask']
+    grants=allocation(request,selected,actions,body)
     keys=list(dict.fromkeys(keys))
     # Expand table and source grants so inherited exceptions remain visible.
     fields=scope.baseline(keys)
     targets=list(fields) or keys
     before=scoped(scope,options)
     after=scoped(scope,options)
-    proposal=dict(actions=actions,baseline=fields,owner=request['owner'])
+    proposal=dict(baseline=fields,owner=request['owner'])
     for key in selected:
         if key in keys:
-            after.grants.setdefault((key,request['owner']),[]).append(proposal)
+            after.grants.setdefault((key,request['owner']),[]).append(dict(proposal,actions=grants[key]))
     existing={}
     matrix=[]
     for key in targets:
         for rid in lineage(before,key):
             for grant in before.grants.get((rid,request['owner']),[]):
                 if not expired(grant) and before.valid(grant,key):
-                    existing[grant['id']]=dict(id=grant['id'],version=grant['version'],actions=grant['actions'],
+                    actions_all=sorted({a for ops in grant.get('granted_fields',{}).values() for a in ops}) or grant['actions']
+                    existing[grant['id']]=dict(id=grant['id'],version=grant['version'],actions=actions_all,
                         scope=grant.get('scope','resource'),expires=grant.get('expires'),resources=grant['approved'])
         matrix.append(dict(id=key,before=sorted(before.rights(account,key)),after=sorted(after.rights(account,key))))
     service=options.get('service')
     name=(scope.store.get('service_candidate',service['id']) or {}).get('proposal',{}).get('name') if service else None
     if service and service.get('type')=='custom':
         name=scope.store.require('custom_service',service['id'])['name']
-    return dict(scope=kind,options=list(options),binding=options[kind],service=name,
+    return dict(grants=grants,scope=kind,options=list(options),binding=options[kind],service=name,
                 service_version=service and service['version'],matrix=matrix,existing=list(existing.values()))
 
 
@@ -122,3 +122,24 @@ def download_sources(runtime,user,plan,action):
                 if action in r['actions'] and not expired(r) and scope.valid(r,key):
                     sources.add(labels[r.get('scope','resource')]+'授权（'+r['id']+'）')
     return sorted(sources)
+
+
+def allocation(request, selected, actions, body):
+    """Preserve per-field decisions unless the reviewer explicitly expands them."""
+    from platform_core.resource_acl import ACTIONS
+    if not isinstance(actions,list) or any(not isinstance(a,str) or a not in ACTIONS for a in actions):
+        raise DomainError('请选择有效权限')
+    override=body.get('grants')
+    if override is not None and (not isinstance(override,dict) or set(override)!=set(selected)):
+        raise DomainError('授权字段与勾选范围不一致')
+    result={}
+    for key in selected:
+        requested=request.get('requested_fields',{}).get(key,request['requested'])
+        ops=override[key] if override is not None else [
+            a for a in actions if a in requested or a not in request['requested'] or body.get('uniform') is True]
+        if not isinstance(ops,list) or any(a not in actions for a in ops):
+            raise DomainError('存在未确认的字段权限')
+        if body.get('mask') is True and 'view' in ops:
+            ops=[a for a in ops if a!='view']+['mask']
+        result[key]=list(dict.fromkeys(ops))
+    return result

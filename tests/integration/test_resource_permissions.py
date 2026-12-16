@@ -128,6 +128,45 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(r.status_code,403)
         self.assertNotIn(field,r.text)
 
+    def test_exact_fields_extra_grants_and_partial_revocation(self):
+        from platform_core.resource_acl import ACTIONS
+        member,user=self.login(2)
+        admin,_=self.login(5)
+        def call(client,action,**body):
+            response=client.post(self.root+action,json=body)
+            self.assertEqual(response.status_code,200,response.text)
+            return response.json()
+        fields=[r['id'] for r in call(admin,'center')['resources'] if r['kind']=='field'][:2]
+        first,second=fields
+        base=['discover','overview']
+        for key in fields:
+            call(admin,'rule',resource=key,subject='level:2',actions=base,mode='allow',reason='测试范围')
+        wanted={first:base+['download'],second:base+['download','view']}
+        req=call(member,'apply',resources=fields,actions=wanted[second],requested_fields=wanted,reason='分列申请')
+        preview=call(admin,'preview',**req,version=1)
+        self.assertEqual(preview['grants'],wanted)
+        self.assertNotIn('view',preview['matrix'][0]['after'] if preview['matrix'][0]['id']==first else preview['matrix'][1]['after'])
+        ops=wanted[second]+['qr']
+        call(admin,'review',**req,version=1,resources=fields,actions=ops,approve=True,reason='允许扫码')
+        scope=Scope(self.runtime)
+        self.assertNotIn('view',scope.rights(user,first))
+        self.assertIn('view',scope.rights(user,second))
+        self.assertIn('qr',scope.rights(user,second))
+        self.assertEqual(call(member,'mine')['requests'][0]['extra_actions'][first],['qr'])
+        call(admin,'revoke',**req,version=2,remove=['qr'],reason='只撤销扫码')
+        self.assertNotIn('qr',Scope(self.runtime).rights(user,first))
+        self.assertIn('download',Scope(self.runtime).rights(user,first))
+        req=call(member,'apply',resources=fields,actions=base+['summary'],reason='查看统计')
+        call(admin,'rule',resource=second,subject='user:'+user['id'],actions=['download'],mode='deny',reason='禁止下载')
+        all_ops=list(ACTIONS)
+        p=call(admin,'preview',**req,version=1,actions=all_ops,uniform=True)
+        call(admin,'review',**req,version=1,resources=fields,actions=all_ops,uniform=True,approve=True,reason='额外授权')
+        for row in p['matrix']:
+            self.assertEqual(set(row['after']),Scope(self.runtime).rights(user,row['id']))
+        self.assertEqual(Scope(self.runtime).rights(user,first),set(ACTIONS))
+        self.assertNotIn('download',Scope(self.runtime).rights(user,second))
+        self.assertNotIn('product',Scope(self.runtime).rights(user,second))
+
     def test_partial_columns_stay_online_only(self):
         from contextlib import closing
         with closing(sqlite3.connect(self.data/'his.db')) as db,db:
@@ -148,10 +187,16 @@ class PermissionsTest(unittest.TestCase):
             member.get('/api/portal/'+path)
             d=run(path+'/result')
             self.assertFalse(d['can_download'] or d['can_qr_download'] or d['result']['rows'])
+            needs=run(path+'/permission-needs',delivery_id=d['delivery_id'])
             if 'value' in where:
+                self.assertFalse(needs['exportable'])
                 self.assertNotIn('partial',d['overview'])
             else:
                 self.assertEqual(d['overview']['partial']['columns'],['cohort'])
+                self.assertEqual(needs['exportable'],['cohort'],needs)
+                self.assertEqual(run(path+'/permission-needs',delivery_id=d['delivery_id'],columns=['cohort'])['columns'],['cohort'])
+                denied=member.post('/api/portal/'+path+'/permission-needs',json=dict(delivery_id=d['delivery_id'],columns=['value']))
+                self.assertEqual(denied.status_code,403)
                 self.assertEqual(d['overview']['partial']['withheld'],['value'])
                 self.assertTrue(all(len(row)==1 for row in d['overview']['partial']['rows']))
 

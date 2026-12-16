@@ -1180,6 +1180,25 @@ def create_router(runtime,identity):
                 'note':'受控查询已在原授权范围内'+('重试' if retrying else '提交')+'；结果将在此流程进度中更新。'}
 
     @router.post('/intake/flows/{flow_id}/read-delivery')
+    @query_actions.post('/queries/{flow_id}/permission-needs')
+    async def permission_needs(flow_id:str,request:Request,response:Response):
+        from execution.result_downloads import read_active_delivery
+        from platform_core.permission_needs import options
+        body=await request.json()
+        if not isinstance(body,dict):raise DomainError('请核对结果版本')
+        user=who(request,action='delivery.read')
+        response.headers['Cache-Control']='no-store'
+        with runtime.execution.lock,m.store.lock:
+            flow=m.store.require('intake_flow',flow_id)
+            own('demand',flow['demand_id'],user)
+            plan,delivery,grant=read_active_delivery(runtime,flow,body.get('delivery_id'),user,controlled=True)
+            result=options(runtime,user,flow,plan,delivery,grant,body)
+            if body.get('columns') is not None:
+                from platform_core.storage import new_id
+                m.store.save('column_export',new_id('EXPORT'),dict(flow=flow_id,delivery=delivery['id'],
+                    columns=result['columns'],rows=len(result['rows'])),0,user['id'],'按当前权限下载所选字段')
+            return result
+
     @query_actions.post('/queries/{flow_id}/result')
     async def read_intake_delivery(flow_id:str,request:Request,response:Response,delivery_id:str|None=None):
         from execution.result_downloads import (account_qr_download_allowed, download_permissions,

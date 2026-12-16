@@ -114,6 +114,13 @@ async function reviewGrant(r){
  const base={id:r.id,version:r.version};
  const init=await call('preview',base);
  const resources=r.resources.length?r.resources:Object.keys(index);
+ const all=Object.keys(data.actions),basic=['discover','overview'];
+ const analysis=[...basic,'sandbox','compute','summary'];
+ const presets={requested:['按申请批准',r.requested],online:['在线分析',analysis],export:['分析与交付',[...analysis,'product','qr']],masked:['脱敏使用',[...analysis,'mask']],details:['明细使用',[...analysis,'view']],all:['完整使用 · 全选',all],custom:['自定义',null]};
+ const requested=k=>r.requested_fields?.[k]||r.requested;
+ const grantGrid=r.resources.length>0;
+ const grid=grantGrid?`<details><summary>逐项调整字段授权</summary><div style="overflow:auto;max-height:300px"><table><thead><tr><th>资源</th>${all.map(a=>'<th>'+esc(data.actions[a])+'</th>').join('')}</tr></thead><tbody>
+ ${resources.map((k,i)=>'<tr><td>'+esc(index[k]?.name||k)+'</td>'+all.map(a=>'<td><input type="checkbox" data-key="'+i+'" data-action="'+a+'" aria-label="'+esc((index[k]?.name||k)+' '+data.actions[a])+'" '+(requested(k).includes(a)?'checked':'')+'></td>').join('')+'</tr>').join('')}</tbody></table></div></details>`:'';
  let snapshot=null,seq=0;
  const label=k=>scopeNames[k]+(k==='service'?' · '+init.service+' v'+init.service_version:'');
  form('审核申请 · '+r.owner,`<p>${esc(r.reason)}</p>
@@ -121,19 +128,50 @@ async function reviewGrant(r){
  <label>生效范围<select name="scope">${init.options.map(k=>option(k,label(k),k===init.scope)).join('')}</select></label>
  <p data-description></p>
  <details open><summary>申请资源</summary><div class="rights">${resources.map(k=>box('resources',k,index[k]?.name||'已失效',!!r.resources.length)).join('')}</div></details>
- <strong>本次批准的权限</strong>${checks(r.requested,r.requested)}
- ${r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):''}
+ <h3>本次批准的权限</h3>
+ <details><summary>核对用户申请的字段和操作</summary>${resources.filter(k=>r.resources.includes(k)).map(k=>'<p>'+esc(index[k]?.name||k)+' · '+esc(labels(requested(k)))+'</p>').join('')||'按用途指定范围'}</details>
+ <label>快捷方案<select data-preset>${Object.entries(presets).map(([k,v])=>option(k,v[0])).join('')}</select></label>
+ <p>默认按申请批准。完整使用包括明细、下载、二维码和 API。受控分析包含统计、模型和组合查询。额外授予请在处理说明中写明理由。</p>
+ ${checks(all,r.requested)}${grid}
  ${duration(r.days)}
  <section data-preview aria-live="polite"></section>
  <section data-previous></section>`,async v=>{
   if(v.decision==='yes'&&(!snapshot||snapshot.scope!==v.scope))throw Error('请等待权限核对完成');
-  await call('review',{...v,...base,approve:v.decision==='yes',mask:v.mask==='yes',binding:snapshot?.binding});
+  const picked=selection();
+  if(v.decision==='yes'&&picked.grants&&JSON.stringify(picked.grants)!==JSON.stringify(snapshot.grants))throw Error('授权内容已变化，请重新核对');
+  if(v.decision==='yes'){
+   const extra=Object.entries(snapshot.grants).filter(([k,ops])=>ops.some(a=>!requested(k).includes(a)));
+   if(extra.length&&!confirm('将为 '+extra.length+' 项资源额外授予未申请权限。确认已核对范围和授权理由？'))return Promise.reject(Error('未保存，请重新核对授权范围'));
+  }
+  await call('review',{...v,...base,...picked,approve:v.decision==='yes',binding:snapshot?.binding});
  });
  const el=dialog.querySelector('form'),preview=el.querySelector('[data-preview]'),old=el.querySelector('[data-previous]');
+ const preset=el.querySelector('[data-preset]');
+ const boxes=[...el.querySelectorAll('[name=actions]')],cells=[...el.querySelectorAll('[data-key]')];
+ function selection(){
+  const f=new FormData(el),selected=f.getAll('resources');
+  const grants=Object.fromEntries(selected.map(k=>[k,[]]));
+  for(const c of cells){
+   const k=resources[Number(c.dataset.key)];
+   if(c.checked&&grants[k])grants[k].push(c.dataset.action);
+   c.disabled=!grants[k];
+  }
+  if(grantGrid)for(const b of boxes){
+   const count=Object.values(grants).filter(ops=>ops.includes(b.value)).length;
+   b.checked=count>0;b.indeterminate=count>0&&count<selected.length;
+  }
+  return {resources:selected,actions:boxes.filter(b=>b.checked).map(b=>b.value),grants:grantGrid?grants:undefined,uniform:preset.value!=='requested'};
+ }
+ preset.onchange=()=>{
+  const ops=presets[preset.value][1];if(!ops)return;
+  for(const b of boxes)b.checked=ops.includes(b.value);
+  for(const c of cells)c.checked=(preset.value==='requested'?requested(resources[Number(c.dataset.key)]):ops).includes(c.dataset.action);
+  refresh();
+ };
  const save=el.querySelector('footer .mf-button-primary');
  async function refresh(){
   const n=++seq,f=new FormData(el),kind=f.get('scope'),reject=f.get('decision')==='no';
-  const selected=f.getAll('resources'),ops=reject?[]:f.getAll('actions');
+  const picked=selection(),ops=reject?[]:picked.actions;
   snapshot=null;save.disabled=!reject;preview.textContent='正在核对权限…';old.replaceChildren();
   el.querySelector('[data-description]').textContent=reject?'拒绝本次申请不会撤销已有授权。':{
    query:'仅对当前查询结果生效。重新查询后不继承。',
@@ -141,7 +179,7 @@ async function reviewGrant(r){
    resource:'勾选资源可在其他查询和服务中复用，直至到期或撤销。'
   }[kind];
   try{
-   const v=await call('preview',{...base,scope:kind,resources:selected,actions:ops,mask:f.has('mask')});
+   const v=await call('preview',{...base,...picked,scope:kind,actions:ops,grants:reject?undefined:picked.grants});
    if(n!==seq)return;
    const rows=v.matrix;
    const show=(a,key)=>{
@@ -155,8 +193,8 @@ async function reviewGrant(r){
    preview.innerHTML=`<h3>权限对照 · ${rows.length} 项资源</h3>
     <p>按本次申请场景计算。未勾选的已有权限仍有效，实际交付还需通过数据分级及合同校验。</p>
     ${downloadable?'<p class="rights-warning">已有下载权限仍会生效。若需收回，请核对下方授权记录及账号、等级配置。</p>':''}
-    <div style="overflow:auto"><table><thead><tr><th>权限</th><th>当前拥有</th><th>本次申请</th><th>审批后</th></tr></thead><tbody>
-    ${keys.map(a=>'<tr><td>'+esc(data.actions[a])+'</td><td>'+show(a,'before')+'</td><td>'+(r.requested.includes(a)?'已申请':'—')+'</td><td>'+show(a,'after')+'</td></tr>').join('')}</tbody></table></div>`;
+    <div style="overflow:auto"><table><thead><tr><th>权限</th><th>当前拥有</th><th>本次申请</th><th>本次授予</th><th>审批后</th></tr></thead><tbody>
+    ${keys.map(a=>'<tr><td>'+esc(data.actions[a])+'</td><td>'+show(a,'before')+'</td><td>'+(r.requested.includes(a)?'已申请':'—')+'</td><td>'+Object.values(v.grants).filter(ops=>ops.includes(a)).length+' 项</td><td>'+show(a,'after')+'</td></tr>').join('')}</tbody></table></div>`;
    old.innerHTML='<h3>相关历史授权</h3>'+(v.existing.map((g,i)=>`<article>
     <b>${esc(labels(g.actions))}</b> · ${scopeNames[g.scope]} · ${esc(date(g.expires))}
     <p>${esc(names(g.resources))}</p><button type="button" class="mf-button" data-remove="${i}">撤销这笔授权</button></article>`).join('')||'<p>无生效中的相关申请授权。默认权限和账号规则可在资源授权、账号授权中调整。</p>');
@@ -172,7 +210,18 @@ async function reviewGrant(r){
    snapshot=v;save.disabled=false;
   }catch(e){if(n===seq)preview.textContent=e.message}
  }
- el.onchange=e=>{if(['scope','actions','resources','mask','decision'].includes(e.target.name))refresh()};
+ el.onchange=e=>{
+  const b=e.target;
+  if(b.name==='actions'||b.dataset.action){
+   preset.value='custom';
+   if(b.name==='actions')for(const c of cells)if(c.dataset.action===b.value)c.checked=b.checked;
+   if(b.checked&&!basic.includes(b.value)){
+    boxes.filter(x=>basic.includes(x.value)).forEach(x=>x.checked=true);
+    cells.filter(c=>basic.includes(c.dataset.action)&&(!b.dataset.action||c.dataset.key===b.dataset.key)).forEach(c=>c.checked=true);
+   }
+   refresh();
+  }else if(['scope','resources','decision'].includes(b.name))refresh()
+ };
  await refresh();
 }
 
@@ -190,7 +239,10 @@ async function click(e){
    form('变更历史',r.items.map(x=>'<p>'+esc([date(x.updated_at),x.updated_by,x.change_reason,x.reply||x.reason,labels(x.actions||[])].join(' · '))+'</p>').join(''));
   }
   const r=data.requests.find(x=>x.id===id);
-  if(op==='revoke')form('撤销 '+r.owner+' 的权限','<p>'+esc(names(r.approved))+'</p>',v=>call('revoke',{...v,id,version:r.version}));
+  if(op==='revoke')form('撤销 '+r.owner+' 的权限','<p>'+esc(names(r.approved))+'</p><p>勾选需要撤销的权限。未勾选时将撤销整笔授权，其他生效规则仍保留。</p>'+checks(r.actions.filter(k=>!['discover','overview'].includes(k))),v=>{
+   if(!v.actions.length&&!confirm('确认撤销这一整笔授权？'))throw Error('未撤销');
+   return call('revoke',{...v,id,version:r.version,remove:v.actions});
+  });
   if(op==='review')await reviewGrant(r);
  }catch(err){message(err.message,true)}
 }

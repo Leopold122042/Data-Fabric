@@ -85,9 +85,10 @@ class Scope:
         for req in store.list(TEMP):
             if req['status']=='已批准':
                 for key in req['approved']:
-                    self.all_grants.setdefault((key,req['owner']),[]).append(req)
+                    grant={**req,'actions':req['granted_fields'].get(key,[])} if 'granted_fields' in req else req
+                    self.all_grants.setdefault((key,req['owner']),[]).append(grant)
                     if req.get('scope','resource')=='resource':
-                        self.grants.setdefault((key,req['owner']),[]).append(req)
+                        self.grants.setdefault((key,req['owner']),[]).append(grant)
 
     def resolve(self,obj):
         if isinstance(obj,str):return obj if obj in self.resources else None
@@ -276,7 +277,7 @@ def delivery_access(runtime,user,plan,grade,eligible,metadata,small,flow_id=None
                         or action=='sandbox' and 'compute' in rule['actions']):
                         notes.append(ACTIONS[action]+'已被明确禁止，需管理员先调整资源策略。')
                         return
-        waiting=any(action in q['requested'] and set(ids)<=set(q['resources']) for q in pending)
+        waiting=all(any(k in q['resources'] and action in q.get('requested_fields',{}).get(k,q['requested']) for q in pending) for k in ids)
         choices.append(dict(action=action,pending=waiting,label=ACTIONS[action],effect=effect,resources=ids,
                             names=[scope.resources[k]['name'] for k in ids]))
     if plan.get('output_mode')!='aggregate':

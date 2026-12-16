@@ -99,6 +99,9 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(released['result']['rows'],[['A',18]])
 
         self.assertFalse(released['can_download'])
+        needs=post(path+'/permission-needs',delivery_id=released['delivery_id'])
+        self.assertEqual(list(needs['goals']['product']['missing'].values())[0],['product'])
+        self.assertEqual(list(needs['goals']['qr']['missing'].values())[0],['product','qr'])
         def repeat():
             other=post(BASE+'/'+card['id']+'/run',expected_version=card['version'],confirmed=True)['flow']
             self.assertEqual(self.e.run(self.e.store.require('job',other['job_id']))['state'],'success')

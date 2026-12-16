@@ -166,8 +166,10 @@ export function arrangeTools(host,delivery,flow,ctx){
   }else{
    const msg=document.createElement('p');
    msg.textContent=delivery.download_reason||'当前交付未开放明细下载。';body.append(msg);
-   if(delivery.can_apply_download)add(body,delivery.download_action==='product'?'申请汇总产品下载权限':'申请明细下载权限',()=>{dialog.close();ctx.apply()});
+   if(delivery.can_apply_download)add(body,delivery.download_action==='product'?'申请汇总产品下载':'申请明细下载',()=>{dialog.close();return ctx.apply(delivery.download_action)});
   }
+  if(!item&&!product&&!delivery.is_aggregate&&(delivery.can_download||delivery.can_apply_download))add(body,'选择下载字段',()=>{dialog.close();return ctx.apply('files')});
+  if(!byId('result-code')&&(delivery.can_download||delivery.can_apply_download))add(body,'核对二维码下载权限',()=>{dialog.close();return ctx.apply('qr')});
   if(product&&byId('result-code'))add(body,'清洗版本 · 下载二维码',()=>{dialog.close();ctx.qr(product)});
   proxy('result-code','原始查询 · 下载二维码');
   if(item&&delivery.can_download&&byId('result-code'))add(body,'当前分析版本 · 下载二维码',()=>{dialog.close();return ctx.analysisQR(item.id)});

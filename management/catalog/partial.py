@@ -3,7 +3,7 @@ from platform_core.access import level_for
 from platform_core.resource_acl import current, plan_keys, has_explicit_view
 
 
-def projection(runtime, user, plan, grade, raw, flow):
+def projection(runtime, user, plan, grade, raw, flow, *, for_download=False):
     from sqlglot import exp, parse_one
     from sqlglot.errors import SqlglotError
     from management.catalog.grading import grouped_product
@@ -13,7 +13,7 @@ def projection(runtime, user, plan, grade, raw, flow):
     aggregate = plan.get('output_mode') == 'aggregate'
     if (policy.get('origin') != 'catalog' or grade['level'] >= 5 or grade.get('identity')
             or grade.get('unverified') or len(grade['sources']) != 1 or raw.get('suppressed')
-            or not raw.get('rows') or decision['code'] not in ('permission','sandbox','unsupported')):
+            or not raw.get('rows') or (not for_download and decision['code'] not in ('permission','sandbox','unsupported'))):
         return
     try:
         query = parse_one(flow.get('query_draft') or '')
@@ -66,10 +66,12 @@ def projection(runtime, user, plan, grade, raw, flow):
         if not selected and not calc.get('groups') and len(names)==1:
             return
     else:
-        if plan.get('output_mode')!='object' or decision.get('action') not in ('view','summary','sandbox','compute'):
+        if plan.get('output_mode')!='object' or (not for_download and decision.get('action') not in ('view','summary','sandbox','compute')):
             return
         entitled = {k for k,r in rights.items() if 'view' in r and
                     (scope.resources[k]['grade']<=2 or has_explicit_view(scope,user,k))}
+        if for_download:
+            entitled={k for k in entitled if 'download' in rights[k]}
         keep = {n for n in names if deps[n] and deps[n]<=entitled and not columns[n].get('transform')
                 and columns[n]['classification'] in ('public','internal','health')}
     excluded = set(names)-keep

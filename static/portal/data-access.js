@@ -138,13 +138,14 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
  });
 }
 
+import {requestUse} from './permission-needs.js?v=0.1.146';
 import {mountWorkbench} from './sandbox-workbench.js?v=0.1.144';
 export function overview({host,delivery,flow,api,esc,research,analyze,save,resume,revise}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
  const names={view:'申请查看明细',mask:'申请脱敏预览',compute:'申请统计计算',sandbox:'申请受控分析',summary:'申请查看汇总',product:'申请下载汇总产品'};
  const product=o.access?.choices?.find(c=>c.action==='product');
  const options=[...(o.access?.choices||[])].filter(c=>c.action!=='product').sort((a,b)=>Number(b.action===g.decision?.action)-Number(a.action===g.decision?.action));
- const progress=async()=> (await import('./permissions.js?v=0.1.145')).permissions({requests:true});
+ const progress=async()=> (await import('./permissions.js?v=0.1.146')).permissions({requests:true});
  const display=name=>esc(o.schema.find(c=>c.name===name)?.label||name);
  const partial=o.partial;
  const visible=partial?`<section aria-label="已授权结果">
@@ -160,6 +161,7 @@ export function overview({host,delivery,flow,api,esc,research,analyze,save,resum
  ${o.recovery?.count?'<button class="button primary" data-draft="count">改为计数 · 预览</button>':''}
  <button class="button" data-requery>${g.decision?.code==='unsupported'?'调整统计字段':g.decision?.code==='threshold'?'调整筛选范围':'修改查询条件'}</button>
  ${options.map((v,i)=>'<button class="button" data-apply="'+i+'">'+esc(v.pending?v.label+' · 查看审批进度':names[v.action]||'申请'+v.label)+'</button>').join('')}
+ ${g.level<5&&!['threshold','unsupported','policy','special'].includes(g.decision?.code)?'<button class="button" data-files>下载选项</button>':''}
  ${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}
  <button class="button" data-special ${options.length&&g.level!==5?'hidden':''}>${g.source_count?'申请源端计数或专项使用':g.level===5?'申请专项使用':'其他用途与咨询'}</button>
  </div>
@@ -175,65 +177,19 @@ export function overview({host,delivery,flow,api,esc,research,analyze,save,resum
  <div role="status" data-status></div>
  <div class="actions">
  <button class="button primary" data-start>进一步分析</button></div></section>`;
+ host.querySelector('[data-files]')?.addEventListener('click',()=>requestUse({api,flow,delivery,goal:'files'}));
  host.querySelector('[data-code]')?.addEventListener('click',()=>accessDialog({api,esc,source,mode:'qr'}));
  host.querySelector('[data-requery]').onclick=()=>revise();
  host.querySelectorAll('[data-draft]').forEach(b=>b.onclick=()=>revise(o.recovery[b.dataset.draft]));
  host.querySelector('[data-special]').onclick=()=>accessDialog({api,esc,source,mode:'request',countAvailable:g.source_count});
  host.querySelectorAll('[data-apply]').forEach(b=>{
   const choice=options[b.dataset.apply];
-  b.onclick=()=>choice.pending?progress():permissionDialog({api,esc,source,delivery,choice,progress,flow,onSent:()=>{
+  b.onclick=()=>choice.pending?progress():requestUse({api,flow,delivery,goal:choice.action,onSent:()=>{
    choice.pending=true;b.textContent=choice.label+' · 查看审批进度';
   }});
  });
- const requestProduct=product?b=>product.pending?progress():permissionDialog({api,esc,source,delivery,choice:product,progress,flow,onSent:()=>{
+ const requestProduct=product?b=>product.pending?progress():requestUse({api,flow,delivery,goal:'product',onSent:()=>{
   product.pending=true;b.textContent='查看下载审批进度';
  }}):null;
  mountWorkbench(host.querySelector('.sb-work'),{delivery,source,api,esc,analyze,requestProduct,save:save||(()=>research({api,esc,source})),resume});
-}
-
-function permissionDialog({api,esc,source,delivery,choice,progress,flow,onSent}){
- const d=document.createElement('dialog');
- const notes=delivery.overview.access?.notes||[];
- const choices=[choice];
- d.className='research-dialog';
- d.innerHTML=`<header><strong>申请${esc(choice.label)}</strong><button class="button small">关闭</button></header>
- <section>
- ${notes.map(n=>'<p>'+esc(n)+'</p>').join('')}
- ${choices.length?`<form><label hidden>待申请权限<select>${choices.map((v,i)=>'<option value="'+i+'">'+esc(v.label)+'</option>').join('')}</select></label>
- <div data-gap></div><label>使用期限（天）<input type="number" value="7" min="1" max="3650" required></label>
- <label>申请用途<textarea required maxlength="300" placeholder="说明要完成的工作"></textarea></label>
- <button class="button primary">提交权限申请</button></form>`:''}
- <p role="status"></p><button class="button small" data-special ${delivery.overview.aggregate?'hidden':''}>${delivery.grading.source_count?'申请源端计数或其他专项用途':'其他用途 · 单次交付申请'}</button></section>`;
- document.body.append(d);
- d.onclose=()=>d.remove();
- const get=q=>d.querySelector(q);
- get('header button').onclick=()=>d.close();
- get('[data-special]').onclick=()=>{
-  d.close();
-  accessDialog({api,esc,source,mode:'request',countAvailable:delivery.grading.source_count});
- };
- d.showModal();
- if(!choices.length)return;
- const form=get('form'),select=get('select'),status=get('[role=status]');
- select.onchange=()=>{
-  const v=choices[select.value];
-  get('[data-gap]').innerHTML=`<p>缺少授权 · <strong>${esc(v.label)}</strong>。${esc(v.effect)}</p>
-   <details open><summary>申请范围（${v.names.length} 项）</summary><ul style="max-height:10rem;overflow:auto;overflow-wrap:anywhere">${v.names.map(n=>'<li>'+esc(n)+'</li>').join('')}</ul></details>
-   <p>同时包含资源发现和数据总览。审批后仍按数据分级和交付策略执行。</p>`;
- };
- select.onchange();
- form.onsubmit=async e=>{
-  e.preventDefault();
-  const v=choices[select.value];
-  form.inert=true;
-  try{
-   await api('/api/portal/permissions/apply',{flow:source.flow,sql:flow.query_mode==='professional',resources:v.resources,actions:['discover','overview',v.action],days:Number(get('input').value),reason:get('textarea').value.trim()});
-   form.remove();
-   onSent();
-   status.textContent=v.label+'申请已提交。批准后可继续原查询，过期结果需要重新查询。';
-   const link=document.createElement('button');
-   link.className='button';link.textContent='查看审批进度';link.onclick=()=>{d.close();progress()};
-   status.after(link);
-  }catch(err){status.textContent=err.message;form.inert=false}
- };
 }

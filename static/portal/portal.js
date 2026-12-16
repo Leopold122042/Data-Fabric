@@ -1,8 +1,8 @@
 import {insightHTML} from './insight.js?v=135';
-import {arrangeTools} from './processing.js?v=0.1.145';
+import {arrangeTools} from './processing.js?v=0.1.146';
 import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=137';
 import {research} from '/static/portal/research.js?v=137';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.145';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.146';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -179,7 +179,7 @@ async function home(gen){
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
  fieldChangeController = new AbortController();
- button('my-permissions',async()=> (await import('./permissions.js?v=0.1.145')).permissions());
+ button('my-permissions',async()=> (await import('./permissions.js?v=0.1.146')).permissions());
  button('home-grants',()=>accessDialog({api,esc}));
  refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
 }
@@ -924,12 +924,39 @@ function reviseResult(sql){
   go('query');
  }else reviseAsk(flow);
 }
+let grantWatch;
+function followGrants(gen,id,deliveryId){
+ clearInterval(grantWatch);
+ let previous=null,running=false;
+ const tick=async()=>{
+  if(gen!==routeGeneration||flow?.id!==id||delivery?.delivery_id!==deliveryId){clearInterval(timer);return}
+  if(running||document.hidden||document.querySelector('dialog[open]')||busy)return;
+  running=true;
+  try{
+   const {requests}=await api('/api/portal/permissions/notice',{flow:id});
+   if(gen!==routeGeneration||delivery?.delivery_id!==deliveryId)return;
+   const now=Object.fromEntries(requests.map(r=>[r.id,r.status==='已批准'&&r.expires&&Date.parse(r.expires)<=Date.now()?'已到期':r.status+'-'+r.version]));
+   const updated=requests.find(r=>r.status!=='待审批'&&((previous&&previous[r.id]!==now[r.id])||sessionStorage.getItem('permission-request:'+id)===r.id));
+   if(updated){
+    if(document.querySelector('dialog[open]'))return;
+    clearInterval(timer);
+    sessionStorage.removeItem('permission-request:'+id);
+    await readResult(gen,deliveryId);
+    if(gen===routeGeneration)toast('权限申请'+(now[updated.id]==='已到期'?'已到期':updated.status)+'，已重新核对原结果。');
+   }
+   previous=now;
+  }catch{}finally{running=false}
+ };
+ const timer=grantWatch=setInterval(tick,12000);
+ tick();
+}
 async function readResult(gen,expectedDelivery=null){
  try{
   const request=expectedDelivery?'result?delivery_id='+encodeURIComponent(expectedDelivery):'result';
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
+  followGrants(gen,flow.id,result.delivery_id);
   $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.overview.aggregate?'<p>统计已完成，以下按当前授权范围展示。</p>':result.can_research?'<p>可对本次结果进行受控分析。</p>':'<p>请查看下方的交付说明和可选操作。</p>'):result.data_read?.mode==='fallback'
    ?'<p>实时来源暂不可用，已按本次条件交付上一版结果。</p>'
    :result.result?.notice==='完整数据集'
@@ -945,7 +972,7 @@ async function readResult(gen,expectedDelivery=null){
   $('#results').innerHTML=errorBox(error)+(canApply?'<button class="button primary" id="scope-apply">申请'+esc(needed)+'</button>':'')+
    '<button class="button" id="revise-result">修改原查询</button>'+
    '<button class="button" id="read-again">重新读取结果</button>';
-  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
+  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.1.146')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
   button('revise-result',()=>reviseResult());
   button('read-again',()=>readResult(gen,expectedDelivery));
  }
@@ -1175,7 +1202,7 @@ function renderResult(){
    return sandbox({api,esc,source:{...source,product:options.product||''},goal:options.goal,cleaning:options.cleaning,
     analyze:()=>research({api,esc,analysis:true,source}),save:saveAnalysis});
   }
-  const {workspace}=await import('./processing.js?v=0.1.145');
+  const {workspace}=await import('./processing.js?v=0.1.146');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
   await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow,options);
@@ -1496,8 +1523,7 @@ function renderResult(){
   quality:c=>openQuality('auto',view.can_process?c:{select:c.select}),
   download:id=>downloadResultFile(currentFlowId,currentDeliveryId,null,'xlsx',id),
   qr:id=>openResultCode(null,'quality',id),analysisQR:id=>openResultCode(null,'xlsx',null,id),
-  apply:async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,flow:currentFlowId,
-   actions:['discover','overview',view.download_action||'download'],resources:view.download_resources,reason:'申请下载本次查询结果'})
+  apply:async goal=>(await import('./permission-needs.js?v=0.1.146')).requestUse({api,delivery:view,flow:activeFlow,goal})
  });
 
  if(replay)offerReplay({api,host:$('#results'),source:{flow:currentFlowId,delivery:currentDeliveryId},key:replay,view,tools});
@@ -1542,7 +1568,7 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=0.1.146')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
  if(builder.previewRecovery){

@@ -34,6 +34,7 @@ export async function permissions(context={}){
    (tab==='owned'?'<p>账户等级 A'+data.level+' · 当前有效范围</p>'+owned:
    '<button data-special>查看和使用专项授权</button><div data-special-list>正在核对专项申请…</div><h3>资源申请</h3>'+
    (requests.map((r,i)=>'<article><b>'+esc(r.status==='已批准'&&r.expired?'已过期':r.status)+'</b> · '+esc(r.reason)+'<small>'+esc((r.approved||r.resources).map(k=>items[k]?.name||'当前不可见').join('、'))+' · '+esc((r.status==='已批准'?({query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'}[r.scope||'resource']+' · '):'')+labels(r.actions||r.requested))+' · '+esc(r.reply||(r.status==='待审批'?'等待管理员处理':''))+(r.status==='已批准'?' · '+esc(date(r.expires)):'')+'</small>'+
+   ((r.granted_fields||r.requested_fields)?'<details><summary>各资源的权限</summary>'+Object.entries(r.granted_fields||r.requested_fields).map(([k,v])=>'<small>'+esc(items[k]?.name||'当前不可见')+' · '+esc(labels(v))+'</small>').join('')+'</details>':'')+
    (r.status==='待审批'?'<button data-withdraw="'+i+'">撤回申请</button>':'')+
    (r.status==='已批准'&&!r.expired&&(r.flow||r.draft||r.candidate)?'<button data-resume="'+i+'">继续原查询</button>':'')+(r.status==='已批准'?'<button data-renew="'+i+'">申请续期</button>':'')+'</article>').join('')||'暂无资源申请'));
   get('[data-tab="'+tab+'"]').className='primary';
@@ -48,7 +49,7 @@ export async function permissions(context={}){
    msg.textContent='';
    if(b.tab){tab=b.tab;list();return}
    if(b.grants!==undefined||b.special!==undefined){
-    const {accessDialog}=await import('./data-access.js?v=0.1.145');
+    const {accessDialog}=await import('./data-access.js?v=0.1.146');
     return accessDialog({esc,api:call,mode:b.grants!==undefined?'credentials':'specials'});
    }
    if(b.withdraw!==undefined){
@@ -57,7 +58,7 @@ export async function permissions(context={}){
    }
    if(b.renew){
     const r=requests[b.renew];
-    try{await refresh(true);form({...r,resources:r.approved})}catch(e){msg.textContent=e.message}
+    try{await refresh(true);form({...r,resources:r.approved,renewing:true})}catch(e){msg.textContent=e.message}
    }
    if(b.resume){
     const r=requests[b.resume];d.close();
@@ -106,7 +107,15 @@ export async function permissions(context={}){
    e.preventDefault();const f=new FormData(e.target);main.inert=true;
    try{
     if(targeted&&!selected.size)throw Error('请至少选择一项本次所需的资源');
-    await call('apply',{resources:[...selected].filter(k=>items[k]),actions:targeted?actions:f.getAll('actions'),days:Number(f.get('days')),reason:f.get('reason'),flow:ctx.flow||null,candidate:ctx.candidate,draft:f.has('save')?ctx.draft:'',sql:ctx.sql});
+    const resources=[...selected].filter(k=>items[k]);
+    let ops=targeted?actions:f.getAll('actions'),mapped;
+    if(targeted&&ops.includes('overview')){
+     const entries=resources.map(k=>[k,ctx.renewing?ctx.granted_fields?.[k]||ops:ops.filter(a=>['discover','overview'].includes(a)||!items[k].rights.includes(a))]);
+     mapped=Object.fromEntries(entries.filter(([,v])=>v.length>2||ops.length<=2));
+     if(!Object.keys(mapped).length)throw Error('所需资源权限已具备，请刷新原查询核对交付策略。');
+     ops=[...new Set(Object.values(mapped).flat())];
+    }
+    await call('apply',{resources:mapped?Object.keys(mapped):resources,requested_fields:mapped,actions:ops,days:Number(f.get('days')),reason:f.get('reason'),flow:ctx.flow||null,candidate:ctx.candidate,draft:f.has('save')?ctx.draft:'',sql:ctx.sql});
     await refresh();tab="requests";msg.textContent='已提交，可在这里查看审批结果。';list();
    }catch(err){msg.textContent=err.message}finally{main.inert=false}
   };
