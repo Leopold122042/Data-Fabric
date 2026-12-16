@@ -20,6 +20,28 @@ class LogicalTablesTest(unittest.TestCase):
     query = test_cleaning_product.CleaningProductTest.query
     catalog_source = test_join_review.JoinReviewTest.catalog_source
 
+    def test_table_metadata_sizes(self):
+        fields = {field['name']: field['id'] for field in self.m.catalog.objects(kind='field')}
+        body = {'name':'整理后的观测',
+                'columns':[{'source':fields['cohort'],'label':'观测组'},
+                           {'source':fields['value'],'label':'绝对值','operator':'abs'}],
+                'cleaning':[{'field':fields['cohort'],'op':'trim'}],
+                'distinct':True}
+        published = self.post(PATH+'/publish',body)
+        oid = published['id']
+
+        def sizes():
+            return self.client.get('/api/management/items/object?include_sizes=true',headers=ADMIN).json()['table_sizes']
+
+        original = sizes()[oid]
+        self.assertGreater(original,0)
+        self.assertEqual(sizes()[oid],original)
+        edit = {**body,'id':oid,'expected_version':published['version'],'columns':published['columns'][:1]}
+        updated = self.post(PATH+'/publish',edit)
+        self.assertLess(sizes()[oid],original)
+        self.post(f'{PATH}/{oid}/retire',{'expected_version':updated['version']})
+        self.assertNotIn(oid,sizes())
+
     def test_publish_query_live_remove_field_restore_and_retire(self):
         fields = {field['name']: field['id'] for field in self.m.catalog.objects(kind='field')}
         body = {'name':'整理后的观测',

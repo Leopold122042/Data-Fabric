@@ -167,13 +167,18 @@ def create_router(runtime,identity):
                 'capabilities':{'sources':['SQLite','CSV','JSON','EMR JSON','WebDAV','GitHub','Apache Doris'],'external_sources':'已接入：云盘目录、虚拟表和服务端配置的 Doris 库','standards':'本地schema，未验证国家/行业标准'}}
 
     @router.get('/items/{kind}')
-    def items(kind:str,request:Request,q:str='',at:str|None=None):
+    def items(kind:str,request:Request,q:str='',at:str|None=None,include_sizes:bool=False):
         user=who(request)
         if kind not in READ_KINDS:raise DomainError('未知资源类型',404)
         require_resource(user,kind)
         rows=m.store.list(kind,at)
-        return {'items':[management_record(runtime,kind,r,user) for r in rows if can_read(kind,r,user)
-                         and in_data_scope(kind,r,user) and (not q or q.lower() in str(r).lower())]}
+        visible=[r for r in rows if can_read(kind,r,user) and in_data_scope(kind,r,user)
+                 and (not q or q.lower() in str(r).lower())]
+        result={'items':[management_record(runtime,kind,r,user) for r in visible]}
+        if include_sizes and kind=='object':
+            from management.catalog.table_sizes import table_sizes
+            result['table_sizes']=table_sizes(m.store,visible,at)
+        return result
 
     @router.get('/items/{kind}/{oid}/history')
     def history(kind:str,oid:str,request:Request):

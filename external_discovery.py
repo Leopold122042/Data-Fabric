@@ -25,6 +25,10 @@ def save_registry(username,records):
     with open(temp,'w',encoding='utf-8',opener=lambda p,f:os.open(p,f,0o600)) as file:
         json.dump(records,file,ensure_ascii=False,indent=2)
     os.replace(temp,path)
+def definition_bytes(item):
+    return len(json.dumps(item,ensure_ascii=False).encode('utf-8'))
+
+
 def definitions(username=None):
     with LOCK:
         if username is not None:items=list(read_registry(username).values())
@@ -33,7 +37,9 @@ def definitions(username=None):
             if DIRECTORY.exists():
                 for path in DIRECTORY.glob('*.json'):
                     items.extend(json.loads(path.read_text(encoding='utf-8')).values())
-            items=[{k:v for k,v in item.items() if k not in ('path','member')} for item in items]
+            items=[{**{k:v for k,v in item.items() if k not in ('path','member')},'metadata_bytes':definition_bytes(item)} for item in items]
+            return items
+        items=[{**item,'metadata_bytes':definition_bytes(item)} for item in items]
         return items
 
 
@@ -235,7 +241,7 @@ def describe_collection(group,records,anonymous=False):
     sources=[records[k] for k in group['source_ids'] if k in records]
     # Prefix business columns to prevent collision with provenance columns.
     fields=list(dict.fromkeys(c for r in sources for c in r['columns']))
-    result={**group,'columns':PROVENANCE+['数据·'+c for c in fields],
+    result={**group,'metadata_bytes':definition_bytes(group),'columns':PROVENANCE+['数据·'+c for c in fields],
             'types':['VARCHAR']*(len(PROVENANCE)+len(fields)),
             'sources':[{'id':r['id'],'directory':str(Path(r['path']).parent),'path':r['path'],
                         'member':r.get('member') or '', 'sheet':r['sheet'],'status':r['status']} for r in sources]}

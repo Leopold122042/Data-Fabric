@@ -22,3 +22,7 @@
 .resource-layout>* , .resource-row>div{min-width:0}.resource-row{overflow-wrap:anywhere}.resource-row .mf-button{white-space:normal}.resource-layout .mf-table-wrap{max-width:100%}.resource-layout .mf-panel{overflow:hidden}
 body.mf-app .management-toolbar>input,body.mf-app .management-toolbar>select,body.mf-app .mf-topbar select{border:1px solid #cbd7e1;border-radius:7px;padding:8px 10px;font:inherit;color:#273849;background:white;max-width:100%;min-width:0}
 body.mf-app .management-toolbar>input{flex:1;min-width:160px}.resource-stats>div{min-width:0}.resource-stats b{overflow-wrap:anywhere}
+
+.size-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:#f7fafc;border-bottom:1px solid #e3e9ef}
+.size-header #size-sort{color:#09689d;font:inherit;border:0;background:transparent;cursor:pointer;padding:5px 0}
+.resource-row .table-bytes{align-self:center;white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums;color:#35536b}
