@@ -302,7 +302,7 @@ def create_router(runtime, identity):
                     'query_text':service.get('query_text') or (option or {}).get('example') or (option or {}).get('template')})
         custom_cards=[]
         saved_custom=store.list(custom.KIND)
-        signatures=discovery.DiscoveryCatalog(runtime).signatures if any(
+        signatures=discovery.DiscoveryCatalog(runtime) if any(
             service.get('source_signatures') for service in saved_custom) else {}
         for service in saved_custom:
             try:
@@ -311,7 +311,7 @@ def create_router(runtime, identity):
                 continue
             if not (card:=custom.service_card(store,service,principal)):
                 continue
-            if any(signatures.get(oid)!=digest for oid,digest in service.get('source_signatures',{}).items()):
+            if any(not signatures.matches(oid,digest) for oid,digest in service.get('source_signatures',{}).items()):
                 card['status']='来源已变化 · 运行时重新核对'
             kind=service.get('kind') or custom_service_kind(store.get('intake_flow',service.get('trial_flow') or '') or {})
             card.update(owned=card['editable'],kind=kind,
@@ -415,7 +415,10 @@ def create_router(runtime, identity):
                 allowed=scope.rights(principal,field['id'])
                 if not scope.visible(principal,field['id']):continue
                 definition=definitions.get(field['id'],{})
-                fields.append({'permissions':sorted(allowed),'grade':grades.get(field['id'],3),'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
+                conversion=field.get('structure',{}).get('conversion') or {}
+                fields.append({'unit':field.get('structure',{}).get('unit') or definition.get('unit',''),
+                    'unit_mode':conversion.get('mode',''),'source_unit':conversion.get('source',''),
+                    'permissions':sorted(allowed),'grade':grades.get(field['id'],3),'id':field['id'],'name':field['name'],'label':definition.get('label') or field['name'],
                     'definition':definition.get('definition',''),'aliases':definition.get('aliases',[]) if definition.get('status')=='confirmed' else [],
                     'status':definition.get('status','draft'),
                     'classification':field_classification(field),'type':field.get('structure',{}).get('type','unknown')})
@@ -674,10 +677,11 @@ def create_router(runtime, identity):
             flow={**flow,'skill_execution':timing}
         from management.catalog.grading import decide, switches
         grade=decide(runtime,plan) if plan else None
-        from platform_core.resource_acl import plan_rights,verified_admin
-        downloads=bool(plan and 'download' in plan_rights(runtime,principal,plan) and (
-            switches(store,grade['level'])['download'] or (verified_admin(runtime,principal)
-            and not store.get('grade_switches',str(grade['level'])))))
+        from platform_core.resource_acl import plan_rights
+        from management.catalog.products import assess
+        rights=plan_rights(runtime,principal,plan) if plan else set()
+        from execution.result_downloads import release
+        downloads=bool(plan and release(runtime,plan,principal,flow=flow)['can_download'])
         return {'flow':flow,'can_recount':can_recount(flow,principal),
                 'can_edit_query':can_edit_query(flow,principal),
                 'can_register_dataset_service':can_register_dataset(flow,principal),
@@ -802,8 +806,8 @@ def create_router(runtime, identity):
                 if type(page)!=int or page<0 or not product:raise DomainError('请选择版本和页码')
                 ctx=context_for(runtime,flow_id,delivery_id,principal)
                 _,table,_=read_product(ctx,product)
-                result=dict(columns=table['columns'],rows=len(table['rows']),preview=table['rows'][page*50:page*50+50])
-        return JSONResponse(dict(columns=result['columns'],rows=result['rows'],**({'preview':result['preview']} if 'preview' in result else {})),headers={'Cache-Control':'no-store'})
+                result=dict(columns=table['columns'],units=table.get('units',{}),rows=len(table['rows']),preview=table['rows'][page*50:page*50+50])
+        return JSONResponse(dict(columns=result['columns'],rows=result['rows'],**({'units':result['units']} if result.get('units') else {}),**({'preview':result['preview']} if 'preview' in result else {})),headers={'Cache-Control':'no-store'})
 
     @router.post('/queries/{flow_id}/analysis/{action}')
     def analyze_delivery(flow_id:str, action:str, body:dict, request:Request, tasks:BackgroundTasks):
@@ -844,6 +848,12 @@ def create_router(runtime, identity):
             result=handle(runtime,principal,flow_id,'run' if action=='submit' else action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
+    @router.post('/my-analysis/{action}')
+    def personal_analysis(action:str, body:dict, request:Request):
+        from execution.analysis_space import handle
+        result=handle(runtime,user(request,'delivery.read'),action,body)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @router.post('/sandbox/{action}')
     def sandbox(action:str,body:dict,request:Request):
         from execution.sandbox_products import handle
@@ -882,8 +892,8 @@ def create_router(runtime, identity):
         if frame is None:
             plan_id=store.require('intake_flow',flow_id)['execution_plan_id']
             plan=runtime.execution.store.require('plan',plan_id)
-            from execution.result_downloads import download_permissions
-            payload['can_bundle']=payload['can_bundle'] and download_permissions(plan,principal)['can_download']
+            from execution.result_downloads import release
+            payload['can_bundle']=payload['can_bundle'] and release(runtime,plan,principal)['can_download']
             return JSONResponse(payload,headers=headers)
         png,overlaid=payload
         runtime.management.evidence.record({'object_kind':'source','object_id':args[0]['id'],
@@ -1048,8 +1058,18 @@ def create_router(runtime, identity):
         return includes(row['proposal']) or includes(row.get('plan')) or includes(row.get('hints'))
 
     def candidate_output_blocker(card, principal, *, listing=False):
+        from platform_core.resource_acl import state
+        from platform_core.grant_scope import bind
+        previous=state.get()
+        bind(runtime,candidate=card)
+        try:
+            return candidate_access(card,principal,listing=listing)
+        finally:
+            state.set(previous)
+
+    def candidate_access(card, principal, *, listing=False):
         from platform_core.resource_acl import Missing, ACTIONS
-        if card['status']!='ready' or level_for(principal)==5:
+        if card['status']!='ready':
             return None
         row=store.require(discovery.CANDIDATE,card['id'])
         proposal=row['proposal']
@@ -1069,6 +1089,26 @@ def create_router(runtime, identity):
                 scope=current(runtime)
                 rights=set.intersection(*(scope.rights(principal,k) for k in shape['fields']))
                 card['sandbox_only']='view' not in rights and 'sandbox' in rights
+                from management.catalog.products import rules
+                high=max((scope.resources.get(k,{}).get('grade',3) for k in shape['fields']),default=3)
+                settings=rules(store,high)
+                calculation=shape.get('calculation') if isinstance(shape.get('calculation'),dict) else {}
+                grouped=bool(card['plan'].get('groups') or calculation.get('groups') or calculation.get('measures'))
+                aggregate=bool(shape.get('calculation'))
+                target=settings['grouped' if grouped else 'total'] if aggregate else high
+                if high>=5:target=5
+                elif aggregate and any(scope.resources.get(k,{}).get('manual') for k in shape['fields']):target=max(high,target)
+                elif aggregate and shape.get('filters'):target=max(target,min(3,high))
+                if high>=3 and high<5:
+                    from management.catalog.grading import switches
+                    if not switches(store,high)['sandbox'] and (aggregate or card['sandbox_only']):
+                        if listing:card['status']='needs_review'
+                        return '管理员已关闭该等级的受控计算，请联系管理员核对交付策略。'
+                if high==5:route='专项审批，普通查询仅提供结构'
+                elif aggregate:route='查看汇总结果，交付时复核分组保护'
+                elif card['sandbox_only']:route='受控分析，不展示原始明细'
+                else:route='按授权查看，交付时复核'
+                card['grading_hint']=f'使用字段最高 L{high} · 预计产品 L{target} · {route}'
         except Missing as exc:
             if not listing:raise
             if exc.action=='discover':
@@ -1078,7 +1118,7 @@ def create_router(runtime, identity):
             card['permission_request']={'resources':exc.resources,
                 'actions':list(dict.fromkeys(['discover','overview',*actions]))}
             if set(actions)<={'compute','sandbox','join'}:
-                return '当前数据范围不允许本次计算。请申请数据使用范围，或由管理员核对字段分级和禁用规则。'
+                return '本次缺少'+ '、'.join(ACTIONS[a] for a in actions)+'权限。申请后可按批准范围计算。'
             return '当前账户缺少'+ '、'.join(ACTIONS[a] for a in actions)+'权限，授权后可运行。'
         except DomainError as exc:
             if not listing:raise
@@ -1109,7 +1149,7 @@ def create_router(runtime, identity):
             high=max((v for (sid,table,_),v in ratings.items() if (sid,table) in used),default=3)
             card['grading_hint']='来源最高 L'+str(high)+'，执行查询时按输出字段和授权确定交付范围。'
             if blocker:=candidate_output_blocker(card,principal,listing=True):
-                card.update(status='restricted',gap=blocker)
+                card.update(status='restricted' if card.get('permission_request') else 'needs_review',gap=blocker)
         cards=[card for card in cards if not card.get('hidden')]
         if not can_prepare_custom_service(principal):
             for card in cards:
@@ -1220,6 +1260,9 @@ def create_router(runtime, identity):
                 intent,steps,unchanged=candidate_templates.configured(row,template,options,ready=card['status']=='ready')
             binding={key:card[key] for key in ('id','version','name')}
             binding.update(fixed=unchanged,editor_options=options)
+            if unchanged:
+                from platform_core.grant_scope import bind
+                bind(runtime,candidate=binding)
             if unchanged:
                 binding['column_labels']=card['plan']['column_labels']
                 binding['group_columns']=card['plan'].get('group_columns',[])
@@ -1542,10 +1585,12 @@ def create_router(runtime, identity):
         if shape.get('analysis_columns'):
             outputs=shape['analysis_columns']
         from management.catalog.grading import decide
+        from management.catalog.grading import LABELS as grading_labels
         preview_rules={f['name']:{'classification':field_classification(f),'source_fields':[{'id':f['id']}]}
                        for f in shape['output_fields']}
         if calculation and not preview_rules:
-            preview_rules={'count':{'classification':'aggregate','transform':'count'}}
+            from management.catalog.grading import LABELS as grading_labels
+        preview_rules={'count':{'classification':'aggregate','transform':'count'}}
         preview_grade=decide(runtime,{'output_policy':{'origin':'catalog','columns':preview_rules},
               'execution_policy':{'scope':{'filters':shape['filters'],'kind':'aggregate_lookup' if calculation else 'lookup'},
                                   'calculation':calculation},
@@ -1555,8 +1600,21 @@ def create_router(runtime, identity):
             scope=current(runtime)
             rights=set.intersection(*(scope.rights(principal,k) for k in shape['fields']))
             if 'view' not in rights and 'sandbox' in rights:
-                preview_grade['route']='自动进入数据沙箱，仅交付授权产品'
-        return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,'grading':preview_grade,
+                preview_grade['route']='可受控分析，不提供原始明细'
+        if shape.get('fields'):
+            from management.catalog.products import rules
+            from platform_core.resource_acl import current
+            acl=current(runtime)
+            high=max([preview_grade['level']]+[acl.resources.get(k,{}).get('grade',3) for k in shape['fields']])
+            settings=rules(store,high)
+            preview_grade.update(level=high,label=grading_labels[high])
+            if high==5:preview_grade['route']='专项审批，普通查询只提供结构'
+            elif calculation:
+                target=settings['grouped' if calculation.get('groups') or calculation.get('measures') else 'total']
+                preview_grade['route']=f'预计汇总产品 L{target}，最小分组 {max(5,settings["minimum"])}'
+            elif high>=3 and level_for(principal)<high:
+                preview_grade['route']='受控分析，不提供原始明细'
+        return {'sql':shape['sql'],'outputs':outputs,'calculation':calculation,'analysis_columns':shape.get('analysis_columns',[]),'grading':preview_grade,
             'filters':shape['filters'],'max_rows':shape['max_rows'],'tables':[t['name'] for t in shape['tables']],
             'order_by':shape['order_by'],'complete_dataset':dataset}
 
@@ -1851,6 +1909,9 @@ def create_router(runtime, identity):
                 raise DomainError('执行方案的来源已超出候选范围，请重新提交。',403)
             candidate_templates.require_selected_scope(binding,flow)
             calculation=shape.get('calculation') or {}
+            if binding.get('fixed'):
+                from platform_core.grant_scope import bind
+                bind(runtime,candidate=binding)
             require_candidate_skill(flow,plan,principal)
         require_plan_scope(principal,runtime,plan)
         plan=runtime.execution.store.require('plan',plan['id'],plan['version'])

@@ -9,30 +9,61 @@ export async function permissions(context={}){
  if(active?.open)return;
  const d=active=document.createElement('dialog');
  d.style.cssText='width:min(700px,94vw);padding:24px;border:1px solid #d9e5e2;border-radius:18px;color:#173632;max-height:86vh;overflow:auto;background:white;box-shadow:0 24px 85px #0f352e25';
- d.innerHTML='<style>.perm-area{font-size:14px;line-height:1.7}.perm-area article{padding:12px 0;border-bottom:1px solid #dfebe6;overflow-wrap:anywhere}.perm-area button,.perm-area input:not([type=checkbox]),.perm-area textarea,.perm-area select{padding:8px 12px;border:1px solid #ccdcd8;border-radius:8px;background:white;margin:4px;color:#175c50;font:inherit}.perm-area button{cursor:pointer}.perm-area button:hover,.perm-area button.primary{background:#186b59;color:white}.perm-area label{display:inline-block;margin:4px}.perm-area input[type=checkbox]{width:auto;display:inline}.perm-area small{display:block;color:#5e776e}.perm-area input[type=search],.perm-area textarea{width:96%}</style><div class="perm-area"><button style="float:right">关闭</button><h2>我的权限</h2><p role="alert"></p><section>正在核对权限…</section></div>';
+ d.innerHTML='<style>.perm-area{font-size:14px;line-height:1.7}.perm-area article{padding:12px 0;border-bottom:1px solid #dfebe6;overflow-wrap:anywhere}.perm-area button,.perm-area input:not([type=checkbox]),.perm-area textarea,.perm-area select{padding:8px 12px;border:1px solid #ccdcd8;border-radius:8px;background:white;margin:4px;color:#175c50;font:inherit}.perm-area button{cursor:pointer}.perm-area button:hover,.perm-area button.primary{background:#186b59;color:white}.perm-area label{display:inline-block;margin:4px}.perm-area input[type=checkbox]{width:auto;display:inline}.perm-area small{display:block;color:#5e776e}.perm-area input[type=search],.perm-area textarea{width:96%}</style><div class="perm-area"><button style="float:right">关闭</button><h2>我的权限</h2><small>仅适用于单次查询或服务版本的授权，请在「我的申请」查看生效范围。</small><p role="alert"></p><section>正在核对权限…</section></div>';
  document.body.append(d);d.showModal();d.onclose=()=>d.remove();d.querySelector('button').onclick=()=>d.close();
  const main=d.querySelector('section'),msg=d.querySelector('[role=alert]'),get=s=>main.querySelector(s);
  let data,items,requests;
- const labels=keys=>keys.map(k=>data.actions[k]).join('、');
- async function refresh(){
-  data=await call('mine');items=Object.fromEntries(data.resources.map(r=>[r.id,r]));requests=data.requests.slice().reverse();
+ const labels=keys=>keys.map(k=>k==='sandbox'?'受控分析':data.actions[k]).join('、');
+ async function refresh(picker=false){
+  data=await call('mine',{picker});items=Object.fromEntries(data.resources.map(r=>[r.id,r]));requests=data.requests.slice().sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)));
  }
+ let tab=context.requests?'requests':'owned';
  function list(){
-  main.innerHTML='<b>A'+data.level+' · '+(data.level===5?'管理员拥有全部平台资源权限':'按资源核验使用范围')+'</b><p>'+(data.level<5?'<button class="primary" data-apply>申请权限</button>':'')+' <button data-grants>令牌与专项申请</button></p><h3>我的申请</h3>'+
-  (requests.map((r,i)=>'<article><b>'+esc(r.expired?'已过期':r.status)+'</b> · '+esc(r.reason)+'<small>'+esc((r.approved||r.resources).map(k=>items[k]?.name||'当前不可见').join('、'))+' · '+esc(labels(r.actions||r.requested))+' · '+esc(r.reply||'等待管理员处理')+(r.status==='已批准'?' · '+esc(date(r.expires)):'')+'</small>'+(r.status==='已批准'&&!r.expired&&(r.flow||r.draft)?'<button data-resume="'+i+'">继续原查询</button>':'')+(r.status==='已批准'?'<button data-renew="'+i+'">申请续期</button>':'')+'</article>').join('')||'暂无申请')+
-  '<h3>个人授权</h3>'+data.rules.map(r=>'<article>'+esc(items[r.resource]?.name)+' · '+esc(labels(r.actions))+' · '+esc(date(r.expires))+'</article>').join('')+
-  '<h3>可发现资源</h3><input type="search" placeholder="搜索数据源、表、字段"><div id="resources"></div>';
-  function filter(){
-   get('#resources').innerHTML=data.resources.filter(r=>r.name.toLowerCase().includes(get('input').value.toLowerCase())).map(r=>'<article>'+esc(r.name)+' · L'+r.grade+'<small>'+esc(labels(r.rights)||'仅部分字段可见')+'</small>'+(data.level<5?'<button data-for="'+esc(r.id)+'">申请此资源</button>':'')+'</article>').join('')||'暂无可发现资源，可按用途申请。';
+  const groups=new Map();
+  for(const r of data.resources){
+   if(r.kind!=='field')continue;
+   const rights=r.rights.filter(k=>k!=='discover');
+   if(!rights.length)continue;
+   const key=JSON.stringify([r.parent,r.grade,rights]);
+   if(!groups.has(key))groups.set(key,{table:items[r.parent]?.name,grade:r.grade,rights,fields:[]});
+   groups.get(key).fields.push(r.name.split(' / ').at(-1));
   }
-  get('input').oninput=filter;filter();
-  get('[data-grants]').onclick=async()=>{d.close();const {accessDialog}=await import('./data-access.js?v=0.1.1291');accessDialog({esc,api:call})};
-  main.onclick=e=>{
+  const owned=data.level===5?'<p>管理员可管理全部资源。查看和下载结果时仍会核对交付条件。</p>':
+   [...groups.values()].map(g=>'<article><b>'+esc(g.table)+' · L'+g.grade+'</b><small>'+esc(labels(g.rights))+'</small><details><summary>'+g.fields.length+' 个字段</summary>'+esc(g.fields.join('、'))+'</details></article>').join('')||'<p>暂无已生效的数据权限。</p>';
+  main.innerHTML='<div><button data-tab="owned">已拥有</button><button data-tab="requests">我的申请</button><button data-grants>访问凭证</button></div>'+
+   (tab==='owned'?'<p>账户等级 A'+data.level+' · 当前有效范围</p>'+owned:
+   '<button data-special>查看和使用专项授权</button><div data-special-list>正在核对专项申请…</div><h3>资源申请</h3>'+
+   (requests.map((r,i)=>'<article><b>'+esc(r.status==='已批准'&&r.expired?'已过期':r.status)+'</b> · '+esc(r.reason)+'<small>'+esc((r.approved||r.resources).map(k=>items[k]?.name||'当前不可见').join('、'))+' · '+esc((r.status==='已批准'?({query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'}[r.scope||'resource']+' · '):'')+labels(r.actions||r.requested))+' · '+esc(r.reply||(r.status==='待审批'?'等待管理员处理':''))+(r.status==='已批准'?' · '+esc(date(r.expires)):'')+'</small>'+
+   (r.status==='待审批'?'<button data-withdraw="'+i+'">撤回申请</button>':'')+
+   (r.status==='已批准'&&!r.expired&&(r.flow||r.draft||r.candidate)?'<button data-resume="'+i+'">继续原查询</button>':'')+(r.status==='已批准'?'<button data-renew="'+i+'">申请续期</button>':'')+'</article>').join('')||'暂无资源申请'));
+  get('[data-tab="'+tab+'"]').className='primary';
+  if(tab==='requests'){
+   const area=get('[data-special-list]');
+   call('/api/portal/data-access/list').then(({requests})=>{
+    area.innerHTML=requests.reverse().map(r=>'<article><b>'+esc(['待复核','已批准','已批准单次计数'].includes(r.status)&&Date.parse(r.expires)<=Date.now()?'已过期':r.status)+'</b> · '+esc(r.service||'专项使用')+'<small>'+esc(r.reason)+' · '+esc(r.reply||date(r.expires))+'</small></article>').join('')||'暂无专项申请';
+   }).catch(e=>area.textContent=e.message);
+  }
+  main.onclick=async e=>{
    const b=e.target.dataset;
-   if(b.for||b.apply!==undefined)form({...context,resources:b.for?[b.for]:context.resources});
-   if(b.renew){const r=requests[b.renew];form({...r,resources:r.approved})}
+   msg.textContent='';
+   if(b.tab){tab=b.tab;list();return}
+   if(b.grants!==undefined||b.special!==undefined){
+    const {accessDialog}=await import('./data-access.js?v=0.1.145');
+    return accessDialog({esc,api:call,mode:b.grants!==undefined?'credentials':'specials'});
+   }
+   if(b.withdraw!==undefined){
+    try{await call('withdraw',{id:requests[b.withdraw].id});await refresh();list()}catch(e){msg.textContent=e.message}
+    return;
+   }
+   if(b.renew){
+    const r=requests[b.renew];
+    try{await refresh(true);form({...r,resources:r.approved})}catch(e){msg.textContent=e.message}
+   }
    if(b.resume){
     const r=requests[b.resume];d.close();
+    if(r.candidate){
+     location.assign('/user?'+new URLSearchParams({page:'ask',candidate:r.candidate.id,candidate_version:r.candidate.version}));return;
+    }
     if(r.flow){location.assign('/user?page='+(r.sql?'query':'ask')+'&flow='+encodeURIComponent(r.flow));return}
     sessionStorage.setItem('permissionResume',JSON.stringify({sql:r.sql,text:r.draft}));location.assign('/user?page='+(r.sql?'query':'ask'));
    }
@@ -41,11 +72,25 @@ export async function permissions(context={}){
  function form(ctx){
   main.onclick=null;
   const selected=new Set((ctx.resources||[]).filter(k=>items[k])),actions=ctx.actions||['discover','overview',ctx.operation||'compute'];
-  main.innerHTML='<form><h3>申请资源使用权限</h3><p>可合并申请多项资源。找不到资源时请说明用途，由管理员指定范围。</p><input type="search" placeholder="搜索资源"><div style="max-height:160px;overflow:auto" id="choices"></div><h3>数据使用范围</h3><select id="scope"><option value="use">数据沙箱 · 分析并查看产品</option><option value="mask">增加脱敏预览</option><option value="view">增加明细查看</option><option value="product">申请汇总产品下载</option><option value="custom">自定义范围</option></select><details><summary>查看或调整细项</summary>'+
+  main.innerHTML='<form><h3>申请资源使用权限</h3><p>可合并申请多项资源。找不到资源时请说明用途，由管理员指定范围。</p><input type="search" placeholder="搜索资源"><div style="max-height:160px;overflow:auto" id="choices"></div><h3>数据使用范围</h3><select id="scope"><option value="use">受控分析（产品按等级查看）</option><option value="mask">增加脱敏预览</option><option value="view">增加明细查看</option><option value="product">申请汇总产品下载</option><option value="custom">自定义范围</option></select><details><summary>查看或调整细项</summary>'+
     Object.entries(data.actions).map(([k,v])=>'<label><input name="actions" type="checkbox" value="'+k+'" '+(actions.includes(k)?'checked':'')+'> '+esc(v)+'</label>').join('')+
     '</details><p><label>有效天数 <input name="days" type="number" min="0" max="3650" value="'+(ctx.days??7)+'" required></label> 0 为长期</p><textarea name="reason" placeholder="说明研究目的和数据范围" rows="3" maxlength="300" required>'+esc(ctx.reason||'')+'</textarea>'+
     (ctx.draft?'<label><input type="checkbox" name="save" checked> 保存原查询以便审批后继续</label>':'')+'<p><button type="button">返回</button><button class="primary">提交申请</button></p></form>';
-  const filter=()=>{get('#choices').innerHTML=data.resources.filter(r=>r.name.toLowerCase().includes(get('input').value.toLowerCase())).sort((a,b)=>Number(selected.has(b.id))-Number(selected.has(a.id))).map(r=>'<div><label><input type="checkbox" value="'+esc(r.id)+'" '+(selected.has(r.id)?'checked':'')+'> '+esc(r.name)+'</label></div>').join('')};
+  const targeted=ctx.actions?.length&&ctx.resources?.length;
+  if(targeted){
+   if(selected.size!==new Set(ctx.resources).size){
+    main.innerHTML='<p>申请范围已发生变化，请重新打开原查询核对所需权限。</p><button>返回</button>';
+    get('button').onclick=list;return;
+   }
+   get('h3').textContent='申请'+(labels(actions.filter(a=>!['discover','overview'].includes(a)))||'数据总览');
+   get('p').textContent='已列出本次操作所需的资源和权限。批准后仍按实际结果复核。';
+   get('input').hidden=true;get('#scope').hidden=true;
+   get('details').querySelector('summary').textContent='本次申请的权限';
+   get('details').querySelectorAll('label').forEach(l=>{l.hidden=!l.querySelector('input').checked});
+   get('details').replaceChildren(Object.assign(document.createElement('summary'),{textContent:'本次申请的权限'}),
+    document.createTextNode(labels(actions)));
+  }
+  const filter=()=>{get('#choices').innerHTML=data.resources.filter(r=>!targeted||selected.has(r.id)).filter(r=>r.name.toLowerCase().includes(get('input').value.toLowerCase())).sort((a,b)=>Number(selected.has(b.id))-Number(selected.has(a.id))).map(r=>'<div><label><input type="checkbox" value="'+esc(r.id)+'" '+(selected.has(r.id)?'checked':'')+'> '+esc(r.name)+'</label></div>').join('')};
   get('input').oninput=filter;filter();
   const scope=get('#scope'),base=['discover','overview','compute','model','sandbox','join'];
   scope.onchange=()=>{
@@ -53,17 +98,18 @@ export async function permissions(context={}){
    if(mode==='custom'){get('details').open=true;return}
    get('form').querySelectorAll('[name=actions]').forEach(c=>c.checked=base.includes(c.value)||mode===c.value);
   };
-  if(actions.some(a=>!base.includes(a))||ctx.actions&&ctx.reason){scope.value='custom';scope.onchange()}else scope.onchange();
+  if(ctx.actions||actions.some(a=>!base.includes(a))){scope.value='custom';scope.onchange()}else scope.onchange();
   get('details').onchange=()=>scope.value='custom';
   get('#choices').onchange=e=>e.target.checked?selected.add(e.target.value):selected.delete(e.target.value);
   get('button').onclick=list;
   get('form').onsubmit=async e=>{
    e.preventDefault();const f=new FormData(e.target);main.inert=true;
    try{
-    await call('apply',{resources:[...selected].filter(k=>items[k]),actions:f.getAll('actions'),days:Number(f.get('days')),reason:f.get('reason'),flow:ctx.flow||null,draft:f.has('save')?ctx.draft:'',sql:ctx.sql});
-    await refresh();msg.textContent='已提交，可在这里查看审批结果。';list();
+    if(targeted&&!selected.size)throw Error('请至少选择一项本次所需的资源');
+    await call('apply',{resources:[...selected].filter(k=>items[k]),actions:targeted?actions:f.getAll('actions'),days:Number(f.get('days')),reason:f.get('reason'),flow:ctx.flow||null,candidate:ctx.candidate,draft:f.has('save')?ctx.draft:'',sql:ctx.sql});
+    await refresh();tab="requests";msg.textContent='已提交，可在这里查看审批结果。';list();
    }catch(err){msg.textContent=err.message}finally{main.inert=false}
   };
  }
- try{await refresh();if(context.apply&&data.level<5)form(context);else list()}catch(err){main.textContent=err.message}
+ try{await refresh(!!context.apply);if(context.apply&&data.level<5)form(context);else list()}catch(err){main.textContent=err.message}
 }

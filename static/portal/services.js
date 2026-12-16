@@ -4,7 +4,7 @@ const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tabs={available:'可用服务',mine:'我的服务',skills:'技能',products:'数据产品',tasks:'我的任务'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
-const candidateStates={all:'全部',ready:'可运行',needs_context:'需补充',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
+const candidateStates={all:'全部',ready:'可查询',needs_context:'需补充',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
 let directory;
 let view='available';
 let personalState='owned';
@@ -17,7 +17,7 @@ async function portalRequest(path,body) {
   const response=await fetch('/api/portal/'+path,{credentials:'same-origin',cache:'no-store',
     ...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw Error(data.error||data.detail||'服务暂时不可用，请稍后重试。');
+  if(!response.ok)throw Error((data.category_label?data.category_label+' · ':'')+(data.error||data.detail||'服务暂时不可用，请稍后重试。'));
   return data;
 }
 
@@ -113,12 +113,13 @@ function serviceCard(service){
 function discoveryCard(item,canRun) {
   const plan=item.plan||{};
   const runnable=item.status==='ready',canComplete=item.status==='needs_context';
-  const status=runnable?'可运行':item.status==='restricted'?'权限受限':candidateStates[item.status];
+  const status=runnable?(item.sandbox_only&&!plan.metrics?.length?'受控分析':'可查询'):item.status==='restricted'?'需授权':candidateStates[item.status];
   const queryLabel=canComplete?'补充后查询':'查询';
   const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
   const detail=[
+    ['交付范围',item.grading_hint],
     ['数据来源',item.sources?.join('、')],
-    ['使用范围',item.grading_hint],
+
     ['已匹配字段',item.fields?.join('、')],
     ['筛选范围',plan.all_records?'当前授权范围内的全部记录':(plan.filters||[])
       .map(filter=>filter.field+' '+filter.op+' '+filter.value).join('；')],
@@ -136,11 +137,12 @@ function discoveryCard(item,canRun) {
     <div class="service-card-heading"><h2>${esc(item.name)}</h2>
       ${status?`<span class="service-kind" data-kind="${runnable?'ready':'pending'}">${esc(status)}</span>`:''}</div>
     <p class="service-summary">${esc(item.description)}</p>
+
     ${item.gap?`<p class="service-summary" role="status">${esc(item.gap)}</p>`:''}
-    ${item.permission_request?`<div class="service-card-actions">
-      <button type="button" class="button small" data-request-candidate="${esc(item.id)}">申请权限</button></div>`
-      :canRun&&(runnable||canComplete)?`<div class="service-card-actions">
+    ${canRun&&(runnable||canComplete)?`<div class="service-card-actions">
       <a class="button small primary" href="/user?${esc(params.toString())}">${queryLabel}</a></div>`:''}
+    ${!runnable&&item.permission_request?`<div class="service-card-actions">
+      <button type="button" class="button small" data-request-candidate="${esc(item.id)}">申请${esc(item.permission_request.actions.filter(a=>!['discover','overview'].includes(a)).map(a=>({compute:'统计计算',sandbox:'受控分析',join:'组合查询',view:'查看明细',mask:'脱敏预览'})[a]||a).join('、')||'数据总览')}</button></div>`:''}
     ${detail.some(([,value])=>value)?`<details><summary data-press-feedback><span class="qj-hover-label">详情</span></summary>
       ${definitionList(detail)}
     </details>`:''}
@@ -311,8 +313,8 @@ function renderCards(){
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
-      const {permissions}=await import('./permissions.js?v=0.1.1291');
-      await permissions({apply:true,...item.permission_request});
+      const {permissions}=await import('./permissions.js?v=0.1.145');
+      await permissions({apply:true,candidate:{id:item.id,version:item.version},...item.permission_request});
     });
     return;
   }

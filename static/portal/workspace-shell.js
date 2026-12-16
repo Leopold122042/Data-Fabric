@@ -89,6 +89,11 @@ if(aside){
 
 document.querySelector('#role')?.closest('label')?.remove();
 const topbar=document.querySelector('.topbar-right');
+if(topbar&&!document.querySelector('#research-projects')){
+ const link=document.createElement('a');
+ link.className='button small';link.href='/user?page=ask&analysis=1';
+ link.textContent='我的分析';topbar.append(link);
+}
 if(topbar){const badge=document.createElement('button');badge.type='button';badge.className='permission-pill';badge.id='permission-pill';badge.textContent='核对账户权限…';topbar.prepend(badge);}
 
 fetch('/api/access',{credentials:'same-origin',cache:'no-store'}).then(async response=>{
@@ -102,7 +107,7 @@ fetch('/api/access',{credentials:'same-origin',cache:'no-store'}).then(async res
  const name=principal.display_name||principal.username||'当前账户';
  const identity=document.querySelector('#identity'),avatar=document.querySelector('#avatar'),scope=document.querySelector('#identity-scope');
  if(identity)identity.textContent=name;if(avatar)avatar.textContent=name.slice(0,1);if(scope)scope.textContent=text;
- const badge=document.querySelector('#permission-pill');if(badge){badge.textContent='A'+level+' · 我的权限';badge.title=`当前账户：${name}；数据范围：${tables.join('、')}`;}
+ const badge=document.querySelector('#permission-pill');if(badge){badge.textContent='A'+level+' · 我的权限';badge.title=`当前账户：${name} · 查看权限与申请`;}
 }).catch(error=>{const badge=document.querySelector('#permission-pill');if(badge)badge.textContent=error.message;});
 
 document.querySelector('#logout-button')?.addEventListener('click',async()=>{
@@ -111,7 +116,7 @@ document.querySelector('#logout-button')?.addEventListener('click',async()=>{
 
 const permissionEntry=document.querySelector('#permission-pill')||document.querySelector('.profile');
 if(permissionEntry){
- const open=async(ctx={})=>(await import('./permissions.js?v=0.1.1291')).permissions(ctx);
+ const open=async(ctx={})=>(await import('./permissions.js?v=0.1.145')).permissions(ctx);
  permissionEntry.style.cursor='pointer';
  permissionEntry.onclick=()=>open();
  const refresh=async()=>{

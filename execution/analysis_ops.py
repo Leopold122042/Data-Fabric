@@ -576,11 +576,14 @@ def execute(result, steps, export=False, page=None, expected=None):
                     require(record["hash"] == expected[len(records)], "重算结果已变化，已停止使用旧版本")
                 frames.append(table)
                 records.append(record)
+    def table_units(index):
+        return {key:v for key,v in result.get('units',{}).items() if key in frames[index].columns}
     if page is not None:
         table = frames[-1]
         sample = table.iloc[page * 50 : page * 50 + 50]
         return dict(
             columns=list(table.columns),
+            **({"units":table_units(-1)} if table_units(-1) else {}),
             rows=len(table),
             missing=int(table.isna().sum().sum()),
             gaps=[
@@ -595,6 +598,7 @@ def execute(result, steps, export=False, page=None, expected=None):
         table = frames[-1]
         return {
             "columns": list(table.columns),
+            **({"units":table_units(-1)} if table_units(-1) else {}),
             "rows": json.loads(table.to_json(orient="values", force_ascii=False, double_precision=15)),
         }
     if export:
@@ -609,8 +613,9 @@ def execute(result, steps, export=False, page=None, expected=None):
                 continue
             sheet = book.create_sheet(f"{index} {OPS[steps[index-1]['op']][0]}")
             sheet.freeze_panes = "A2"
+            units=table_units(index)
             for row in [
-                list(table.columns),
+                [f"{c}（{units[c]['unit']}）" if c in units else c for c in table.columns],
                 *json.loads(table.to_json(orient="values", force_ascii=False, double_precision=15)),
             ]:
                 cells = []

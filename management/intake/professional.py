@@ -189,6 +189,30 @@ def professional_shape(sql, store, *, complete_dataset=False):
             op={'<':'>','<=':'>=','>':'<','>=':'<=','=':'=','!=':'!='}[op]
         field = resolve(left)
         filters.append({'field': field['id'], 'op': op, 'value': literal_value(right)})
+    from execution.security.output_policy import field_type as unit_field_type
+    from platform_core.units import threshold, symbol
+    by_id={f['id']:f for f in fields}
+    for measure in (calculation or {}).get('measures',[]):
+        fid=measure['field']
+        if measure['op']=='count_distinct':continue
+        field=by_id[fid]
+        unit=definitions.get(fid,{}).get('unit','')
+        if '字段指定' in unit and not field['structure'].get('conversion'):
+            siblings=[f for f in fields if f['parent_id']==field['parent_id'] and f['name']=='unit']
+            if not siblings or siblings[0]['id'] not in calculation['groups'] and not any(
+                    x['field']==siblings[0]['id'] and x['op']=='=' for x in filters):
+                raise DomainError('该指标的单位逐行变化，请按单位分组、筛选同一单位或先在逻辑表绑定单位列')
+        if measure['op']=='sum' and unit in ('°C','°F','℃','℉','K'):
+            raise DomainError('温度不适合求和，请选择平均值、最小值或最大值')
+    targets={f['id']:f['structure']['conversion']['target'] for f in fields if f['structure'].get('conversion')}
+    for field in fields:
+        unit=field['structure'].get('unit')
+        if unit and field['id'] not in targets and unit_field_type(field) in ('number','integer'):
+            try:targets[field['id']]=symbol(unit)
+            except DomainError:pass
+    for item in filters:
+        if item['field'] in targets and item['op']!='prefix':
+            item['value']=threshold(item['value'],targets[item['field']])
     if len(filters) > 20: raise DomainError('筛选条件最多 20 项')
     if calculation and calculation['kind'] in SUMMARY_SCOPES:
         cohort=next((f['id'] for f in fields if f['name']=='cohort'),None)

@@ -81,7 +81,14 @@ def handle(runtime, user, action, body):
         if ctx.flow.get("created_by") != owner:
             raise DomainError("仅允许处理本人的交付", 403)
         rights = plan_rights(runtime, user, ctx.plan, "compute")
-        level = decide(runtime, ctx.plan)["level"]
+        from management.catalog.products import assess
+        grade=decide(runtime,ctx.plan)
+        decision=assess(runtime,ctx.plan,grade,rights,user,sandbox=True)
+        if not decision['allowed']:
+            exc=DomainError(decision['message'],403)
+            exc.product_action=decision['action']
+            raise exc
+        level = grade['level']
         product = body.get("product", "")
         if product:
             from execution.dataset_quality_product import read_product
@@ -101,15 +108,19 @@ def handle(runtime, user, action, body):
                     *([product] if product else []),
                     {k: v["version"] for k, v in skills.items() if k!="skill:smart-analysis"},
                     ctx.delivery["receipt"]["result_digest"],
-                    level,
+                    level, decision["policy_version"],decision["product_level"],
                     sorted(rights - {"product", "download", "qr", "token"}),
                 ]
             ),
         )
 
     ctx, rights, key = resolve()
-    minimum = max(MINIMUM, store.require("grant", ctx.delivery["grant_id"]).get("min_group_size", MINIMUM))
+    from management.catalog.products import assess,audit
+    decision=assess(runtime,ctx.plan,decide(runtime,ctx.plan),rights,user,sandbox=True)
+    minimum = max(MINIMUM,decision['minimum'], store.require("grant", ctx.delivery["grant_id"]).get("min_group_size", MINIMUM))
     rows, cols = ctx.result["rows"], ctx.result["columns"]
+    from management.catalog.products import check_subjects
+    check_subjects(ctx.result, minimum)
     if len(rows) < minimum:
         raise DomainError(f"有效记录少于 {minimum} 条，已隐藏统计产品。", 403)
     import json
@@ -162,6 +173,16 @@ def handle(runtime, user, action, body):
         methods.pop("scale", None)
     if not prior:
         methods["auto"] = "自动清洗与质量检查"
+    unavailable={}
+    if not numbers:
+        unavailable["summary"]="没有可用于统计的数值列。请在查询中加入数值字段。"
+    if len(numbers)<2:
+        unavailable["correlation"]="相关分析需要两个可用的数值字段。"
+    if "regression" not in methods:
+        unavailable["regression"]=("回归分析需要模型计算权限，请在我的权限中申请。" if "model" not in rights
+            else "回归分析需要两个数值字段。" if len(numbers)<2
+            else "回归分析至少需要 21 行数据，请扩大范围。" if len(rows)<21
+            else "本版本已有填补或标准化步骤，请从原查询开始回归分析。")
     if action == "plan":
         from execution.analysis_flow import clean_plan
         from execution.analysis_ops import OPS as ops
@@ -201,7 +222,7 @@ def handle(runtime, user, action, body):
             revision=key,
             minimum=minimum,
             versions=[{k: v[k] for k in ("id", "parent", "label")} for v in versions],
-            methods=methods,
+            methods=methods,unavailable=unavailable,
             columns=fields(steps),
             numbers=numbers,
         )
@@ -212,7 +233,9 @@ def handle(runtime, user, action, body):
     elif action == "run" and body.get("confirmed") is True:
         method, selected = body.get("method"), body.get("fields")
         if not isinstance(method, str) or method not in methods:
-            raise DomainError("当前数据不支持该处理")
+            if isinstance(method,str) and method in unavailable:
+                raise DomainError(unavailable[method],403 if method=="regression" and "model" not in rights else 422)
+            raise DomainError("当前版本不支持该方法，请重新打开分析方法列表。")
         size = (
             0
             if method in skills or method in ("auto", "dedup", "quality", "profile")
@@ -236,6 +259,7 @@ def handle(runtime, user, action, body):
         if steps
         else dict(columns=cols, rows=rows)
     )
+    check_subjects(data,minimum)
     if len(data["rows"]) < minimum:
         raise DomainError("处理后不足最小分组要求，原版本保持不变")
     insight=None
@@ -289,12 +313,14 @@ def handle(runtime, user, action, body):
         )["metrics"]
     if resolve()[2] != key:
         raise DomainError("授权已变化", 409)
+    audit(runtime,user,delivery,decision)
     if action == "run":
         prior = store.save(
             KIND,
             new_id("SV"),
             dict(
                 owner=owner,
+                flow=flow, delivery=delivery, product=body.get("product") or "",
                 binding=key,
                 parent=parent,
                 steps=steps,
@@ -308,20 +334,13 @@ def handle(runtime, user, action, body):
             owner,
             "生成受控产品",
         )
-    from platform_core.residency import guard_plan
-    from execution.result_downloads import download_permissions
-
-    exportable = download_permissions(ctx.plan, user)["can_download"]
-    channel = switches(runtime.management.store, decide(runtime, ctx.plan)["level"])["download"]
-    exportable = channel and exportable and ("product" in rights or {"download", "view"} <= rights)
-    if exportable:
-        try:
-            guard_plan(runtime, ctx.plan, "download")
-        except DomainError:
-            exportable = False
+    from execution.result_downloads import release
+    policy=release(runtime,ctx.plan,user,sandbox=True,grouped=True,grant=store.require('grant',ctx.delivery['grant_id']))
+    exportable=policy['can_download']
+    export_reason=policy['download_reason']
     if action == "export":
         if not exportable:
-            raise DomainError("当前数据仅允许在线使用产品", 403)
+            raise DomainError(export_reason, 403)
         store.save(
             "sandbox_export",
             new_id("SE"),
@@ -330,4 +349,4 @@ def handle(runtime, user, action, body):
             owner,
             "下载汇总产品",
         )
-    return dict(id=prior["id"], label=prior["label"], metrics=metrics, can_export=exportable,**({"insight":insight} if insight else {}))
+    return dict(decision=decision,export_reason=export_reason,id=prior["id"], label=prior["label"], metrics=metrics, can_export=exportable,**({"insight":insight} if insight else {}))

@@ -41,11 +41,11 @@ def create_router(runtime,identity):
         uid=who['id']
         admin=level_for(who)==5 and who.get('role')=='platform'
         if action=='notice':
-            requests=[q for q in store.list(acl.TEMP) if admin or q['owner']==uid]
+            requests=[q for q in store.list(acl.TEMP) if q['owner']==uid]
             return {'level':level_for(who),'pending':sum(q['status']=='待审批' for q in requests),
                     'recent':sum(q['status']!='待审批' and datetime.fromisoformat(q['updated_at'])>
                         datetime.now(timezone.utc)-timedelta(days=1) for q in requests)}
-        if not admin and action not in ('mine','apply'):
+        if not admin and action not in ('mine','apply','withdraw'):
             raise DomainError('仅五级管理员可进行此操作',403)
         with store.atomic():
             data=handle(action,body,who,uid,admin)
@@ -73,6 +73,13 @@ def create_router(runtime,identity):
             requests=[public(r) for r in store.list(acl.TEMP) if action=='center' or r['owner']==uid]
             rules=[public(r) for r in scope.rules.values() if not r.get('removed') and
                    (action=='center' or r['subject']=='user:'+uid and scope.discoverable(who,r['resource']))]
+            if action=='mine' and b.get('picker') is not True:
+                keep={k for q in requests for k in q.get('resources',[])+q.get('approved',[])}
+                for row in rows:
+                    if row['kind']=='field' and set(row['rights'])-{'discover'}:
+                        keep.update([row['id'],row['parent']])
+                rows=[r for r in rows if r['id'] in keep]
+                rules=[r for r in rules if r['resource'] in keep and r.get('mode')=='allow' and not r['expired']]
             result=dict(resources=rows,requests=requests,rules=rules,actions=acl.ACTIONS,
                         level=level_for(who),templates={**acl.TEMPLATES,**{r['name']:r['actions'] for r in store.list(TEMPLATE)}})
             if action=='center':
@@ -96,7 +103,9 @@ def create_router(runtime,identity):
             subject=text(b,'subject',80)
             mode=b.get('mode')
             if rid not in res or mode not in ('allow','deny','inherit'):raise DomainError('请选择资源和操作')
-            if subject not in ('level:1','level:2','level:3','level:4'):
+            if subject=='level:5' and mode=='allow':
+                raise DomainError('五级默认按交付策略授权，仅支持明确禁止或恢复继承')
+            if subject not in ('level:1','level:2','level:3','level:4','level:5'):
                 account=accounts.account(subject[5:],include_disabled=True) if subject.startswith('user:') else None
                 if not account or level_for(account)==5:raise DomainError('请选择一至四级账号')
             operations=subset(b.get('actions'),acl.ACTIONS,mode=='inherit')
@@ -122,10 +131,37 @@ def create_router(runtime,identity):
                 raise DomainError('该查询不属于当前账户',403)
             draft=b.get('draft','')
             if not isinstance(draft,str) or len(draft)>12000:raise DomainError('查询过长')
+            # This is only a resume link. The draft endpoint rechecks scope and version.
+            candidate=b.get('candidate')
+            if candidate is not None:
+                import re
+                if (flow or draft or not isinstance(candidate,dict) or set(candidate)!={'id','version'}
+                        or not isinstance(candidate['id'],str) or not re.fullmatch(r'CAND-[a-fA-F0-9]{24}',candidate['id'])
+                        or type(candidate['version']) is not int or candidate['version']<1):
+                    raise DomainError('请返回服务列表重新选择查询')
+            if flow or candidate:
+                for existing in store.list(acl.TEMP):
+                    if (existing['owner']==uid and existing.get('flow')==flow and existing.get('candidate')==candidate and existing['status']=='待审批'
+                            and set(existing['resources'])==set(ids) and set(existing['requested'])==set(actions)):
+                        return {'id':existing['id'],'pending':True}
             obj=store.save(acl.TEMP,new_id('PERM'),dict(owner=uid,resources=ids,requested=actions,
-                days=days,reason=text(b,'reason'),flow=flow,draft=draft,sql=b.get('sql') is True,
+                days=days,reason=text(b,'reason'),flow=flow,candidate=candidate,draft=draft,sql=b.get('sql') is True,
                 status='待审批',baseline=scope.baseline(ids)),0,uid,'提交资源申请')
             return {'id':obj['id']}
+        if action=='withdraw':
+            r=store.require(acl.TEMP,text(b,'id',120))
+            if r['owner']!=uid:raise DomainError('只能撤回自己的申请',403)
+            if r['status']!='待审批':raise DomainError('申请状态已变化，请刷新查看',409)
+            store.save(acl.TEMP,r['id'],{**r,'status':'已撤回'},r['version'],uid,'本人撤回申请')
+            return {'status':'已撤回'}
+        if action=='preview':
+            from platform_core.grant_scope import review_context
+            r=store.require(acl.TEMP,text(b,'id',120))
+            if r['status']!='待审批' or b.get('version')!=r['version']:
+                raise DomainError('审批状态已变化，请刷新',409)
+            account=accounts.account(r['owner'])
+            if not account:raise DomainError('申请账户已停用')
+            return review_context(scope,r,account,b)
         if action in ('review','revoke'):
             r=store.require(acl.TEMP,text(b,'id',120))
             if b.get('version')!=r['version']:raise DomainError('状态已变化，请刷新',409)
@@ -148,7 +184,14 @@ def create_router(runtime,identity):
                     if 'view' in ops and b.get('mask') is True:
                         ops.remove('view')
                         if 'mask' not in ops:ops.append('mask')
-                    r.update(status='已批准',approved=ids,actions=ops,expires=expiry(b.get('days',r['days'])),baseline=baseline)
+                    from platform_core.grant_scope import context
+                    options=context(store,r)
+                    kind=b.get('scope',next(iter(options)))
+                    if kind=='resource' and not b.get('scope') and (r.get('flow') or r.get('candidate')):
+                        raise DomainError('请明确确认是否授权整个数据资源',409)
+                    if not isinstance(kind,str) or kind not in options or ('binding' in b and b['binding']!=options[kind]):
+                        raise DomainError('授权范围、查询结果或服务版本已变化，请刷新审批页',409)
+                    r.update(status='已批准',scope=kind,binding=options[kind],approved=ids,actions=ops,expires=expiry(b.get('days',r['days'])),baseline=baseline)
                 else:r.update(status='已拒绝')
             r.update(reply=note,approver=uid)
             store.save(acl.TEMP,r['id'],r,r['version'],uid,'资源申请'+r['status']+' '+r['owner'])

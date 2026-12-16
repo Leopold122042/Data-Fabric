@@ -11,7 +11,7 @@ def admin_route(path):
     }:
         return True
     if path.startswith('/api/portal/permissions/'):
-        return path.split('/')[-1] not in {'mine', 'notice', 'apply'}
+        return path.split('/')[-1] not in {'mine', 'notice', 'apply', 'withdraw'}
     if path.startswith('/api/portal/data-access/'):
         return path.split('/')[-1] in {'center', 'change', 'review', 'policy', 'withdraw', 'history'}
     return path not in {'/api/access', '/api/health'} and not path.startswith(

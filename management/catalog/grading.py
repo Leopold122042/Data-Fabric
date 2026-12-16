@@ -40,6 +40,10 @@ def rate(field, definition=None, source=None):
     cls=field_classification(field)
     def out(level,reason,review=False):
         return dict(meta=meta,signature=signature,base=level,reason=reason,review=review)
+    if re.search('商业机密|核心机密|私钥|个人基因|private_key|access_token',key):
+        return out(5,'高敏感凭据或机密')
+    if re.search('精确位置|账户余额|交易明细|薪酬|个人收入|银行流水|salary|account_balance|gps_location',key):
+        return out(4,'个人财务或位置属性')
     if re.search('密码|密钥|身份证|证件号|银行卡|基因|病历原文|现病史|病程记录|password|secret|api_key|id_card|idcard|present_illness|medical_record|dicom',key):
         return out(5,'强身份标识、病历原文或凭据')
     if sid in ('emr','pacs') and re.search('history|image|file|path|note|content|病史|影像|文书',key):
@@ -75,7 +79,11 @@ def effective(base,record):
         base['base'] if base['base']>=4 else 1,record['level'])
 
 
-def catalog_rows(store):
+def scope_floor(store, source, table=''):
+    return store.get('grade_floor',digest([source,table])) or {'level':1,'version':0}
+
+
+def catalog_rows(store, *, inherited=True):
     sources={s['id']:s for s in store.list('source')}
     definitions={d['id']:d for d in store.list('field_definition')}
     saved={r['id']:r for r in store.list(KIND)}
@@ -90,12 +98,17 @@ def catalog_rows(store):
         rows.append({**base,'id':oid,'level':effective(base,rec),'version':rec['version'] if rec else 0,
                      'changed':not current,'review':rec['review'] if current else base['review'],
                      'evidence':rec.get('evidence') if current else None,'model':rec.get('model') if current else None,'manual':rec.get('manual') if current else None})
+    if inherited:
+        floors={r['id']:r['level'] for r in store.list('grade_floor')}
+        for row in rows:
+            meta=row['meta']
+            row['level']=max(row['level'],*(floors.get(digest([meta['source'],t]),1) for t in ('',meta['table'])))
     return rows
 
 
 def refresh(store):
     with store.atomic():
-        rows=catalog_rows(store)
+        rows=catalog_rows(store,inherited=False)
         for row in rows:
             if not row['changed']:
                 continue
@@ -174,9 +187,11 @@ def decide(runtime,plan):
     sources=set()
     identity=clinical=False
     grades={}
+    identifiers=set()
+    unverified=False
     manual_restriction=False
     def inspect(fid):
-        nonlocal identity,clinical,manual_restriction
+        nonlocal identity,clinical,manual_restriction,unverified
         if fid in grades:
             return grades[fid]
         f=store.get('object',fid)
@@ -187,15 +202,37 @@ def decide(runtime,plan):
         sources.add(sid)
         base=rate(f,store.get('field_definition',fid),store.get('source',sid))
         saved=store.get(KIND,fid)
-        grade=effective(base,saved)
+        grade=max(effective(base,saved),scope_floor(store,sid)['level'],scope_floor(store,sid,base['meta']['table'])['level'])
+        if grade>=3 and base['review'] and not (saved and saved.get('manual')):
+            unverified=True
         if saved and saved.get('manual') and grade>=3:
             manual_restriction=True
-        identity |= field_classification(f)=='identifier' or base['reason']=='个人身份标识'
+        if field_classification(f)=='identifier' or base['reason']=='个人身份标识':
+            identifiers.add(fid)
+            identity=True
         clinical |= field_classification(f)=='health' or base['reason'] in ('健康或敏感属性','患者级来源，按敏感信息控制')
         if grade>=3:
             reasons.add(base['reason'] if grade==base['base'] else '字段分级策略限制')
         grades[fid]=grade
         return grade
+    # Resolve the dependency set from the registered server adapter, never a display name.
+    if origin in {'builtin:operations_statistics','builtin:cohort_coverage'}:
+        from management.catalog.cohort_coverage import COVERAGE_SOURCE_FIELDS
+        from management.catalog.operations_statistics import _source_fields
+        required=set()
+        if origin=='builtin:cohort_coverage':
+            required={f['id'] for f in store.list('object') if f.get('kind')=='field' and f.get('status')=='active'
+                      and f.get('name') in COVERAGE_SOURCE_FIELDS.get((f.get('source_id'),f.get('table')),())}
+        else:
+            for node in plan.get('nodes',[]):
+                if node.get('operation')=='service':
+                    _,bound_fields=_source_fields(store,node['service_id'])
+                    required.update(f['id'] for f in bound_fields)
+        if not required:raise DomainError('统计服务缺少可复核的来源字段，请重新检查目录定义。',409)
+        for fid in required:level=max(level,inspect(fid))
+        # Unprojected linkage keys in certified aggregates are not identity outputs.
+        identity=False
+        reasons.add('已核验汇总模块，不交付关联键')
     for name,rule in columns.items():
         cls=field_classification({**rule,'name':name})
         if cls=='aggregate' and aggregate:
@@ -215,19 +252,27 @@ def decide(runtime,plan):
     for vid,version in (plan.get('view_versions') or {}).items():
         view=runtime.execution.store.get('view',vid,version) or {}
         filters.extend(view.get('filters') or [])
+        if origin=='catalog':
+            for fid in view.get('fields',[]):
+                if isinstance(fid,str):level=max(level,inspect(fid))
     for item in filters:
         if isinstance(item,dict):
             fid=item.get('field_id') or item.get('field')
             if isinstance(fid,str) and store.get('object',fid):
                 level=max(level,inspect(fid))
     calculation=(plan.get('execution_policy') or {}).get('calculation') or {}
+    if aggregate and origin=='catalog':
+        # Linking/count keys are not returned. A filter on a named individual remains sensitive.
+        exposed={ref['id'] for col in columns.values() if col.get('classification')!='aggregate'
+                 for ref in col.get('source_fields',[]) if ref.get('id')}
+        exposed.update((f.get('field_id') or f.get('field')) for f in filters if isinstance(f,dict))
+        identity=bool(exposed & identifiers)
     # Reviewed count adapters emit exactly one total, never the filter values.
     if (aggregate and scope.get('kind')=='aggregate_lookup' and list(columns)==['count']
             and columns['count'].get('transform')=='count'
             and calculation.get('kind') in ('person_count','diabetes_count','doris_people_count')
             and level<5 and not manual_restriction and not (identity and clinical)):
-        level=2
-        reasons={'已登记的单值计数服务'}
+        reasons.add('已登记的单值计数服务，产品独立定级')
     if identity and clinical:
         level=5
         reasons.add('身份与健康记录组合')
@@ -235,7 +280,7 @@ def decide(runtime,plan):
         level=max(level,4)
         reasons.add('跨来源组合')
     return {'level':level,'label':LABELS[level],'route':ROUTES[level],'reasons':sorted(reasons),
-            'sources':sorted(sources),'fields':list(columns),'restricted':level>=3}
+            'sources':sorted(sources),'identity':identity,'filtered':bool(filters),'manual_restriction':manual_restriction,'unverified':unverified,'fields':list(columns),'restricted':level>=3}
 
 
 def grouped_product(runtime,plan,grade,rights):
@@ -248,10 +293,13 @@ def grouped_product(runtime,plan,grade,rights):
     calc=(plan.get('execution_policy') or {}).get('calculation') or {}
     groups=calc.get('groups') or []
     cols=policy.get('columns') or {}
+    if policy.get('origin') in {'builtin:operations_statistics','builtin:cohort_coverage'}:
+        return True
     if policy.get('origin')!='catalog' or cols.get('count',{}).get('transform')!='count':
         return False
     if calc.get('kind')!='analysis':
-        return bool(calc) and set(cols)=={'count'}
+        from management.intake.calculations import CALCULATION_LABELS
+        return calc.get('kind') in CALCULATION_LABELS and set(cols)=={'count'}
     measures=calc.get('measures') or []
     if len(cols)!=len(groups)+len(measures)+1:return False
     metrics={'count'}
@@ -260,6 +308,11 @@ def grouped_product(runtime,plan,grade,rights):
         rule=cols.get(key,{})
         op=measure.get('op')
         refs=rule.get('source_fields') or []
+        if op in ('avg','sum') and measure.get('field'):
+            from management.catalog.recovery import is_identifier
+            definition=runtime.management.store.get('field_definition',measure['field']) or {}
+            if any(is_identifier(definition.get(k,'')) for k in ('name','label','field','field_name')):
+                return False
         if (op not in ('count_distinct','avg','sum') or rule.get('transform')!='analysis_'+op
                 or rule.get('classification')!='aggregate' or len(refs)!=1
                 or refs[0].get('id')!=measure.get('field')
@@ -282,13 +335,19 @@ def direct(runtime,plan,user=None):
     from platform_core.resource_acl import plan_rights
     if user:
         plan_rights(runtime,user,plan,'compute' if plan.get('output_mode')=='aggregate' else 'view')
-    if decide(runtime,plan)['restricted']:
+    grade=decide(runtime,plan)
+    if user:
+        from management.catalog.products import assess
+        decision=assess(runtime,plan,grade,plan_rights(runtime,user,plan),user)
+        if not decision['allowed']:raise DomainError(decision['message'],403)
+        return
+    if grade['restricted']:
         raise DomainError('该交付仅提供受控总览，请从科研沙箱使用允许的计算服务',403)
 
 def switches(store,level):
-    defaults={'download':level<=2,'qr':level<5,'sandbox':level<5,'token':level<5}
+    defaults={'product':level<5,'download':level<5,'qr':level<5,'sandbox':level<5,'token':level<5}
     saved=store.get('grade_switches',str(level)) or {}
-    return {k:v and saved.get(k,True) is True for k,v in defaults.items()}
+    return {k:v and saved.get(k,saved.get('download',True) if k=='product' else True) is True for k,v in defaults.items()}
 
 
 def permit(runtime,plan,channel,user=None):

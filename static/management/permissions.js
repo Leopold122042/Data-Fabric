@@ -29,7 +29,7 @@ function paint(){
  let rows=[],headers=[],before='';
  if(tab==='home'){
   const counts=[['accounts','平台账户',data.accounts.length],['resources','登记资源',data.resources.length],['requests','待处理',pending],['rules','即将到期',[...data.rules,...data.requests.filter(x=>x.status==='已批准')].filter(x=>!x.expired&&Date.parse(x.expires)<Date.now()+7*86400000).length]];
-  desk.innerHTML='<div class="grade-summary">'+counts.map(([id,k,v])=>button('tab',k+' · '+v,id)).join('')+'</div><h2>授权规则</h2><p>五级管理员拥有平台全部资源权限。其他账户继承来源、逻辑表和字段策略，个人授权可补充权限，明确禁止优先。</p><p>字段变化后重新检查分级。签名变化或风险升级时，历史授权暂停适用于相关字段，请核验后重新保存。原交付合同仍有效。</p>';
+  desk.innerHTML='<div class="grade-summary">'+counts.map(([id,k,v])=>button('tab',k+' · '+v,id)).join('')+'</div><h2>授权规则</h2><p>五级管理员可管理全平台，L5 数据仍需专项审批。其他账户继承来源、逻辑表和字段策略，个人授权可补充权限，明确禁止优先。</p><p>字段变化后重新检查分级。签名变化或风险升级时，历史授权暂停适用于相关字段，请核验后重新保存。原交付合同仍有效。</p>';
   message('当前有 '+pending+' 条权限申请待处理');return;
  }
  if(tab==='resources'||tab==='accounts'){
@@ -41,11 +41,11 @@ function paint(){
   rows=Object.entries(data.templates).map(([k,v])=>[k,labels(v),'']);
  }else if(tab==='requests'){
   headers=['申请人','资源与用途','操作范围','状态','操作'];
-  rows=data.requests.slice().reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'']);
+  rows=data.requests.slice().reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,(r.status==='已批准'?scopeNames[r.scope||'resource']+' · ':'')+labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'']);
  }else if(tab==='rules'){
   headers=['对象','资源','权限','有效至','操作'];
   rows=data.rules.map(r=>[r.subject,names([r.resource]),(r.mode==='deny'?'禁止 ':'允许 ')+labels(r.actions),date(r.expires),button('rule','调整或撤销',r.id)]);
-  rows.push(...data.requests.filter(r=>r.status==='已批准').map(r=>[r.owner,names(r.approved),labels(r.actions),date(r.expires),r.expired?'已到期':button('revoke','撤销',r.id)]));
+  rows.push(...data.requests.filter(r=>r.status==='已批准').map(r=>[r.owner,names(r.approved),scopeNames[r.scope||'resource']+' · '+labels(r.actions),date(r.expires),r.expired?'已到期':button('revoke','撤销',r.id)]));
  }else{
   headers=['时间','操作人','事件','操作'];rows=data.audit.map((r,i)=>[date(r.time),r.actor,r.event,button('history','历史',String(i))]);
  }
@@ -70,8 +70,8 @@ function form(title,html,submit){
 }
 function edit(id,subject){
  const r=index[id];if(!r)throw Error('资源已停用');
- const options=[1,2,3,4].map(n=>option('level:'+n,'A'+n+' 等级')).join('')+data.accounts.filter(a=>a.level<5).map(a=>option('user:'+a.id,a.id+' · A'+a.level)).join('');
- form('资源授权',`<p>${esc(r.name)} · L${r.grade}</p><p>${esc(r.reason||'按下级字段综合判断')}。数据沙箱可统计、清洗、建模和关联，不提供原始明细。明细查看与导出单独控制。等级配置替换继承权限，账号授权补充权限。数据交付仍受来源合同和分级开关限制。</p><select name="subject" id="subject">${options}</select><select name="mode" id="mode">${option('allow','允许')+option('deny','明确禁止')+option('inherit','撤销本条配置，恢复继承')}</select><p id="suggest"></p>${template()+'<p><label>使用范围 <select id="dataUse"><option value="custom">沿用下方设置</option><option value="discover">仅发现</option><option value="overview">可看总览</option><option value="sandbox">数据沙箱</option></select></label> <label>明细 <select id="visibility"><option value="">不查看</option><option value="mask">脱敏预览</option><option value="view">授权查看</option></select></label> <label>交付 <select id="output"><option value="">在线使用</option><option value="product">汇总产品下载</option><option value="download">明细与产品下载</option></select></label></p><details><summary>高级权限与明确禁止项</summary>'+checks(Object.keys(data.actions))+'</details>'+duration(0)}`,b=>call('rule',{...b,resource:id,version:existing()?.version||0}));
+ const options=[1,2,3,4,5].map(n=>option('level:'+n,'A'+n+' 等级')).join('')+data.accounts.filter(a=>a.level<5).map(a=>option('user:'+a.id,a.id+' · A'+a.level)).join('');
+ form('资源授权',`<p>${esc(r.name)} · L${r.grade}</p><p>${esc(r.reason||'按下级字段综合判断')}。数据沙箱可统计、清洗、建模和关联，不提供原始明细。明细查看与导出单独控制。等级配置替换继承权限，账号授权补充权限。数据交付仍受来源合同和分级开关限制。</p><select name="subject" id="subject">${options}</select><select name="mode" id="mode">${option('allow','允许')+option('deny','明确禁止')+option('inherit','撤销本条配置，恢复继承')}</select><p id="suggest"></p>${template()+'<p><label>使用范围 <select id="dataUse"><option value="custom">沿用下方设置</option><option value="discover">仅发现</option><option value="overview">可看总览</option><option value="sandbox">数据沙箱</option></select></label> <label>明细 <select id="visibility"><option value="">不查看</option><option value="mask">脱敏预览</option><option value="view">授权查看</option></select></label> <label>交付 <select id="output"><option value="">按产品等级查看</option><option value="summary">授权查看汇总产品</option><option value="product">汇总产品下载</option><option value="download">明细与产品下载</option></select></label></p><details><summary>高级权限与明确禁止项</summary>'+checks(Object.keys(data.actions))+'</details>'+duration(0)}`,b=>call('rule',{...b,resource:id,version:existing()?.version||0}));
  const use=$('#dataUse'),visibility=$('#visibility'),output=$('#output');
  const sync=()=>{
   if(use.value==='custom')return;
@@ -79,6 +79,7 @@ function edit(id,subject){
   if(use.value!=='discover')rights.add('overview');
   if(use.value==='sandbox'){
    for(const k of ['compute','sandbox','model','join',visibility.value,output.value])rights.add(k);
+   if(['product','download'].includes(output.value))rights.add('summary');
    if(output.value==='download'){rights.add('view');visibility.value='view';rights.delete('mask');rights.add('product')}
   }else{visibility.value='';output.value=''}
   dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=rights.has(c.value));
@@ -98,14 +99,83 @@ function edit(id,subject){
  const select=$('#subject'),existing=()=>data.rules.find(v=>v.resource===id&&v.subject===select.value);
  function redraw(){
   const old=existing(),level=select.value.startsWith('level:')?select.value.slice(6):data.accounts.find(a=>'user:'+a.id===select.value)?.level;
-  $('#mode').value=old?.mode||'allow';reset();modeChange();$('#preset').value='';
-  $('#suggest').textContent='建议 · '+(labels(r.suggested[level])||'不开放')+(old?' ｜ 原授权至 '+date(old.expires):'');
+  const admin=level==='5';
+  $('#mode').querySelector('option[value="allow"]').disabled=admin;
+  $('#mode').value=old?.mode||(admin?'deny':'allow');reset();modeChange();$('#preset').value='';
+  $('#suggest').textContent=(admin?'只勾选需要禁止的操作，未勾选项沿用原策略。':'建议 · '+(labels(r.suggested[level])||'不开放'))+(old?' ｜ 原授权至 '+date(old.expires):'');
   dialog.querySelector('[name=days]').value=old?.expires?Math.max(1,Math.ceil((Date.parse(old.expires)-Date.now())/86400000)):0;
-  dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=(old?.actions||r.suggested[level]).includes(c.value));
+  dialog.querySelectorAll('[name=actions]').forEach(c=>c.checked=(old?.actions||(admin?[]:r.suggested[level])).includes(c.value));
  }
  if(subject)select.value=subject;
  select.onchange=redraw;redraw();
 }
+const scopeNames={query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'};
+async function reviewGrant(r){
+ const base={id:r.id,version:r.version};
+ const init=await call('preview',base);
+ const resources=r.resources.length?r.resources:Object.keys(index);
+ let snapshot=null,seq=0;
+ const label=k=>scopeNames[k]+(k==='service'?' · '+init.service+' v'+init.service_version:'');
+ form('审核申请 · '+r.owner,`<p>${esc(r.reason)}</p>
+ <label>处理方式<select name="decision" required>${option('','选择处理方式')+option('yes','批准勾选范围')+option('no','拒绝')}</select></label>
+ <label>生效范围<select name="scope">${init.options.map(k=>option(k,label(k),k===init.scope)).join('')}</select></label>
+ <p data-description></p>
+ <details open><summary>申请资源</summary><div class="rights">${resources.map(k=>box('resources',k,index[k]?.name||'已失效',!!r.resources.length)).join('')}</div></details>
+ <strong>本次批准的权限</strong>${checks(r.requested,r.requested)}
+ ${r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):''}
+ ${duration(r.days)}
+ <section data-preview aria-live="polite"></section>
+ <section data-previous></section>`,async v=>{
+  if(v.decision==='yes'&&(!snapshot||snapshot.scope!==v.scope))throw Error('请等待权限核对完成');
+  await call('review',{...v,...base,approve:v.decision==='yes',mask:v.mask==='yes',binding:snapshot?.binding});
+ });
+ const el=dialog.querySelector('form'),preview=el.querySelector('[data-preview]'),old=el.querySelector('[data-previous]');
+ const save=el.querySelector('footer .mf-button-primary');
+ async function refresh(){
+  const n=++seq,f=new FormData(el),kind=f.get('scope'),reject=f.get('decision')==='no';
+  const selected=f.getAll('resources'),ops=reject?[]:f.getAll('actions');
+  snapshot=null;save.disabled=!reject;preview.textContent='正在核对权限…';old.replaceChildren();
+  el.querySelector('[data-description]').textContent=reject?'拒绝本次申请不会撤销已有授权。':{
+   query:'仅对当前查询结果生效。重新查询后不继承。',
+   service:'仅同一版本、未修改方案的服务查询可复用。版本更新后需重新申请。',
+   resource:'勾选资源可在其他查询和服务中复用，直至到期或撤销。'
+  }[kind];
+  try{
+   const v=await call('preview',{...base,scope:kind,resources:selected,actions:ops,mask:f.has('mask')});
+   if(n!==seq)return;
+   const rows=v.matrix;
+   const show=(a,key)=>{
+    const yes=rows.filter(t=>t[key].includes(a));
+    if(!yes.length)return '无';
+    if(yes.length===rows.length)return '全部';
+    return '<details><summary>'+yes.length+'/'+rows.length+' 项</summary>'+esc(names(yes.map(t=>t.id)))+'</details>';
+   };
+   const keys=Object.keys(data.actions);
+   const downloadable=rows.length&&['download','product'].some(a=>!ops.includes(a)&&rows.every(t=>t.after.includes(a)));
+   preview.innerHTML=`<h3>权限对照 · ${rows.length} 项资源</h3>
+    <p>按本次申请场景计算。未勾选的已有权限仍有效，实际交付还需通过数据分级及合同校验。</p>
+    ${downloadable?'<p class="rights-warning">已有下载权限仍会生效。若需收回，请核对下方授权记录及账号、等级配置。</p>':''}
+    <div style="overflow:auto"><table><thead><tr><th>权限</th><th>当前拥有</th><th>本次申请</th><th>审批后</th></tr></thead><tbody>
+    ${keys.map(a=>'<tr><td>'+esc(data.actions[a])+'</td><td>'+show(a,'before')+'</td><td>'+(r.requested.includes(a)?'已申请':'—')+'</td><td>'+show(a,'after')+'</td></tr>').join('')}</tbody></table></div>`;
+   old.innerHTML='<h3>相关历史授权</h3>'+(v.existing.map((g,i)=>`<article>
+    <b>${esc(labels(g.actions))}</b> · ${scopeNames[g.scope]} · ${esc(date(g.expires))}
+    <p>${esc(names(g.resources))}</p><button type="button" class="mf-button" data-remove="${i}">撤销这笔授权</button></article>`).join('')||'<p>无生效中的相关申请授权。默认权限和账号规则可在资源授权、账号授权中调整。</p>');
+   old.querySelectorAll('[data-remove]').forEach(b=>b.onclick=async()=>{
+    const g=v.existing[b.dataset.remove];
+    const reason=prompt('将立即撤销整笔历史授权，包括 '+labels(g.actions)+'。此操作独立于本次审批。请填写撤销原因');
+    if(!reason?.trim())return;
+    b.disabled=true;save.disabled=true;snapshot=null;
+    try{await call('revoke',{id:g.id,version:g.version,reason:reason.trim()});await load()}
+    catch(e){el.querySelector('[role=alert]').textContent=e.message}
+    await refresh();
+   });
+   snapshot=v;save.disabled=false;
+  }catch(e){if(n===seq)preview.textContent=e.message}
+ }
+ el.onchange=e=>{if(['scope','actions','resources','mask','decision'].includes(e.target.name))refresh()};
+ await refresh();
+}
+
 async function click(e){
  const b=e.target.closest('[data-op]');if(!b)return;
  const {op,id}=b.dataset;
@@ -121,10 +191,7 @@ async function click(e){
   }
   const r=data.requests.find(x=>x.id===id);
   if(op==='revoke')form('撤销 '+r.owner+' 的权限','<p>'+esc(names(r.approved))+'</p>',v=>call('revoke',{...v,id,version:r.version}));
-  if(op==='review'){
-   const resources=r.resources.length?r.resources:Object.keys(index);
-   form('审核申请 · '+r.owner,'<p>'+esc(r.reason)+'</p><select name="decision" required>'+option('','选择处理方式')+option('yes','批准勾选范围')+option('no','拒绝')+'</select><h3>授权范围</h3><div class="rights">'+resources.map(k=>box('resources',k,index[k]?.name||'已失效',r.resources.length>0)).join('')+'</div>'+'<h3>申请权限 · '+esc(labels(r.requested.filter(k=>!['discover','overview'].includes(k)))||labels(r.requested))+'</h3><p>请保留必要的资源发现和数据总览。沙箱允许受控处理，汇总产品下载不含明细。查看明细不包含下载。</p>'+checks(r.requested,r.requested)+(r.requested.includes('view')?box('mask','yes','明细改为脱敏查看',false):'')+duration(r.days),v=>call('review',{...v,approve:v.decision==='yes',mask:v.mask==='yes',id,version:r.version}));
-  }
+  if(op==='review')await reviewGrant(r);
  }catch(err){message(err.message,true)}
 }
 if(await init('数据权限中心','管理资源、账号和申请。对权限的修改在下一次访问时生效。')){

@@ -1204,11 +1204,11 @@ def create_router(runtime,identity):
         from platform_core.resource_acl import plan_rights
         rights=plan_rights(runtime,user,plan)
         flags=grade['channels']={k:v and k in rights for k,v in switches(m.store,grade['level']).items()}
-        if plan.get('output_mode')!='aggregate' and 'view' not in rights:
-            grade['restricted']=True
-        from management.catalog.grading import grouped_product
-        sandbox_result=grade['restricted'] and grouped_product(runtime,plan,grade,rights)
-        if grade['restricted'] and not sandbox_result:
+        from management.catalog.products import assess,audit
+        decision=grade['decision']=assess(runtime,plan,grade,rights,user)
+        grade['restricted']=not decision['allowed']
+        sandbox_result=decision['allowed'] and grade['level']>=3 and plan.get('output_mode')=='aggregate'
+        if grade['restricted']:
             raw=delivery['result']
             if grade['level']==5:
                 from execution.source_count import recipe
@@ -1217,11 +1217,15 @@ def create_router(runtime,identity):
                 except DomainError:
                     grade['source_count']=False
             metadata=(delivery['receipt'].get('data_read') or {}).get('mode')=='metadata_only'
-            small=not metadata and len(raw['rows'])<max(5,grant['min_group_size'])
+            aggregate=plan.get('output_mode')=='aggregate'
+            small=not aggregate and not metadata and len(raw['rows'])<max(5,grant['min_group_size'])
             eligible=False
-            summary={'fields':raw['columns'],'rows':None,'completeness':None}
+            summary={'aggregate':aggregate,'fields':raw['columns'],'rows':None,'completeness':None}
             definitions=(plan.get('output_policy') or {}).get('columns') or {}
-            summary['schema']=[{'name':key,'type':definitions.get(key,{}).get('type','unknown'),
+            columns=(flow.get('professional_preview') or {}).get('analysis_columns') or []
+            labels={c['name']:c.get('label') for c in columns}
+            labels.update((flow.get('candidate_query') or {}).get('column_labels') or {})
+            summary['schema']=[{'name':key,'label':labels.get(key) or key,'type':definitions.get(key,{}).get('type','unknown'),
                                 'missing':sum(row[i] is None or row[i]=='' for row in raw['rows'])
                                     if grade['level']<5 and 'view' in rights else None}
                                for i,key in enumerate(raw['columns'])]
@@ -1237,62 +1241,75 @@ def create_router(runtime,identity):
                                    if metadata else '有效记录不足最小分组要求，已隐藏数量和样例。请扩大查询范围。')
             elif grade['level']<=4 and 'mask' in rights:
                 summary['preview']=[['—' if v is None else '•••' for v in row] for row in raw['rows'][:3]]
-            if not metadata and not small:
+            if aggregate:
+                if decision['code']=='unsupported':
+                    from management.catalog.recovery import alternatives,explain
+                    decision['message']=explain(columns)
+                    summary['recovery']={k:v for k,v in alternatives(flow).items() if k=='count'}
+                summary.update(rows=None,completeness=None,notice=decision['message'])
+                summary.pop('preview',None)
+                for col in summary['schema']:col['missing']=None
+            if not aggregate and not metadata and not small:
                 from execution.sandbox_products import handle as sandbox_handle
                 try:
                     sandbox_handle(runtime,user,'options',{'flow':flow_id,'delivery':delivery['id']})
                     eligible=True
                 except DomainError as exc:
                     summary['notice']=str(exc)
+                    if getattr(exc,'product_action',None) in ('summary','compute','sandbox'):
+                        decision.update(action=exc.product_action,code='permission',message=str(exc))
+                    if getattr(exc,'small_subjects',False):
+                        small=True
+                        summary.update(rows=None,completeness=None)
+                        summary.pop('preview',None)
+                        for col in summary['schema']:col['missing']=None
             from platform_core.resource_acl import delivery_access
+            if small:
+                summary['notice']=summary.get('notice') if '独立主体' in summary.get('notice','') else f"有效记录少于 {max(5,grant['min_group_size'])} 条，已隐藏数量和样例。请扩大查询范围。"
+                decision.update(code='threshold',message=summary['notice'],action=None)
+            elif decision.get('action')=='summary' and summary.get('notice'):
+                decision.update(code='permission',message=summary['notice'])
+            if decision.get('action')=='summary':
+                summary.update(rows=None,completeness=None)
+                summary.pop('preview',None)
+                for col in summary['schema']:col['missing']=None
+            if not aggregate and decision.get('action')=='summary' and not small:
+                decision['message']='当前仅可查看授权字段。进一步分析的汇总产品需要额外查看权限。'
+                summary['notice']=decision['message']
+            if not metadata and not small and not raw.get('suppressed'):
+                from management.catalog.partial import projection
+                partial=projection(runtime,user,plan,grade,raw,flow)
+                if partial:
+                    summary['partial']=partial
+                    decision['visible_columns']=partial['columns']
+                    decision['withheld_columns']=partial['withheld']
+            audit(runtime,user,delivery['id'],decision)
             summary['access']=delivery_access(runtime,user,plan,grade,eligible,
-                metadata,small)
+                metadata,small,flow_id)
             return {'flow':flow,'delivery_id':delivery['id'],'grading':grade,'overview':summary,
                     'result':{'columns':[],'rows':[],'suppressed':True},'can_research':eligible,
                     'can_download':False,'can_share':False,'can_qr_download':False,
                     'can_clean':False,'can_build_dataset':False,'expires_at':delivery['receipt']['expires_at']}
-        permissions=download_permissions(plan,user)
-        from execution.result_downloads import private_name_download
-        if private_name_download(runtime,plan,grant,user):
-            permissions.update(can_download=True,can_share=False)
-        if grade['level']!=1:
-            permissions['can_share']=False
-        elif (plan.get('output_policy') or {}).get('origin')=='catalog' and permissions['can_download']:
-            permissions['can_share']=True
-        if has_skill_workbook(flow):
-            permissions['can_share']=False
-        permissions['can_qr_download']=(permissions['can_download']
-                                       or account_qr_download_allowed(runtime,plan,grant,user))
-        if flow.get('dataset_service'):permissions['can_share']=False
-        download_resources=[]
-        download_reason=''
+        audit(runtime,user,delivery['id'],decision)
+        from execution.result_downloads import release
         from platform_core.resource_acl import current, plan_keys, lineage, expired
-        from platform_core.residency import guard_plan
-        if sandbox_result:
-            download_reason='本次仅支持在线汇总，不开放明细文件。'
-        elif not switches(m.store,grade['level'])['download'] and not flags['download']:
-            download_reason='当前数据分级未开放文件下载。'
-        elif not permissions['can_download']:
-            download_reason='本次交付方式或字段策略仅允许在线使用。'
-        elif 'download' not in rights:
+        permissions=release(runtime,plan,user,grant=grant,flow=flow)
+        if permissions['can_download']:
+            from platform_core.grant_scope import download_sources
+            permissions['download_sources']=download_sources(runtime,user,plan,permissions['download_action'])
+        download_resources=[]
+        action=permissions.pop('missing_action',None)
+        if action:
             scope=current(runtime)
-            download_resources=sorted(k for k in plan_keys(runtime,plan) if 'download' not in scope.rights(user,k))
+            keys=sorted(k for k in plan_keys(runtime,plan) if action not in scope.rights(user,k))
             blocked=any(rule and not rule.get('removed') and not expired(rule) and rule['mode']=='deny'
-                        and 'download' in rule['actions'] for k in download_resources for rid in lineage(scope,k)
+                        and (action in rule['actions'] or 'download' in rule['actions'])
+                        for k in keys for rid in lineage(scope,k)
                         for rule in (scope.rules.get((rid,'level:'+str(level_for(user)))),scope.rules.get((rid,'user:'+user['id']))))
-            if blocked or not all(scope.discoverable(user,k) for k in download_resources):
-                download_resources=[]
-                download_reason='资源策略禁止下载，请联系管理员核对范围。'
-            else:download_reason='当前账户缺少数据下载权限。'
-        try:guard_plan(runtime,plan,'download')
-        except DomainError:
-            download_resources=[]
-            download_reason='来源策略限制文件导出。'
-            permissions.update(can_download=False,can_share=False,can_qr_download=False)
-        if sandbox_result or not flags['download'] or 'download' not in rights:
-            permissions.update(can_download=False,can_share=False,can_qr_download=False)
-        if not flags['qr']:
-            permissions.update(can_share=False,can_qr_download=False)
+            if blocked or not all(scope.discoverable(user,k) for k in keys):
+                permissions['download_reason']='资源策略禁止下载，请联系管理员核对范围。'
+            else:
+                download_resources=keys
         from management.catalog.imaging_delivery import image_columns
         from management.intake.skills import result_summary
         from execution.skill_report import build_skill_report
@@ -1312,7 +1329,7 @@ def create_router(runtime,identity):
                 coverage = {**coverage, 'source_label':source.get('name') or coverage['source_id']}
         return {'flow':flow,'delivery_id':delivery['id'],
                 'grading':grade,
-                'download_resources':download_resources,'download_reason':download_reason,
+                'download_resources':download_resources,
                 'can_apply_download':bool(download_resources),
                 'is_aggregate':plan.get('output_mode')=='aggregate','sandbox_result':sandbox_result,
                 'can_process':flags['sandbox'] and 'compute' in rights and not result.get('suppressed')

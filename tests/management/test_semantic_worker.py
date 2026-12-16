@@ -49,3 +49,25 @@ class Semantics(unittest.TestCase):
             return self.generate(ctx,model)
         self.worker.process(edit)
         self.assertFalse(self.library.confirmed())
+
+    def test_restore_only_unchanged_confirmation_and_do_not_retry_it(self):
+        self.worker.process(self.generate)
+        row=next(iter(self.library.confirmed().values()))
+        for _ in range(2):
+            row=self.store.save('field_definition',row['id'],{**row,'status':'review_required',
+                'confirmed_by':None,'semantic_state':'retry'},row['version'],'semantic-worker','自动理解字段语义')
+        self.worker.restore_confirmations()
+        self.assertIn(row['id'],self.library.confirmed())
+        self.worker.process(lambda *_:{})
+        self.assertIn(row['id'],self.library.confirmed())
+        self.scan('TIMESTAMP')
+        self.worker.restore_confirmations()
+        self.assertNotIn(row['id'],self.library.confirmed())
+
+    def test_identical_error_does_not_create_versions(self):
+        from unittest.mock import patch
+        self.worker.process(lambda *_:{})
+        previous=self.library.items()
+        with patch('management.catalog.semantic_worker.time.time',return_value=1e11):
+            self.worker.process(lambda *_:{})
+        self.assertEqual(previous,self.library.items())

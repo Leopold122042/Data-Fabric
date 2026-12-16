@@ -100,8 +100,18 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     if ctx.flow.get('created_by') != owner:
         raise DomainError('只能使用本人创建的查询',403)
     result = ctx.result
-    if len(result['rows'])<5:
-        raise DomainError('有效记录少于 5 条，已隐藏本次分析。',403)
+    from management.catalog.products import assess,audit
+    from management.catalog.grading import decide
+    from platform_core.resource_acl import plan_rights
+    def evaluate(grouped):
+        return assess(runtime,ctx.plan,decide(runtime,ctx.plan),plan_rights(runtime,principal,ctx.plan),principal,sandbox=True,grouped=grouped)
+    decision=evaluate(False)
+    if not decision['allowed']:raise DomainError(decision['message'],403)
+    minimum=max(5,decision['minimum'],store.require('grant',ctx.delivery['grant_id'])['min_group_size'])
+    from management.catalog.products import check_subjects
+    check_subjects(result,minimum)
+    if len(result['rows'])<minimum:
+        raise DomainError(f'本次少于 {minimum} 条，已隐藏分析结果。请扩大查询范围。',403)
     rules = policy_for(ctx.plan)['columns']
     fields = {name:i for i,name in enumerate(result['columns'])}
     types, options = capabilities(result,rules,METHODS)
@@ -126,7 +136,9 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     if 'model' not in rights:options.pop('regression',None)
     if 'compute' not in rights:options={k:v for k,v in options.items() if k=='regression'}
     channels={k:v and k in rights for k,v in switches(runtime.management.store,grade).items()}
-    can_export = channels['download'] and grade<3 and download_permissions(ctx.plan,principal)['can_download']
+    from execution.result_downloads import release
+    export_policy=release(runtime,ctx.plan,principal,sandbox=True,grouped=True,grant=store.require('grant',ctx.delivery['grant_id']))
+    can_export=export_policy['can_download']
     if direct:
         from execution.delivery import digest
         revision=digest([owner,ref['flow'],ref['delivery'],ref['digest'],grade,options])
@@ -136,7 +148,8 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
             action='run'
     if direct and action=='analysis-options':
         if not options:
-            raise DomainError('当前授权和字段类型下没有可用的沙箱方法，请调整查询字段或申请专项使用',403)
+            if not {'model','compute'} & rights:raise DomainError('缺少统计或模型计算权限，请申请对应权限。',403)
+            raise DomainError('当前字段类型或样本量不适合更多统计方法，请添加数值字段或扩大范围。',422)
         return {'name':ref['name'],'fields':list(fields),'rows':len(result['rows']),
                 'expires':ref['expires'],'methods':{k:METHODS[k] for k in options},
                 'types':types,'options':options,'revision':revision,'level':grade,
@@ -144,9 +157,9 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     if action in ('save','open'):
         return {'id':ref['id'],'name':ref['name'],'fields':list(fields),'rows':len(result['rows']),
                 'expires':ref['expires'],'methods':{k:METHODS[k] for k in options},
-                'types':types,'options':options,'can_token':channels['token'],'can_export':can_export}
+                'types':types,'options':options,'can_token':channels['token'],'can_export':can_export,'export_reason':export_policy['download_reason']}
     if action=='export' and not can_export:
-        raise DomainError('本次交付未授权导出',403)
+        raise DomainError(export_policy['download_reason'],403)
     method,x,y = (body.get(k) for k in ('method','x','y'))
     if not isinstance(method,str) or method not in options or x not in options[method]['x']:
         raise DomainError('当前字段不支持所选分析方法')
@@ -162,15 +175,21 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
         params['rules']=categories(body.get('rules'))
     if method in ('keywords','classify') and sum(len(str(a)) for a,_ in pairs)>200000:
         raise DomainError('文本分析每次最多处理 20 万字，请缩小查询范围')
+    decision=evaluate(method in ('frequency','classify','keywords','cross'))
+    if not decision['allowed']:raise DomainError(decision['message'],403)
     output = dispatch(['research',[],params,0,None])
     if method not in EXTRA:
         output={'metrics':output}
     context_for(runtime,ref['flow'],ref['delivery'],principal,sandbox=True)
-    if decide(runtime,ctx.plan)['level']!=grade or (action=='export' and not switches(runtime.management.store,grade)['download']):
+    if decide(runtime,ctx.plan)['level']!=grade or (action=='export' and not release(runtime,ctx.plan,principal,sandbox=True,grouped=True,grant=store.require('grant',ctx.delivery['grant_id']))['can_download']):
         raise DomainError('交付策略已变化，请刷新项目后重试',409)
     spec = {'project':ref['id'],'method':method,'x':x,'y':y,'action':action}
     if direct:
         spec.update(flow=ref['flow'],delivery=ref['delivery'])
     store.save('research_run',new_id('RUN'),spec,0,owner,'科研分析' if action=='run' else '科研成果导出')
     from execution.sandbox_products import protect
-    return {**spec,'label':METHODS[method],**protect(output)}
+    if decision!=evaluate(method in ('frequency','classify','keywords','cross')):
+        raise DomainError('分级或授权已变更，请重新选择分析方法。',409)
+    protected=protect(output,minimum)
+    audit(runtime,principal,ctx.delivery['id'],decision)
+    return {**spec,'decision':decision,'label':METHODS[method],**protected}

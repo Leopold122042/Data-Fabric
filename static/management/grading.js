@@ -17,14 +17,14 @@ function paint(){
  $('#subtabs').innerHTML=Object.entries(tabs).map(([k,v])=>`<button class="mf-button ${tab===k?'mf-button-primary':''}" data-tab="${k}">${v}${k==='review'?' '+pending.length:''}</button>`).join('');
  const entries=tab==='review'?pending:tab==='policy'?[1,2,3,4,5].map(level=>({level})):data[tab];
  const rows=entries.filter(r=>(!level||r.level===level)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));
- const heads={tables:['来源','逻辑表','最高等级','交付方式'],policy:['等级','默认交付','权限边界','允许使用的方式'],requests:['申请人','交付','研究用途','处理状态','操作'],tokens:['编号','账号','类型','分级','剩余次数','有效至','操作'],audit:['时间','账号','对象','事件']};
+ const heads={tables:['来源','逻辑表','最高等级','最低分级（不降低字段本身等级）'],policy:['等级','默认交付','权限边界','允许使用的方式'],requests:['申请人','交付','研究用途','处理状态','操作'],tokens:['编号','账号','类型','分级','剩余次数','有效至','操作'],audit:['时间','账号','对象','事件']};
  const titles=heads[tab]||['来源 / 表','字段','规则依据','模型建议','当前等级','操作'];
  const td=v=>`<td>${esc(v)}</td>`;
  function cells(r){
   const g=`<td>${grade(r.level)}</td>`;
-  if(tab==='tables')return td(r.source)+td(r.table)+g+td(data.routes[r.level]);
-  if(tab==='policy')return g+td(data.routes[r.level])+td(['','按来源许可分享，匿名下载仅限已开放服务','登录核验，下载遵循交付授权','掩码预览、沙箱及计算令牌','提供汇总计算，禁止导出明细','只展示资源说明，需专项复核'][r.level])+
-   '<td>'+Object.entries(data.policies[r.level].flags).map(([k,v])=>`<label><input type="checkbox" data-switch="${k}" ${v?'checked':''} ${r.level===5||k==='download'&&r.level>2?'disabled':''}>${({qr:'扫码',download:'下载',token:'令牌',sandbox:'沙箱'})[k]}</label> `).join('')+(r.level<5?btn('policy','保存'):'')+'</td>';
+  if(tab==='tables')return td(r.source)+td(r.table)+g+'<td>'+['sourceFloor','tableFloor'].map(k=>'<label>'+(k==='sourceFloor'?'来源':'本表')+'最低 <select data-floor="'+k+'">'+[1,2,3,4,5].map(n=>'<option value="'+n+'" '+(r[k].level===n?'selected':'')+'>L'+n+'</option>').join('')+'</select></label> '+btn(k,'保存')+' ').join('')+'</td>';
+  if(tab==='policy')return g+td(data.routes[r.level])+td(['','按来源许可分享，匿名下载仅限已开放服务','登录核验，下载遵循交付授权','掩码预览、沙箱及计算令牌','明细需单独授权，汇总按产品权限交付','只展示资源说明，需专项复核'][r.level])+
+   '<td>'+[['minimum','最小分组'],['total','总量等级'],['grouped','分组等级']].map(([k,title])=>'<label style="display:inline-block;margin:4px">'+title+' <input type="number" style="width:6em" data-product="'+k+'" min="'+(k==='minimum'?[0,0,0,5,10,20][r.level]:k==='total'?[0,1,2,2,2,3][r.level]:[0,1,2,3,3,4][r.level])+'" max="'+(k==='minimum'?100000:5)+'" value="'+data.policies[r.level].products[k]+'"></label>').join('')+'<br>'+Object.entries(data.policies[r.level].flags).map(([k,v])=>`<label><input type="checkbox" data-switch="${k}" ${v?'checked':''} ${r.level===5?'disabled':''}>${({qr:'扫码',download:'明细下载',product:'汇总产品下载',token:'令牌',sandbox:'沙箱'})[k]}</label> `).join('')+btn('policy','保存')+'</td>';
   if(tab==='audit')return [date(r.time),r.actor,r.id,r.reason].map(td).join('');
   if(tab==='requests')return [r.owner,r.delivery,(r.service|| (r.count_requested?'单次计数':'咨询'))+' · '+r.reason,(Date.parse(r.expires)<=Date.now()&&['待复核','已批准','已批准单次计数'].includes(r.status)?'已过期':r.status)+' '+(r.reply||'')+(r.kind?' · '+r.selected.join('、')+' · 剩余 '+r.remaining+' 次 · '+date(r.expires)+' 到期':'')].map(td).join('')+'<td>'+(Date.parse(r.expires)<=Date.now()?'':r.status==='待复核'?btn('reply',r.kind||r.count_requested?'审批':'回复'):['已批准','已批准单次计数'].includes(r.status)?btn('withdraw','撤销'):'')+btn('log','记录')+'</td>';
   if(tab==='tokens')return td(r.id.slice(0,10))+td(r.owner)+td(({special:'专项',qr:'扫码',read:'读取',compute:'统计',model:'模型'})[r.mode])+g+td(r.remaining)+td(date(r.expires))+'<td>'+btn('history','记录')+(r.revoked?'已撤销':btn('revoke','撤销'))+'</td>';
@@ -38,9 +38,15 @@ function paint(){
   if(b.dataset.grade){level=level===+b.dataset.grade?0:+b.dataset.grade;paint();return}
   const r=rows[+b.closest('tr').dataset.i],a=b.dataset.a,d=$('#grade-dialog');
   try{
+   if(a==='sourceFloor'||a==='tableFloor'){
+    const level=Number(b.closest('tr').querySelector('[data-floor="'+a+'"]').value);
+    if(a==='sourceFloor'&&!confirm('此设置作用于 '+r.source+' 的所有逻辑表。确认调整为最低 L'+level+'？'))return;
+    await call('floor',{source:r.source,table:a==='tableFloor'?r.table:'',version:r[a].version,level});await load();return;
+   }
    if(a==='policy'){
     const flags=Object.fromEntries([...b.closest('tr').querySelectorAll('[data-switch]')].map(c=>[c.dataset.switch,c.checked]));
-    await call('policy',{level:r.level,version:data.policies[r.level].version,flags});await load();return;
+    const products=Object.fromEntries([...b.closest('tr').querySelectorAll('[data-product]')].map(c=>[c.dataset.product,c.valueAsNumber]));
+    await call('policy',{level:r.level,version:data.policies[r.level].version,flags,products});await load();return;
    }
    if(a==='withdraw'){if(confirm('撤销专项权限及关联令牌？')){await call('withdraw',{id:r.id});await load()}return}
    if(a==='history'||a==='log'){

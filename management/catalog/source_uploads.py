@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from external_sources import MAX_BYTES, SourceError, file_extension, parse_file
 from management.catalog.sources import SQLiteSource, SourceUnavailable, sql_identifier
-from management.catalog.source_changes import (REVIEW, UNIT_RULES, config_minutes,
+from management.catalog.source_changes import (REVIEW, config_minutes,
     content_key, diff_tables, row_fingerprints)
 from management.catalog.tabular_bundle import read_bundle, reconcile_bundle
 from management.store import DomainError
@@ -268,7 +268,9 @@ def _unit_plan(changes, previous_targets, normalize):
             if field['kinds'] == ['unit']:
                 original = field['before']['unit']
                 actual = field['after']['unit']
-                if (actual, original) not in UNIT_RULES or field['after']['type'].upper() != 'REAL':
+                from platform_core.units import factors
+                factors(actual,original)
+                if field['after']['type'].upper() != 'REAL':
                     raise DomainError(f'「{field["name"]}」暂无已登记的单位换算')
                 targets.setdefault(item['table'], {})[field['name']] = original
     return targets
@@ -290,9 +292,10 @@ def _normalize_units(physical, metadata, targets):
             actual = field.get('unit', '')
             if not target or target == actual:
                 continue
-            factors = UNIT_RULES.get((actual, target))
-            if not factors or types[index] != 'REAL':
-                continue
+            from platform_core.units import factors as conversion
+            factors = conversion(actual, target)
+            if types[index] != 'REAL':
+                raise DomainError('单位换算要求实数列，请核对来源结构')
             if not transformed:
                 rows = [list(row) for row in rows]
                 transformed = True

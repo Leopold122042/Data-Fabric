@@ -1,7 +1,7 @@
 import {$,api,element,link,button,table,status} from './common.js?v=0.1.28';
 import {allowed,ready} from '/static/shared/access.js?v=0.1.104';
 import {relationshipWorkspace} from '/static/management/join-review.js?v=0.1.116';
-import {logicalTableWorkspace} from '/static/management/logical-tables.js?v=0.1.118';
+import {logicalTableWorkspace} from '/static/management/logical-tables.js?v=0.1.140';
 const access=await ready();
 const relationships=Number(access.principal.level)===5&&allowed('relation.create')
  ?relationshipWorkspace({onSaved:status}):null;

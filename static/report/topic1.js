@@ -616,6 +616,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
   }).join('');
   const summary = field ? `<p>所属表 · ${esc(table.display)}</p><h3>${esc(field.label || field.name)}</h3>
       <span><code>${esc(field.name)}</code> · ${esc(field.type)}</span>
+      ${field.unit?'<p>单位 · '+esc(field.unit)+(field.unit_mode?' · '+esc(field.source_unit||({embedded:'内嵌单位',column:'按行识别'}[field.unit_mode]||''))+' → '+esc(field.unit):'')+'</p>':''}
       <div class="kg-definition">${esc(field.definition || '字段含义待补充')}</div>
       <span>${field.status === 'confirmed' ? '' : '定义待确认 · '}${selected.length} 组关联</span>`
     : `<p>已选逻辑表</p><h3>${esc(table.display)}</h3>

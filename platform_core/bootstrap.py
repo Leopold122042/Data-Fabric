@@ -88,6 +88,9 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 register_operations_services(runtime)
                 from management.catalog.grading import start as start_grading
                 start_grading(runtime)
+                runtime.semantic_worker.restore_confirmations()
+                from management.services.discovery import DiscoveryCatalog
+                DiscoveryCatalog(runtime).migrate_candidates()
                 runtime.start_background()
                 runtime.execution.start()
                 runtime.external_governance.start()
@@ -172,7 +175,8 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     async def domain_error(request:Request,exc:DomainError):
         from platform_core.resource_acl import Missing
         details={'resources':exc.resources,'operation':exc.action,'operations':getattr(exc,'operations',[exc.action])} if isinstance(exc,Missing) else {}
-        return JSONResponse({'error':str(exc),**details},status_code=exc.status)
+        from platform_core.feedback import feedback
+        return JSONResponse({'error':str(exc),**details,**feedback(exc)},status_code=exc.status)
     from api.auth import create_router as auth_router
     from api.resource_permissions import create_router as resource_router
     app.include_router(resource_router(runtime,app.state.identity))

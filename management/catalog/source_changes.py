@@ -10,11 +10,6 @@ from platform_core.storage import DomainError, new_id, now
 
 EVENT = 'source_change'
 REVIEW = 'source_change_pending'
-UNIT_RULES = {('°F', '°C'): (5 / 9, -32 * 5 / 9), ('°C', '°F'): (9 / 5, 32),
-              ('m', 'cm'): (100, 0), ('cm', 'm'): (.01, 0),
-              ('kg', 'g'): (1000, 0), ('g', 'kg'): (.001, 0)}
-
-
 def content_key(store):
     with store.atomic():
         existing = store.get('source_change_key', 'row-digests')

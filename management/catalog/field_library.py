@@ -83,7 +83,7 @@ class FieldLibrary:
                         meaning=label+'；结合所属记录确定具体项目'
                     data={'field_id':field['id'],'label':label,'definition':field.get('meaning') or meaning,
                           'aliases':list(dict.fromkeys([label]+aliases.split(','))) if aliases else [label],
-                          'unit':unit,'notes':'','basis':'现有目录说明' if field.get('meaning') else '本地演示结构与生成器草案' if known else '新字段，待业务负责人补充定义',
+                          'unit':field['structure'].get('unit') or unit,'notes':'','basis':'现有目录说明' if field.get('meaning') else '本地演示结构与生成器草案' if known else '新字段，待业务负责人补充定义',
                           'status':'draft','definition_origin':None if known else 'pending_ai'}
                 else:
                     data={**old,'manual_semantics':bool(old.get('manual_semantics') or old.get('change_reason') in ('人工确认字段定义','编辑字段定义，等待确认','更新已发布定义') and old.get('confirmation_note')!='通过来源扫描核对并登记字段定义'),'status':'retired' if field.get('status')!='active' else 'review_required',
@@ -120,6 +120,8 @@ class FieldLibrary:
                     value=body.get(key,old.get(key,''))
                     if not isinstance(value,str) or len(value)>4000:raise DomainError('字段定义应为不超过4000字的文本')
                     data[key]=value.strip()
+                if field['structure'].get('conversion') and data['unit']!=field['structure']['unit']:
+                    raise DomainError('此字段已有换算规则，请在逻辑表编辑标准单位并重新发布')
                 aliases=body.get('aliases',old.get('aliases',[]))
                 if not isinstance(aliases,list) or len(aliases)>50 or any(not isinstance(x,str) or len(x)>100 for x in aliases):raise DomainError('别名应为最多50项的文本列表')
                 data.update(aliases=list(dict.fromkeys(x.strip() for x in aliases if x.strip())),status='draft',confirmed_by=None,confirmed_at=None,confirmation_note=None)

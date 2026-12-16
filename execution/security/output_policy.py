@@ -197,7 +197,10 @@ def view_output_policy(view, fields_by_id):
                     'source_fields': [{'id':field['id'], 'name':field['name'],
                                        'classification':field_classification(field)}],
                 }
-    return {'version': 1, 'origin': 'catalog', 'columns': columns}
+    policy={'version': 1, 'origin': 'catalog', 'columns': columns}
+    from platform_core.units import annotate
+    annotate(policy,policy,fields_by_id)
+    return policy
 
 
 def policy_for(plan):
@@ -370,6 +373,8 @@ def sensitive_output_allowed(result, plan, authorized_health_fields=(), allow_he
         return False
     # Additional result keys are delivered too, so they need the same boundary.
     for key in set(result) - {'columns', 'rows'}:
+        if key=='units' and origin=='catalog' and policy.get('units') and result[key]==policy['units']:
+            continue
         if key not in METADATA_VALUES or not isinstance(result[key],str) or result[key] not in METADATA_VALUES[key]:
             return False
     for row in rows:

@@ -4,7 +4,7 @@ from platform_core.storage import DomainError
 
 def compile_expression(expr,fields,values,depth=0):
     if depth>8 or not isinstance(expr,dict):raise DomainError('表达式必须为有界结构化对象')
-    if set(expr)=={'field'}:
+    if set(expr) in ({'field'},{'field','unit_dependency'}):
         if expr['field'] not in fields:raise DomainError('表达式引用未声明字段')
         return fields[expr['field']]
     if set(expr)=={'literal'}:

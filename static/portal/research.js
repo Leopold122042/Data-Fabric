@@ -1,15 +1,15 @@
 import {accessDialog} from '/static/portal/data-access.js?v=0.1.135';
-export function research({api,esc,source,analysis=false}){
+export function research({api,esc,source,analysis=false,joint=false}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog';
- dialog.setAttribute('aria-label','数据沙箱');
- dialog.innerHTML=`<header><strong>数据沙箱</strong><button class="button small" type="button">关闭</button></header><section></section><p role="alert"></p>`;
+ dialog.setAttribute('aria-label','历史科研项目');
+ dialog.innerHTML=`<header><strong>历史科研项目</strong><button class="button small" type="button">关闭</button></header><section></section><p role="alert"></p>`;
  document.body.append(dialog);
  dialog.addEventListener('close',()=>dialog.remove());
  dialog.querySelector('header button').onclick=()=>dialog.close();
  if(analysis){
-  dialog.setAttribute('aria-label','复杂分析');
-  dialog.querySelector('strong').textContent='复杂分析';
+  dialog.setAttribute('aria-label','更多统计方法');
+  dialog.querySelector('strong').textContent='更多统计方法';
  }
  dialog.showModal();
  const main=dialog.querySelector('section'),alert=dialog.querySelector('[role=alert]');
@@ -25,10 +25,9 @@ export function research({api,esc,source,analysis=false}){
   const {items}=await call('list');
   main.innerHTML=`<div class="research-actions">
    <button type="button" class="button primary" data-federation>跨机构联合计算</button>
-   <button type="button" class="button" data-grants>令牌与申请</button>
-  </div><h2>我的科研项目</h2><p>在查询结果的「更多」中选择「保存原查询为项目」，或在「进一步分析」中保存项目。每次分析都会复核原交付权限。</p>
+  </div><p>保留以前创建的项目。新分析可在查询结果中保存到「我的分析」。</p>
    ${items.map((r,i)=>`<article><div><b>${esc(r.name)}</b><small>${Date.parse(r.expires)<=Date.now()?'已到期':'有效至 '+esc(expiry(r.expires))}</small></div><button class="button small" data-open="${i}" ${Date.parse(r.expires)<=Date.now()?'disabled':''}>打开</button><button class="button small" data-remove="${i}">移除</button></article>`).join('')||'<p>暂无项目</p>'}`;
-  get('[data-grants]').onclick=()=>accessDialog({api,esc});
+
   get('[data-federation]').addEventListener('click',()=>task(federate));
   main.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>task(async()=>show(await call('open',{id:items[b.dataset.open].id}))));
   main.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>task(async()=>{
@@ -141,6 +140,7 @@ export function research({api,esc,source,analysis=false}){
   });
  }
  if(analysis)return task(async()=>show(await call('analysis-options',source)));
+ if(joint){dialog.querySelector('strong').textContent='跨机构联合计算';return task(federate)}
  if(!source)return task(list);
  main.innerHTML=`<h2>创建科研项目</h2><p>使用原交付的全部行，不应用页面上的临时筛选。只保存引用，不复制明细或延长授权。</p><label>项目名称<input maxlength="60" required placeholder="例如 随访指标分析"></label><button class="button primary" data-create>保存并选择分析方法</button>`;
  get('[data-create]').onclick=()=>task(async()=>show(await call('save',{...source,name:get('input').value})));

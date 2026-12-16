@@ -26,6 +26,17 @@ class PermissionsTest(unittest.TestCase):
         self.addCleanup(client.close)
         return client,user
 
+    def test_withdraw_my_request(self):
+        user,_=self.login(1)
+        other,_=self.login(2)
+        source=next(k for k,r in Scope(self.runtime).resources.items() if r['kind']=='table')
+        res=user.post(self.root+'apply',json=dict(resources=[source],actions=['discover'],reason='测试申请'))
+        self.assertEqual(res.status_code,200,res.text)
+        oid=res.json()['id']
+        self.assertNotEqual(other.post(self.root+'withdraw',json={'id':oid}).status_code,200)
+        self.assertEqual(user.post(self.root+'withdraw',json={'id':oid}).json()['status'],'已撤回')
+        self.assertNotEqual(user.post(self.root+'withdraw',json={'id':oid}).status_code,200)
+
     def test_migration(self):
         path=self.runtime.account_store.path
         with sqlite3.connect(path) as con:
@@ -97,7 +108,8 @@ class PermissionsTest(unittest.TestCase):
         client.get('/api/portal/'+path)
         data=run(path+'/result')
         self.assertEqual(data['grading']['level'],5)
-        self.assertEqual(len(data['result']['rows']),2)
+        self.assertEqual(data['result']['rows'],[])
+        self.assertEqual(data['grading']['decision']['code'],'special')
 
     def test_locked_shape(self):
         member,user=self.login(1)
@@ -115,6 +127,33 @@ class PermissionsTest(unittest.TestCase):
         r=member.post('/api/portal/professional/preview',json={'sql':"SELECT value FROM observations WHERE cohort='A' LIMIT 2"})
         self.assertEqual(r.status_code,403)
         self.assertNotIn(field,r.text)
+
+    def test_partial_columns_stay_online_only(self):
+        from contextlib import closing
+        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,)]*15)
+        member,user=self.login(3)
+        field=next(f for f in self.post('/api/portal/data-access/center',{})['fields'] if f['meta']['field']=='value')
+        self.post('/api/portal/data-access/change',dict(id=field['id'],level=4,version=field['version'],note='test'))
+        def run(path,**args):
+            r=member.post('/api/portal/'+path,json=args)
+            self.assertEqual(r.status_code,200,r.text[:200])
+            return r.json()
+        for where in (" WHERE cohort = 'A'"," WHERE value >= 1"):
+            flow=run('professional',sql="SELECT cohort, value FROM observations"+where+" LIMIT 100",confirmed=True,allow_missing=True)['flow']
+            path='queries/'+flow['id']
+            f=run(path+'/execute',confirmed=True,expected_version=flow['version'])['flow']
+            job=self.e.run(self.e.store.require('job',f['job_id']))
+            self.assertEqual(job['state'],'success',job.get('error'))
+            member.get('/api/portal/'+path)
+            d=run(path+'/result')
+            self.assertFalse(d['can_download'] or d['can_qr_download'] or d['result']['rows'])
+            if 'value' in where:
+                self.assertNotIn('partial',d['overview'])
+            else:
+                self.assertEqual(d['overview']['partial']['columns'],['cohort'])
+                self.assertEqual(d['overview']['partial']['withheld'],['value'])
+                self.assertTrue(all(len(row)==1 for row in d['overview']['partial']['rows']))
 
     def test_query_revoke(self):
         member,user=self.login(1)

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from execution import research
 from execution.result_downloads import read_active_delivery, download_permissions, read_download
 from execution.security.control import timestamp
-from management.catalog import grading
+from management.catalog import products, grading
 from platform_core.access import level_for,require_action,project_result
 from platform_core.storage import DomainError,new_id
 
@@ -59,7 +59,7 @@ def issue(runtime,who,b):
     if ('qr' if mode=='qr' else 'token') not in grade['rights']:raise DomainError('请申请对应的交付权限',403)
     grading.permit(runtime,plan,'qr' if mode=='qr' else 'token',who)
     from platform_core.resource_acl import verified_admin
-    if (grade['level']>=5 or (mode=='read' and grade['level']>2)) and not verified_admin(runtime,who):
+    if grade['level']>=5 or (mode=='read' and grade['level']>2 and plan.get('output_mode')!='aggregate' and not verified_admin(runtime,who)):
         raise DomainError('当前交付不允许签发此类令牌',403)
     mins=b.get('minutes',15)
     calls=b.get('calls',1)
@@ -68,8 +68,8 @@ def issue(runtime,who,b):
     if mode=='qr':
         mins,calls=15,1
     end=min(timestamp(d['receipt']['expires_at']),datetime.now(timezone.utc)+timedelta(minutes=mins))
-    if mode=='read':
-        read_download(runtime,flow,delivery,who)
+    if mode in ('read','qr'):
+        read_download(runtime,flow,delivery,who,account_qr=mode=='qr')
     secret=secrets.token_urlsafe(32)
     oid=new_id('QR') if mode=='qr' else hashlib.sha256(secret.encode()).hexdigest()
     obj=store.save(TOKEN,oid,{'owner':who['id'],'account_level':level_for(who),'mode':mode,
@@ -105,6 +105,7 @@ def use(runtime,oid,body,viewer=None):
             raise DomainError('令牌用途不匹配',403)
         store.save(TOKEN,oid,{**r,'remaining':r['remaining']-1},r['version'],who['id'],'核销访问次数')
         if viewer:
+            read_download(runtime,r['flow'],r['delivery'],who,account_qr=True)
             return {'flow':r['flow'],'delivery':r['delivery']}
         if r['mode']=='read':
             _,result,_=read_download(runtime,r['flow'],r['delivery'],who)
@@ -131,7 +132,7 @@ def scope_options(runtime,who,ref):
                               calculation=plan.get('execution_policy',{}).get('calculation'))
     if (level<3 and 'view' in g['rights'] and not result.get('suppressed')) or (level==3 and 'mask' in g['rights']):
         choices['view']=SERVICES['view']
-    if level<3 and flags['download'] and download_permissions(plan,who)['can_download']:
+    if level<5 and (flags['download'] or flags['product']):
         try:
             read_download(runtime,ref['flow'],d['id'],who)
             choices['dataset']=SERVICES['dataset']
@@ -310,7 +311,8 @@ def create_router(runtime,identity):
                 count=run(runtime,plan)
                 current(runtime,who,item['flow'],item['delivery'])
                 external.save(REQUEST,oid,{**item,'status':'计数已使用'},item['version'],who['id'],'使用专项单次计数')
-                return reply({'count':count if count>=5 else None,'suppressed':count<5})
+                minimum=products.rules(store,grade['level'])['minimum']
+                return reply({'count':count if count>=minimum else None,'suppressed':count<minimum})
         if action=='options':
             with runtime.execution.lock,store.lock:
                 return reply(scope_options(runtime,who,body)[0])
@@ -347,31 +349,48 @@ def create_router(runtime,identity):
         if not admin:
             raise DomainError('仅平台管理员可以管理分级',403)
         require_action(who,'object.annotate')
+        if action=='floor':
+            source,table=body.get('source'),body.get('table','')
+            level=body.get('level')
+            if type(level)!=int or level not in range(1,6) or not isinstance(table,str) or not isinstance(source,str):
+                raise DomainError('请选择数据源、逻辑表和最低等级。')
+            if not any(r['meta']['source']==source and (not table or r['meta']['table']==table) for r in grading.catalog_rows(store)):
+                raise DomainError('目录范围已变化，请刷新后重试。',409)
+            store.save('grade_floor',grading.digest([source,table]),dict(source=source,table=table,level=level),
+                       body.get('version',0),who['id'],f'调整 {source} {table} 最低分级为 L{level}')
+            return reply({'ok':True})
         if action=='policy':
             level=body.get('level')
             if type(level)!=int or level not in range(1,6):
                 raise DomainError('等级无效')
-            limits={'download':level<=2,'qr':level<5,'sandbox':level<5,'token':level<5}
+            limits={'product':level<5,'download':level<5,'qr':level<5,'sandbox':level<5,'token':level<5}
             flags=body.get('flags')
+            if isinstance(flags,dict) and set(flags)==set(limits)-{'product'}:
+                flags={**flags,'product':grading.switches(store,level)['product']}
             if not isinstance(flags,dict) or flags.keys()!=limits.keys() or any(
                     type(v)!=bool or v and not limits[k] for k,v in flags.items()):
                 raise DomainError('不能超出本等级的交付权限')
-            store.save('grade_switches',str(level),flags,body.get('version'),who['id'],'调整 L'+str(level)+' 交付策略')
+            from management.catalog.products import validate,rules
+            previous=rules(store,level)
+            previous.pop('version')
+            settings=validate(level,body.get('products',previous))
+            store.save('grade_switches',str(level),{**flags,**settings},body.get('version'),who['id'],'调整 L'+str(level)+' 交付策略')
             return reply({'ok':True})
         if action=='center':
-            rows=grading.refresh(store)
+            grading.refresh(store)
+            rows=grading.catalog_rows(store)
             tables={}
             for r in rows:
                 key=(r['meta']['source'],r['meta']['table'])
                 tables[key]=max(tables.get(key,1),r['level'])
             tokens=external.list(TOKEN)
-            return reply({'fields':rows,'tables':[{'source':k[0],'table':k[1],'level':v} for k,v in tables.items()],
+            return reply({'fields':rows,'tables':[{'source':k[0],'table':k[1],'level':v,'sourceFloor':grading.scope_floor(store,k[0]),'tableFloor':grading.scope_floor(store,*k)} for k,v in tables.items()],
                           'tokens':[metadata(r) for r in tokens],'requests':external.list(REQUEST),
                           'audit':sorted([{'id':r['id'],'actor':r['updated_by'],'time':r['updated_at'],'reason':r['change_reason']}
-                                          for r in tokens+external.list('research_run')+store.list(grading.KIND)+external.list(REQUEST)+store.list('grade_switches')],
+                                          for r in tokens+external.list('research_run')+store.list(grading.KIND)+external.list(REQUEST)+store.list('grade_switches')+store.list('product_decision')+store.list('grade_floor')],
                                          key=lambda e:e['time'],reverse=True)[:100],
                           'routes':grading.ROUTES,'labels':grading.LABELS,
-                          'policies':{n:{'flags':grading.switches(store,n),'version':(store.get('grade_switches',str(n)) or {}).get('version',0)} for n in range(1,6)}})
+                          'policies':{n:{'flags':grading.switches(store,n),'products':products.rules(store,n),'version':(store.get('grade_switches',str(n)) or {}).get('version',0)} for n in range(1,6)}})
         if action=='withdraw' and isinstance(oid,str):
             with runtime.execution.lock:
                 old=external.require(REQUEST,oid)

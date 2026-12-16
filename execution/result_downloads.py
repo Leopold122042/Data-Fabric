@@ -105,6 +105,8 @@ def read_active_delivery(runtime, flow, delivery_id, principal, plan=None, *, co
     external = runtime.execution
     if flow.get('state') != 'query_completed' or not delivery_id or flow.get('delivery_id') != delivery_id:
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
+    from platform_core.grant_scope import bind
+    bind(runtime,flow=flow)
     plan = plan or external.get(flow['execution_plan_id'], flow['execution_plan_version'])
     external.current(plan)
     if not controlled:
@@ -120,7 +122,67 @@ def read_active_delivery(runtime, flow, delivery_id, principal, plan=None, *, co
         from management.catalog.grading import decide
         if decide(runtime,plan)['level']!=5:
             raise DomainError('之前仅生成资源说明，请按最新权限重新查询',409)
-    return plan, delivery, external.store.require('grant', delivery['grant_id'])
+    from management.catalog.products import rules,enforce
+    from management.catalog.grading import decide
+    grant=external.store.require('grant',delivery['grant_id'])
+    minimum=max(grant['min_group_size'],rules(runtime.management.store,decide(runtime,plan)['level'])['minimum'])
+    if plan.get('output_mode')=='aggregate':
+        delivery={**delivery,'result':enforce(delivery['result'],plan,minimum)}
+    return plan,delivery,{**grant,'min_group_size':minimum}
+
+
+def release(runtime, plan, user, *, grant=None, sandbox=False, grouped=False, flow=None):
+    """One channel decision for previews, file creation and redemption."""
+    from management.catalog.grading import decide, switches
+    from management.catalog.products import assess
+    from platform_core.resource_acl import plan_rights
+    from platform_core.residency import guard_plan
+    grade=decide(runtime,plan)
+    rights=plan_rights(runtime,user,plan)
+    verdict=assess(runtime,plan,grade,rights,user,sandbox=sandbox,grouped=grouped)
+    product=sandbox or plan.get('output_mode')=='aggregate'
+    action='product' if product else 'download'
+    source=grade['level']
+    target=verdict['product_level']
+    channels=[switches(runtime.management.store,n) for n in {source,target}]
+    result=dict(can_download=False,can_share=False,can_qr_download=False,
+                download_action=action,download_reason='',release_level=target)
+    def stop(message):
+        return {**result,'download_reason':message}
+    if not verdict['allowed']:
+        return stop(verdict['message'])
+    try:
+        guard_plan(runtime,plan,'download')
+        require_action(user,'delivery.download')
+    except DomainError as exc:
+        return stop(str(exc))
+    if not all(c[action] for c in channels):
+        return stop('交付策略已关闭'+('汇总产品' if product else '明细')+'下载，请联系管理员核对。')
+    permitted=download_permissions(plan,user)['can_download']
+    if not permitted and grant and not product:
+        permitted=private_name_download(runtime,plan,grant,user)
+    if sandbox and grant and grant.get('contract_id') and not permitted:
+        return stop('本次来源合同未授权文件导出。')
+    if not permitted and not sandbox:
+        return stop('本次交付约定或输出字段仅允许在线使用，可进一步分析生成受保护的汇总产品。')
+    if sandbox and source>=3 and level_for(user)==5:
+        from platform_core.resource_acl import verified_admin
+        if not verified_admin(runtime,user):
+            return stop('请使用已验证的平台账户下载受控分析产品。')
+    if action not in rights:
+        return {**stop('缺少'+('汇总产品' if product else '明细')+'下载权限。'),'missing_action':action}
+    result['can_download']=True
+    qr=not sandbox and 'qr' in rights and all(c['qr'] for c in channels)
+    if qr:
+        try:guard_plan(runtime,plan,'qr')
+        except DomainError:qr=False
+    result['can_qr_download']=qr
+    if not qr and not sandbox:
+        result['qr_reason']='本次未开放扫码，请使用文件下载。' if 'qr' in rights else '当前账户缺少二维码权限，可直接下载文件。'
+    result['can_share']=bool(qr and source==target==1 and flow and not flow.get('dataset_service')
+                             and not has_skill_workbook(flow) and (_anonymous_allowed(plan)
+                             or (policy_for(plan) or {}).get('origin')=='catalog'))
+    return result
 
 
 def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, account_qr=False):
@@ -133,26 +195,16 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, 
     if flow.get('state') != 'query_completed' or flow.get('delivery_id') != delivery_id:
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
     plan = external.get(flow['execution_plan_id'], flow['execution_plan_version'])
-    from management.catalog.grading import permit
-    from platform_core.resource_acl import plan_rights
-    plan_rights(runtime,principal,plan,'download')
-    if anonymous or account_qr:plan_rights(runtime,principal,plan,'qr')
-    grade=permit(runtime,plan,'download',principal)
-    if anonymous or account_qr:
-        permit(runtime,plan,'qr',principal)
-    if anonymous and grade['level']!=1:
-        raise DomainError('仅公开交付可匿名访问',403)
-    permissions = download_permissions(plan, principal)
-    if anonymous and grade['level']==1 and (policy_for(plan) or {}).get('origin')=='catalog':
-        permissions['can_share']=permissions['can_download'] and not flow.get('dataset_service')
-    permitted = permissions['can_share' if anonymous else 'can_download']
-    if not permitted and not anonymous and not account_qr:
-        permitted = private_name_download(runtime, plan, external.store.require('grant', flow['grant_id']), principal)
-    if not permitted and account_qr:
-        grant = external.store.require('grant', flow['grant_id'])
-        permitted = account_qr_download_allowed(runtime, plan, grant, principal)
-    if not permitted:
-        raise DomainError('当前交付未授权此下载方式', 403)
+    from platform_core.grant_scope import bind
+    bind(runtime,flow=flow)
+    permissions=release(runtime,plan,principal,flow=flow,
+                        grant=external.store.require('grant',flow['grant_id']))
+    if not permissions['can_download']:
+        raise DomainError(permissions['download_reason'],403)
+    if anonymous and not permissions['can_share']:
+        raise DomainError('仅公开且允许分享的结果支持匿名下载',403)
+    if account_qr and not permissions['can_qr_download']:
+        raise DomainError('扫码权限已变化，请重新核对授权',403)
     plan, delivery, grant = read_active_delivery(runtime, flow, delivery_id, principal, plan)
     if account_qr and delivery['grant_id'] != flow['grant_id']:
         raise DomainError('这份查询结果与当前授权不一致', 410)

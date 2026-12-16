@@ -20,6 +20,26 @@ class GradeTest(unittest.TestCase):
         with closing(sqlite3.connect(self.data/'his.db')) as db,db:
             db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
 
+    def test_restricted_extremes_recovery(self):
+        self.more_rows()
+        row=next(f for f in self.post(self.base+'center',{})['fields'] if f['meta']['field']=='value')
+        self.post(self.base+'change',{'id':row['id'],'level':4,'version':row['version'],'note':'review'})
+        for _ in range(6):self.more_rows()
+        path,d=self.query("SELECT cohort, COUNT(*) AS count, MAX(value) AS metric_1, MIN(value) AS metric_2 FROM observations WHERE cohort = 'A' GROUP BY cohort LIMIT 100")
+
+        self.assertEqual(d['result']['rows'],[])
+        self.assertEqual(d['grading']['decision']['code'],'unsupported')
+        self.assertIn('极值',d['grading']['decision']['message'])
+        self.assertEqual(d['overview']['partial']['columns'],['cohort','count'])
+        self.assertEqual(d['overview']['partial']['rows'],[['A',17]])
+        drafts=d['overview']['recovery']
+        self.assertIn('WHERE',drafts['count'])
+        self.assertNotIn('MAX',drafts['count'])
+        self.assertNotIn('detail',drafts)
+        _,counted=self.query(drafts['count'])
+        self.assertEqual(counted['result']['columns'],['cohort','count'])
+        self.assertNotIn('view',[v['action'] for v in d['overview']['access']['choices']])
+
     def test_restricted(self):
         self.more_rows()
         path,d,b=self.sample()
@@ -34,10 +54,10 @@ class GradeTest(unittest.TestCase):
         with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
             protected=self.post(path+'/result',{})
             self.assertTrue(protected['can_research'])
-            self.assertFalse(protected['result']['rows'])
-            self.assertFalse(protected['can_download'])
+            self.assertEqual(len(protected['result']['rows']),6)
+            self.assertTrue(protected['can_download'])
             url='/api/portal/queries/'+b['flow']+'/version-table'
-            self.assertEqual(self.client.post(url,json={'delivery_id':b['delivery'],'product':'','export':True}).status_code,403)
+            self.assertEqual(self.client.post(url,json={'delivery_id':b['delivery'],'product':'','export':True}).status_code,200)
         data=self.post(path+'/result',{})
         self.assertFalse(data['result']['rows'])
         self.assertTrue(data['can_research'])
@@ -56,7 +76,7 @@ class GradeTest(unittest.TestCase):
         for url,body in [(self.base+'issue',{**b,'mode':'read'}),(path+'/dataset-quality/auto',{'delivery_id':b['delivery']})]:
             self.assertEqual(self.client.post(url,json=body,headers={'X-Demo-Role':'platform'}).status_code,403)
         set_grade(4)
-        self.assertEqual(self.post(path+'/result',{})['overview']['preview'][0],['•••','•••'])
+        self.assertIsNone(self.post(path+'/result',{})['overview']['rows'])
         set_grade(5)
         self.assertEqual(self.client.post(analysis_url+'run',json=spec,headers={'X-Demo-Role':'platform'}).status_code,403)
         with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
@@ -203,7 +223,7 @@ class GradeTest(unittest.TestCase):
             self.assertEqual(self.client.post(self.base+'source-count',json=item,headers={'X-Demo-Role':'platform'}).status_code,403)
 
     def test_reclassification_blocks_previous_tokens_and_qr(self):
-        self.more_rows()
+        for _ in range(3):self.more_rows()
         path,d,b=self.sample()
         principal={'id':d['flow']['created_by'],'role':'platform','level':5}
         project=self.post('/api/portal/research/save',{**b,'name':'test'})
@@ -250,3 +270,49 @@ class GradeTest(unittest.TestCase):
             grading.classify_batch(self.m.store,rows)
         self.assertTrue(all(r['level']>=r['base'] for r in grading.refresh(self.m.store)))
         self.assertEqual(self.client.post(self.base+'center',json={},headers={'X-Demo-Role':'requester'}).status_code,403)
+
+    def test_summary_export_is_independent_and_revocable(self):
+        self.more_rows()
+        path,d=self.query("SELECT cohort, COUNT(*) AS count FROM observations GROUP BY cohort LIMIT 100")
+        config=self.post(self.base+'center',{})
+        row=next(f for f in config['fields'] if f['meta']['field']=='cohort')
+        self.post(self.base+'change',{'id':row['id'],'level':3,'version':row['version'],'note':'test'})
+        policy=config['policies']['3']
+        def update(version,enabled):
+            self.post(self.base+'policy',dict(level=3,version=version,
+                flags={**policy['flags'],'download':False,'product':enabled}))
+        update(policy['version'],True)
+        current=self.post(path+'/result',{})
+        self.assertTrue(current['can_download'],current.get('download_reason',current.get('grading')))
+        self.assertFalse(current['can_share'])
+        self.assertEqual(current['result']['rows'],[['A',5]])
+        from execution.result_downloads import read_download
+        from platform_core.storage import DomainError
+        args=self.runtime,path.split('/')[-1],d['delivery_id'],dict(id=d['flow']['created_by'],role='platform',level=5)
+        self.assertEqual(read_download(*args,account_qr=True)[1]['rows'],[['A',5]])
+        from execution.result_downloads import new_download_link,redeem_download_link
+        with patch.object(self.runtime.account_store,'account',return_value=args[-1]):
+            url,_,private=new_download_link(*args,requires_login=True)
+            self.assertTrue(private)
+            token=url.split('/')[-1]
+            with self.assertRaises(DomainError):
+                redeem_download_link(self.runtime,token,{'id':'other'})
+            redeem_download_link(self.runtime,token,args[-1])
+            update(policy['version']+1,False)
+            with self.assertRaises(DomainError):
+                redeem_download_link(self.runtime,token,args[-1])
+        self.assertFalse(self.post(path+'/result',{})['can_download'])
+        with self.assertRaises(DomainError):
+            read_download(*args,account_qr=True)
+
+    def test_level_five_explicit_download_deny(self):
+        path,d,b=self.sample()
+        self.assertTrue(d['can_download'])
+        self.post('/api/portal/permissions/rule',dict(resource='source:his',subject='level:5',
+            mode='deny',actions=['download'],reason='来源禁止导出'))
+        current=self.post(path+'/result',{})
+        self.assertTrue(current['result']['rows'])
+        self.assertFalse(current['can_download'])
+        self.assertFalse(current['can_qr_download'])
+        self.assertFalse(current['can_apply_download'])
+        self.assertIn('禁止',current['download_reason'])

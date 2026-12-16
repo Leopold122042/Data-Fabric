@@ -134,7 +134,9 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
    if(op==='compare')extras+=`<label>关系<select class="field-input" name="relation">${options({eq:'等于',le:'小于或等于',ge:'大于或等于'},initial.relation)}</select></label>
     <label>比较口径<select class="field-input" name="as">${options({value:'原值',number:'数值',timestamp:'时间'},initial.as)}</select></label>`;
    if(op==='fill_missing')extras=input('value','填充值',initial.value);
-   if(op==='scale')extras=input('factor','乘数',initial.factor,'number')+input('offset','加数',initial.offset??0,'number')+
+   if(op==='scale'&&item?.unit)extras='<p>当前单位 · '+esc(item.unit)+'。平台自动核对并计算换算系数。</p>'+
+    input('target_unit','目标单位',initial.target_unit)+input('decimals','保留小数位（可选）',initial.decimals,'number');
+   else if(op==='scale')extras=input('factor','乘数',initial.factor,'number')+input('offset','加数',initial.offset??0,'number')+
     input('target_unit','换算后单位',initial.target_unit)+input('decimals','保留小数位（可选）',initial.decimals,'number')+
     input('basis','换算依据',initial.basis);
    slot.innerHTML=controls+extras+(kind==='check'?input('basis','检查依据（可选）',initial.basis):'');
@@ -202,8 +204,8 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
    }else if(row.dataset.kind==='repair'){
     const rule={field,op};
     if(op==='fill_missing')rule.value=typed(val('value'),item);
-    if(op==='scale')Object.assign(rule,{factor:Number(val('factor')),offset:Number(val('offset')),
-       target_unit:val('target_unit'),basis:val('basis'),...(val('decimals')!==''?{decimals:Number(val('decimals'))}:{})});
+    if(op==='scale')Object.assign(rule,{standard:!!item?.unit,factor:Number(val('factor')),offset:Number(val('offset')),
+       target_unit:val('target_unit'),basis:val('basis')||'',...(val('decimals')!==''?{decimals:Number(val('decimals'))}:{})});
     repair.rules.push(rule);
    }else{
     const rule={op,field,basis:val('basis')};

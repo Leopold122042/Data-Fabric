@@ -72,3 +72,11 @@ dialog.analysis-modal > [role=alert]:not(:empty) {padding-inline: var(--analysis
 dialog.analysis-modal select {box-sizing:border-box; min-height:40px; padding-inline:10px}
 dialog.analysis-modal [data-product] {max-width:100%; overflow:auto}
 dialog.analysis-modal [data-run] {margin:16px 0 0}
+
+dialog.personal-analysis{width:min(760px,94vw)}
+.personal-analysis article{padding:18px 0;align-items:flex-start}
+.personal-analysis article>div{min-width:0}
+.personal-analysis .actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.personal-analysis small{display:block;line-height:1.7;margin:6px 0}
+.personal-analysis select{width:100%;min-width:0;text-overflow:ellipsis;padding:8px}
+.personal-analysis header{position:sticky;top:0;background:white;z-index:1}

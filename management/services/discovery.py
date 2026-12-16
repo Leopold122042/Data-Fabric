@@ -20,6 +20,7 @@ from management.intake.ollama import IntakeLLM
 from management.intake.semantic_query import INTENT_SCHEMA, compile_intent
 from platform_core.access import can_access_table
 from platform_core.storage import DomainError, new_id
+from platform_core.units import symbol
 
 
 CANDIDATE = 'service_candidate'
@@ -142,18 +143,29 @@ class DiscoveryCatalog:
         definitions={row['field_id']:row for row in FieldLibrary(self.store).items()}
         self.fields=defaultdict(list)
         field_index=self.field_index={}
+        self.dependencies={}
         for field in self.store.list('object'):
             if field.get('kind')!='field' or field.get('status')!='active' or field.get('parent_id') not in self.tables:
                 continue
             definition=definitions.get(field['id'],{})
             ref=field_ref(self.tables[field['parent_id']],field)
             item={'ref':ref,'name':field['name'],'label':definition.get('label') or field['name'],
-                  'definition':definition.get('definition','')[:240],'status':definition.get('status','draft'),
+                  'unit':field.get('structure',{}).get('unit') or definition.get('unit',''),'definition':definition.get('definition','')[:240],'status':definition.get('status','draft'),
                   'aliases':definition.get('aliases',[])[:8],
                   'type':field.get('structure',{}).get('type','unknown'),'version':field['version'],
                   'definition_version':definition.get('version',0)}
             self.fields[field['parent_id']].append(item)
             field_index[field['id']]=(field['parent_id'],ref)
+            unit=item['unit']
+            if unit:
+                try:
+                    unit=symbol(unit)
+                except DomainError:
+                    pass  # Unregistered units must match exactly.
+            self.dependencies[field['id']]=fingerprint([
+                field['source_id'],field['parent_id'],ref,item['type'],unit,
+                field['structure'].get('conversion'),field.get('classification'),
+                definition.get('definition','').strip(),item['status']])
         self.links=defaultdict(list)
         self.neighbors=defaultdict(set)
         for (left,right),basis in edges.items():
@@ -170,8 +182,82 @@ class DiscoveryCatalog:
                         for oid,table in self.tables.items()}
         self.signatures={oid:fingerprint([table['version'],_canonical(self.fields[oid]),_canonical(self.links[oid])])
                          for oid,table in self.tables.items()}
+        # Backward compatibility for cards signed before units were in model context.
+        self.pre_unit={oid:fingerprint([table['version'],_canonical([
+            {k:v for k,v in f.items() if k!='unit'} for f in self.fields[oid]]),_canonical(self.links[oid])])
+            for oid,table in self.tables.items()}
         self.field_revisions={oid:{field['ref']:fingerprint(field) for field in self.fields[oid]}
                               for oid in self.tables}
+
+    def matches(self, oid, digest):
+        return bool(digest and digest in (self.signatures.get(oid),self.pre_unit.get(oid)))
+
+    def dependency_key(self, row):
+        ids=set(row['table_ids'])
+        if not ids or not ids<=self.tables.keys():
+            return None
+        proposal=row['proposal']
+        # Keep all execution inputs, including conditions, grouping and hidden join keys.
+        refs=set(proposal['fields'])
+        def collect(value):
+            if isinstance(value,dict):
+                for child in value.values():collect(child)
+            elif isinstance(value,list):
+                for child in value:collect(child)
+            elif isinstance(value,str):refs.add(value)
+        collect(proposal.get('intent'))
+        collect(proposal.get('distribution'))
+        available={fid:ref for fid,(tid,ref) in self.field_index.items() if tid in ids}
+        names=set(available.values())
+        links=[]
+        for oid in ids:
+            for edge in self.links[oid]:
+                if set(edge['fields'])<=names:
+                    refs.update(edge['fields'])
+                    links.append(edge)
+        used=set(row.get('plan',{}).get('input_ids',[]))
+        if not set(proposal['fields'])<=names or not used<=available.keys():
+            return None
+        used.update(fid for fid,ref in available.items() if ref in refs)
+        # Opaque modules still require full table and module version checks.
+        if not used or proposal['operation']=='modules':
+            return None
+        return fingerprint([sorted((oid,self.tables[oid]['source_id'],table_name(self.tables[oid]))
+                                   for oid in ids),
+                            sorted((fid,self.dependencies[fid]) for fid in used),_canonical(links)])
+
+    def compatible(self,row):
+        if row.get('dependency_key'):
+            return row['dependency_key']==self.dependency_key(row)
+        return all(self.matches(i,row['signatures'].get(i)) for i in row['table_ids'])
+
+    def migrate_candidates(self):
+        for row in self.store.list(CANDIDATE):
+            if row.get('superseded_by') or 'dependency_key' in row:
+                continue
+            if not self.compatible(row):
+                # Rebuild only a previously blocked draft. It must still require user input.
+                if not (row['status']=='needs_context' and row['proposal']['gap'] and not row['plan']
+                        and '业务定义仍待确认' in row['gap'] and set(row['table_ids'])<=self.tables.keys()):
+                    continue
+                # Preserve the user's editing path without authorizing execution.
+                refs=set(row['proposal']['fields'])
+                def remember(ref):
+                    if isinstance(ref,str):refs.add(ref)
+                    return ref
+                map_field_references(row['proposal'].get('intent') or {},remember)
+                confirmed={f['ref'] for oid in row['table_ids'] for f in self.fields[oid]
+                           if f['status']=='confirmed'}
+                if not refs or not refs<=confirmed:
+                    continue
+                row={**row,'gap':row['proposal']['gap'],
+                     'signatures':{i:self.signatures[i] for i in row['table_ids']}}
+            key=self.dependency_key(row)
+            if not key:continue
+            with self.store.atomic():
+                if self.store.require(CANDIDATE,row['id'])['version']==row['version']:
+                    self.store.save(CANDIDATE,row['id'],{**row,'dependency_key':key},
+                                    row['version'],SYSTEM['id'],'按实际依赖校验候选服务')
 
     def changes(self,ids,previous):
         result=[]
@@ -296,7 +382,7 @@ def _proposal_shape(proposal,snapshot,scope,tools,*,labels=None):
         method.append('按 '+person['table']+'.'+person['name']+' 去重计数')
     elif shape.get('distinct'):
         method.append('按全部输出列整行去重')
-    return {'tables':tables,'join_path':shape.get('join_path',[]),'outputs':list(column_labels.values()),
+    return {'tables':tables,'input_ids':sorted(shape['fields']),'join_path':shape.get('join_path',[]),'outputs':list(column_labels.values()),
             'output_columns':list(column_labels),'column_labels':column_labels,
             'groups':[column_labels[column['name']] for column in groups],
             'metrics':[column_labels[name] for name in metrics],
@@ -358,7 +444,7 @@ class ServiceDiscovery:
         self.wake=Event()
         self.thread=None
 
-    def reconcile_distributions(self,snapshot):
+    def reconcile_distributions(self,snapshot,*,manual=False):
         with self.store.atomic():
             existing=self.store.list(CANDIDATE)
             for name,source,table,columns,metric,aliases in DISTRIBUTIONS:
@@ -378,7 +464,8 @@ class ServiceDiscovery:
                                     'analysis':{'groups':groups,'measures':[]}}}
                 cid=candidate_id(proposal)
                 current=self.store.get(CANDIDATE,cid)
-                if current and current.get('reviewed_distribution')==labels and current['signatures']=={oid:snapshot.signatures[oid]}:
+                if (current and current.get('reviewed_distribution')==labels
+                        and (snapshot.compatible(current) or not manual)):
                     continue
                 try:
                     plan=_proposal_shape(proposal,snapshot,{oid},(),labels=labels)
@@ -388,6 +475,7 @@ class ServiceDiscovery:
                          'source_labels':[snapshot.table_label(oid)],'signatures':{oid:snapshot.signatures[oid]},
                          'status':'ready','gap':'','plan':{key:value for key,value in plan.items() if key!='tables'},
                          'hints':[],'reviewed_distribution':labels}
+                payload['dependency_key']=snapshot.dependency_key(payload)
                 self.store.save(CANDIDATE,cid,payload,(current or {}).get('version',0),SYSTEM['id'],'登记已核对的分组统计')
                 for old in existing:
                     if (old['id']!=cid and not old.get('superseded_by')
@@ -517,6 +605,7 @@ class ServiceDiscovery:
             if not (state.get('queued') or state.get('phase')=='running' or (due and state.get('scheduled_day')!=day)):
                 return None
             return self._save({**state,'token':new_id('CHECK'),'phase':'running','queued':False,
+                'manual_check':bool(state.get('queued')),
                 'scheduled_day':day if due else state.get('scheduled_day'),
                 'lease_until':(instant+timedelta(seconds=MODEL_TIMEOUT+45)).isoformat(),
                 'last_attempt_at':now.isoformat(),'message':'正在检查字段与表关联'})
@@ -586,6 +675,7 @@ class ServiceDiscovery:
                      'signatures':{key:snapshot.signatures[key] for key in scopes},
                      'status':status,'gap':gap,'plan':({key:value for key,value in plan.items() if key!='tables'} if plan else {}),
                      'hints':gap_fields(snapshot,ids) if status!='ready' else []}
+            payload['dependency_key']=snapshot.dependency_key(payload)
             prepared.append((oid,payload))
         if proposals and not prepared:
             raise DomainError('模型的候选未能与本轮目录核对，请重新检查',502)
@@ -597,6 +687,13 @@ class ServiceDiscovery:
                 old=self.store.get(CANDIDATE,oid)
                 if old and (old.get('reviewed_distribution') or old.get('parameter_template')
                             or old.get('preview_field') or old.get('superseded_by')):
+                    continue
+                if (old and old.get('dependency_key') and old['status']=='ready'
+                        and not snapshot.compatible(old)
+                        and not (claim.get('manual_check') and payload['status']=='ready'
+                                 and payload['proposal']['intent']==old['proposal']['intent']
+                                 and payload['table_ids']==old['table_ids'])):
+                    # Discovery cannot silently approve changed semantics under an existing ID.
                     continue
                 if any(payload['proposal']['name'] in (name,*aliases)
                        and any(snapshot.tables[key]['source_id']==source and table_name(snapshot.tables[key])==table
@@ -633,7 +730,13 @@ class ServiceDiscovery:
                     by_source[oid].append((tool['id'],tool['version']))
             checks={oid:fingerprint([PLANNER_REVISION,digest,sorted(by_source[oid])])
                     for oid,digest in snapshot.signatures.items()}
-            changed=[oid for oid in sorted(checks) if checks[oid]!=checked.get(oid)]
+            retry=set()
+            if claim.get('manual_check'):
+                self.reconcile_distributions(snapshot,manual=True)
+                for row in self.store.list(CANDIDATE):
+                    if row.get('dependency_key') and not row.get('superseded_by') and not snapshot.compatible(row):
+                        retry.update(row['table_ids'])
+            changed=[oid for oid in sorted(checks) if checks[oid]!=checked.get(oid) or oid in retry]
             by_level=defaultdict(list)
             for oid in changed:
                 level=next(level for level in range(1,6) if can_access_table({'level':level},snapshot.tables[oid]))
@@ -708,7 +811,7 @@ class ServiceDiscovery:
 
 def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
     ids=row['table_ids']
-    if row.get('superseded_by'):
+    if row.get('superseded_by') or not set(ids)<=snapshot.tables.keys():
         return None
     if not set(row['discovery_scope'])<=allowed:
         return None
@@ -722,21 +825,24 @@ def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
     intent=proposal.get('intent') or {}
     recheck_empty_options=(status=='needs_context' and not proposal['gap']
                            and any(key in intent and intent[key] is None for key in ('cleaning','limit')))
-    changed_sources=[label for oid,label in zip(ids,row['source_labels'])
-                     if snapshot.signatures.get(oid)!=row['signatures'].get(oid)]
+    changed_sources=[] if snapshot.compatible(row) else row['source_labels']
     offline=[label for oid,label in zip(ids,row['source_labels']) if not snapshot.connected.get(oid)]
     refs=set(proposal['fields']) | set((proposal.get('distribution') or {}).get('groups',[]))
     unconfirmed=[field['label'] for oid in ids for field in snapshot.fields[oid]
                  if field['ref'] in refs and field['status']!='confirmed']
-    if unconfirmed or '业务定义仍待确认' in gap:
+    if unconfirmed:
         status,gap='needs_review',('字段定义未确认：'+'、'.join(unconfirmed) if unconfirmed else gap)
     elif offline:
         status,gap='offline','数据来源未连接或不可用：'+'、'.join(offline)
     elif any(tool_versions.get(sid)!=version for sid,version in plan.get('service_versions',{}).items()):
         status,gap='needs_review','候选使用的模块已下线或版本已变化，请重新检查。'
     elif changed_sources:
-        status,gap='needs_review','这些来源的字段或关联已变化：'+'、'.join(changed_sources)
-    elif status=='ready' or recheck_empty_options:
+        known={f['ref'] for oid in ids for f in snapshot.fields[oid]}
+        missing=sorted(refs-known)
+        status='needs_review'
+        gap=('引用字段已移除或改名：'+'、'.join(missing) if missing else
+             '服务依赖的字段、单位或关联已变化，请核对后重新检查：'+'、'.join(changed_sources))
+    elif status=='ready' or recheck_empty_options or '业务定义仍待确认' in gap:
         try:
             actual=_proposal_shape(proposal,snapshot,set(ids),tools,
                                    labels=row.get('reviewed_distribution'))
@@ -744,9 +850,9 @@ def candidate_card(row,snapshot,allowed,tools,*,can_review_all=False):
             status='needs_context'
             gap=str(exc) if isinstance(exc,DomainError) else '请补充筛选范围、分组或输出字段'
         else:
-            status,gap='ready',''
+            status,gap=('needs_context',proposal['gap']) if proposal['gap'] else ('ready','')
             plan={key:value for key,value in actual.items() if key!='tables'}
     return {'id':row['id'],'version':row['version'],'status':status,'gap':gap,
             'name':proposal['name'],'description':proposal['description'],'reason':proposal['reason'],
             'sources':row['source_labels'],
-            'fields':proposal['fields'],'hints':row['hints'],'plan':plan}
+            'fields':proposal['fields'],'hints':row['hints'],'plan':{k:v for k,v in plan.items() if k!='input_ids'}}

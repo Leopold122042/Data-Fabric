@@ -1,11 +1,11 @@
 import {insightHTML} from './insight.js?v=135';
 
-export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
+export function mountWorkbench(root,{delivery,source,api,esc,save,analyze,resume,requestProduct}){
  const get=s=>root.querySelector(s);
  const tabs=[...root.querySelectorAll('[role=tab]')], panes=[...root.querySelectorAll('[role=tabpanel]')];
  const [,editor,results]=panes,status=get('[data-status]'),start=get('[data-start]');
  const expired=()=>Date.parse(delivery.expires_at)<=Date.now();
- const reason=()=>expired()?'交付已过期，请重新查询。':delivery.can_research?'':delivery.overview.notice||'本次交付未开放分析，请查看权限说明。';
+ const reason=()=>expired()?'交付已过期，请重新查询。':delivery.can_research?'':delivery.overview.notice||'本次交付未开放分析，请核对上方限制和可申请范围。';
  let parent='',revision,busy=false,goal='',manual=false;
  const call=(action,args={})=>api('/api/portal/sandbox/'+action,{...source,parent,revision,...args});
  const opt=(id,name)=>'<option value="'+esc(id)+'">'+esc(name)+'</option>';
@@ -15,8 +15,8 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
   });
   if(focus)tabs[i].focus();
   start.hidden=i!==0||!!reason();
-  get('[data-requery]').hidden=!reason();
-  status.textContent=reason();
+  get('[data-requery]').closest('.actions').hidden=i!==0;
+  status.textContent=reason()===delivery.grading?.decision?.message?"":reason();
   if(reason())editor.textContent=results.textContent='当前数据集无法分析或下载结果。';
  }
  async function task(message,fn){
@@ -49,7 +49,16 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
   };
  });
  start.onclick=()=>open(1);
+ root.addEventListener('analysis-result',e=>{parent=e.detail;revision=undefined;open(2)});
  select(0,false);
+ if(resume&&!reason()){
+  parent=sessionStorage.getItem('mf-sandbox:'+source.delivery+':')||'';
+  open(parent?2:1);
+ }
+ if(reason()){
+  tabs.slice(1).forEach(t=>{t.disabled=true;t.title=reason()});
+  status.setAttribute('role','status');
+ }
  const history=r=>'<label>起始版本<select data-history>'+opt('','原查询')+
   r.versions.map((v,i)=>opt(v.id,'V'+(i+1)+' · '+v.label)).join('')+'</select></label>';
  async function load(i){
@@ -80,12 +89,13 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
   const smart='skill:smart-analysis';
   editor.insertAdjacentHTML('beforeend',`
    <p>仅展示授权汇总，少于 ${r.minimum} 条的分组会隐藏。</p>
+   ${Object.keys(r.unavailable||{}).length?`<details class="details"><summary>哪些方法暂时不可用？</summary>${Object.values(r.unavailable).map(msg=>'<p>'+esc(msg)+'</p>').join('')}</details>`:''}
    <div class="sb-modes"><button class="button" data-ai>智能分析</button><button class="button" data-manual>自主分析</button></div>
    <div data-prompt><label>你希望如何分析这份数据？<textarea rows="3" maxlength="1200" placeholder="例如，按整行去重，或计算某个数值字段的均值"></textarea></label>
    <div class="actions"><button class="button" data-plan>生成分析方案</button>${r.methods[smart]?'<button class="button primary" data-smart>直接运行智能综合分析</button>':''}</div></div>
    <div data-config hidden><label>分析方法<select data-method>${Object.entries(r.methods).map(([k,v])=>opt(k,v)).join('')}</select></label>
    <div data-fields></div><button class="button primary" data-run>确认并运行</button></div>
-   <details class="details"><summary>原查询的其他操作</summary><div class="actions"><button class="button" data-save>保存为项目</button><button class="button" data-more>更多统计方法</button></div></details>`);
+   <details class="details"><summary>原查询的其他操作</summary><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-more>更多统计方法</button></div></details>`);
   const q=s=>editor.querySelector(s),method=q('[data-method]'),fields=q('[data-fields]'),input=q('textarea');
   input.value=goal;
   input.oninput=()=>{goal=input.value;q('[data-config]').hidden=true};
@@ -94,7 +104,7 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
    q('[data-ai]').setAttribute('aria-pressed',String(!value));q('[data-manual]').setAttribute('aria-pressed',String(value));
   };
   q('[data-ai]').onclick=()=>mode(false);q('[data-manual]').onclick=()=>mode(true);mode(manual);
-  q('[data-save]').onclick=save;q('[data-more]').onclick=()=>analyze();
+  q('[data-save]').onclick=()=>task('正在保存…',save);q('[data-more]').onclick=()=>analyze();
   method.value=r.methods.profile?'profile':Object.keys(r.methods)[0];
   method.onchange=()=>{
    const op=method.value,cols=['trim','drop_missing'].includes(op)?r.columns:r.numbers;
@@ -121,15 +131,23 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze}){
  function renderResult(v){
   const entries=Object.entries(v.metrics);
   results.insertAdjacentHTML('beforeend',`<h3>${esc(v.label)} · 已完成</h3>
+   ${v.decision?`<p>来源 L${v.decision.source_level} · 汇总产品 L${v.decision.product_level}</p>`:''}
    ${insightHTML(v.insight,esc)}
    ${entries.length?'<div class="sb-scroll"><table><thead><tr><th>统计指标</th><th>结果</th></tr></thead><tbody>'+entries.map(([k,x])=>'<tr><th>'+esc(k)+'</th><td>'+esc(String(x))+'</td></tr>').join('')+'</tbody></table></div>':''}
    <div class="actions"><button class="button" data-again>继续分析</button>
-   ${v.can_export?'<button class="button primary" data-export>下载分析结果 JSON</button>':'<span>仅允许在线查看</span>'}</div>`);
+   ${v.can_export?'<button class="button primary" data-export>下载分析结果 JSON</button>':'<span>'+esc(v.export_reason||'仅允许在线查看')+'</span>'}</div>`);
   for(const group of v.insight?.groups||[]){
    const chart=document.createElement('figure');
    const max=Math.max(1,...group.bins.map(([,n])=>n));
    chart.innerHTML='<figcaption>'+esc(group.name)+' · 类别分布</figcaption>'+group.bins.map(([k,n])=>'<div>'+esc(String(k))+' <meter max="'+max+'" value="'+Number(n)+'"></meter> '+Number(n)+'</div>').join('');
    results.querySelector('.actions').before(chart);
+  }
+  if(!v.can_export&&requestProduct){
+   const b=document.createElement('button');
+   b.className='button';
+   b.textContent=delivery.overview.access.choices.some(c=>c.action==='product'&&c.pending)?'查看下载审批进度':'申请下载汇总产品';
+   b.onclick=()=>requestProduct(b);
+   results.querySelector('.actions').append(b);
   }
   get('[data-again]').onclick=()=>open(1);
   get('[data-export]')?.addEventListener('click',()=>task('正在验证下载权限…',async()=>{

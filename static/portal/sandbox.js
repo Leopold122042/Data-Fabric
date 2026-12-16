@@ -2,11 +2,11 @@ import {insightHTML} from './insight.js?v=135';
 export function sandbox({api,esc,source,analyze,save,mode,permissions,cleaning,goal,onChange}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog analysis-modal';
- dialog.innerHTML='<header><strong>进一步分析</strong><button class="button small">关闭</button></header><section></section><details class="details"><summary>原查询的其他操作</summary><p>以下操作使用原查询结果，不包含后续版本的修改。</p><div class="actions"><button class="button" data-save>保存为项目</button><button class="button" data-analysis>复杂分析</button></div></details><p role="alert"></p>';
+ dialog.innerHTML='<header><strong>进一步分析</strong><button class="button small">关闭</button></header><section></section><details class="details"><summary>原查询的其他操作</summary><p>以下操作使用原查询结果，不包含后续版本的修改。</p><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-analysis>更多统计方法</button></div></details><p role="alert"></p>';
  document.body.append(dialog);
  dialog.onclose=()=>dialog.remove();
  dialog.querySelector('button').onclick=()=>dialog.close();
- dialog.querySelector('[data-save]').onclick=()=>{dialog.close();save()};
+ dialog.querySelector('[data-save]').onclick=()=>task(async()=>{await save()});
  dialog.querySelector('[data-analysis]').onclick=()=>{dialog.close();analyze()};
  dialog.showModal();
  const main=dialog.querySelector('section'),alert=dialog.querySelector('[role=alert]');
@@ -61,7 +61,7 @@ export function sandbox({api,esc,source,analyze,save,mode,permissions,cleaning,g
   if(mode==='files'){
    get('[data-product]').textContent='本次不开放原始明细下载。请从上方选择已生成的产品。';
    if(permissions){
-    const b=document.createElement('button');b.className='button small';b.textContent='权限说明与申请';
+    const b=document.createElement('button');b.className='button small';b.textContent='查看可申请的下载权限';
     b.onclick=()=>{dialog.close();permissions()};main.append(b);
    }
   }

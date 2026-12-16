@@ -14,7 +14,7 @@ READ_ACTIONS = {'read', 'history', 'impact', 'export', 'candidates', 'suggest',
 
 from platform_core import resource_acl as acl
 
-LEVEL_VISIBILITY={1:'公开数据可查看，其他授权数据在沙箱分析',2:'内部数据可查看，敏感数据在沙箱分析',3:'按数据范围提供脱敏预览与沙箱分析',4:'按数据范围查看明细或脱敏预览',5:'平台管理员'}
+LEVEL_VISIBILITY={1:'公开数据可查看，内部产品需授权',2:'内部数据可查看，受限数据按授权分析',3:'受限数据脱敏预览，敏感数据受控分析',4:'受限明细与敏感数据脱敏预览',5:'平台管理员，高度敏感数据需专项审批'}
 
 
 def level_for(user):

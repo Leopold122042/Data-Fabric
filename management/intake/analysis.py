@@ -102,4 +102,9 @@ def analysis_projection(tree, resolve, table_id, definitions):
                     'classification':'aggregate','source_classification':field_classification(fields[item['field']]),
                     'operation':item['op']}
                    for i,item in enumerate(measures,1))
+    origins = [field['id'] for field in groups] + [None] + [item['field'] for item in measures]
+    for col, fid in zip(columns, origins):
+        field = fields.get(fid, {})
+        unit=field.get('structure',{}).get('unit')
+        if unit and col.get('operation')!='count_distinct':col['unit']=unit
     return calculation, columns

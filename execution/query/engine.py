@@ -31,6 +31,10 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     measures = calculation['measures']
     measure_ids = list(dict.fromkeys(item['field'] for item in measures))
     joined = [base_alias+'.rowid AS base_row']
+    # Only use an already-bound subject key on the fact table, never add it to projection.
+    subject=next((locations[k] for k,f in fields.items() if f['parent_id']==calculation['table']
+                 and f['name'].lower() in ('patient_id','person_id','subject_id','participant_id','患者编号','人员编号')),None)
+    if subject:joined.append(subject+' AS protected_subject')
     joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS g{i}' for i,fid in enumerate(groups))
     joined.extend(f'{cleaning.expression(fid, locations[fid], bound)} AS m{i}' for i,fid in enumerate(measure_ids))
     bound.extend(filter_values)
@@ -54,14 +58,30 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     dimensions = ','.join(group_names)
     if dimensions:
         sql += ' GROUP BY '+dimensions
-    sql += ' HAVING COUNT(*) >= '+str(int(min_group))
+    condition='COUNT(*) >= '+str(int(min_group))
+    if subject:
+        condition+=" AND COUNT(DISTINCT NULLIF(TRIM(protected_subject),'')) >= "+str(int(min_group))
     for item in measures:
         column='m'+str(measure_ids.index(item['field']))
         if item['op']=='count_distinct':
             if field_type(fields[item['field']])=='string':
                 column=f"NULLIF(TRIM({column}), '')"
             column='DISTINCT '+column
-        sql+=' AND COUNT('+column+') >= '+str(int(min_group))
+        condition+=' AND COUNT('+column+') >= '+str(int(min_group))
+    if dimensions and min_group>=10:
+        # Hide one additional group when a single withheld cell could be recovered by subtraction.
+        aliases=[quote(fields[fid]['name']) for fid in groups]+['"count"']+[f'"metric_{i}"' for i in range(1,len(measures)+1)]
+        marker='__mf_allowed'
+        while quote(marker) in aliases:marker+='_'
+        ranked=marker+'_rank'
+        while quote(ranked) in aliases:ranked+='_'
+        hidden=marker+'_hidden'
+        while quote(hidden) in aliases:hidden+='_'
+        inner='SELECT '+','.join(selected)+',CASE WHEN '+condition+' THEN 1 ELSE 0 END AS '+marker+' FROM ('+eligible+') AS eligible GROUP BY '+dimensions
+        order=','.join(aliases[:len(groups)])
+        middle=f'SELECT *,SUM(1-{marker}) OVER () AS {hidden},ROW_NUMBER() OVER (PARTITION BY {marker} ORDER BY "count",'+order+') AS '+ranked+' FROM ('+inner+') AS grouped_data'
+        return 'SELECT '+','.join(aliases)+' FROM ('+middle+') AS checked_data WHERE '+marker+'=1 AND ('+hidden+'<>1 OR '+ranked+'>1) ORDER BY '+order+' LIMIT '+str(limit)
+    sql+=' HAVING '+condition
     if dimensions:
         sql += ' ORDER BY '+dimensions
     return sql+' LIMIT '+str(limit)
@@ -562,6 +582,7 @@ class Queries:
                                       'join_coverage':cached.get('join_coverage')}
         selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
         pseudonymize_fields=set(view.get('pseudonymize_fields',[]))
+        unit_rules=view.get('unit_rules',{})
         def finish(columns,rows,trace,physical_plan,optimizer,chosen_plan,join_coverage=None):
             if len(rows)>row_budget:
                 if logical_input:
@@ -576,6 +597,7 @@ class Queries:
                     index=selected.index(field_id)
                     output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
             result={'columns':columns,'rows':output_rows,'notice':('部分分组可能未满足输出条件' if min_group else '按实际记录汇总') if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
+            if output_policy.get('units'):result['units']=output_policy['units']
             if complete_dataset:
                 result['notice']=COMPLETE_DATASET_NOTICE
             if not logical_input and not sensitive_output_allowed(result,{'output_policy':output_policy},authorized_health_fields,
@@ -609,7 +631,7 @@ class Queries:
                 params=[];where=[];byid={f['id']:f for f in fields};emr_patient_candidates=[]
                 remote_filters=[];remote_candidates=[];time_window=None
                 for condition in view['filters']+constraints.get('filters',[]):
-                    if condition['field'] in byid:
+                    if condition['field'] in byid and condition['field'] not in unit_rules:
                         name=byid[condition['field']]['name']
                         predicate,args=bind_filter(quote(name),condition['op'],condition['value'],'?')
                         where.append(predicate)
@@ -667,7 +689,7 @@ class Queries:
                     remote_order=[]
                     remote_limit=source_budget+1
                     if (mode=='object' and len(sources)==1 and requested_limit
-                            and not view.get('distinct') and not complete_dataset and not cleaning_rules):
+                            and not view.get('distinct') and not complete_dataset and not cleaning_rules and not unit_rules):
                         remote_order=[(byid[item['field']]['name'],item['direction'],item['nulls_first'])
                                       for item in view.get('order_by',[])]
                         remote_limit=requested_limit
@@ -693,6 +715,9 @@ class Queries:
                     finally:db.close()
                 if len(rows)>source_budget:raise DomainError('源返回超过本次授权行数或本地查询预算，请增加筛选条件')
                 alias='s'+str(index)
+                if unit_rules:
+                    from platform_core.units import normalize_rows
+                    rows=normalize_rows(rows,fields,unit_rules,types)
                 boolean_columns=[i for i,dtype in enumerate(types) if dtype=='boolean']
                 if boolean_columns:
                     converted=[]
@@ -741,7 +766,7 @@ class Queries:
             derived_filters = []
             for condition in view['filters'] + constraints.get('filters', []):
                 oid = condition['field']
-                if fields_by_id[oid]['source_id'] == LOGICAL_SOURCE:
+                if fields_by_id[oid]['source_id'] == LOGICAL_SOURCE or oid in unit_rules:
                     predicate, values = bind_filter(locations[oid], condition['op'], condition['value'], '?')
                     predicates.append(predicate)
                     derived_filters.extend(values)

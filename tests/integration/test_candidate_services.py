@@ -56,6 +56,89 @@ class CandidateServicesTest(unittest.TestCase):
         return self.post(f"{QUERIES}/{flow['id']}/execute",
                          {'expected_version':flow['version'],'confirmed':True})['flow']
 
+    def test_summary_permission_only_after_computation(self):
+        import sqlite3
+        from contextlib import closing
+        from tests.integration.test_resource_permissions import PermissionsTest
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')", [(5,)]*15)
+        member,user=PermissionsTest.login(self,2)
+        root='/api/portal/permissions/'
+        base='/api/portal/data-access/'
+        field=next(f for f in self.post(base+'center',{})['fields'] if f['meta']['field']=='cohort')
+        self.post(base+'change',dict(id=field['id'],level=4,version=field['version'],note='test'))
+        self.post(root+'rule',dict(resource='source:his',subject='user:'+user['id'],
+                  mode='allow',actions=['discover','overview','sandbox'],reason='受控计算'))
+        intent=self.intent('analysis',[{'field':'observations.cohort','op':'=','value':'A'}],
+                           analysis={'groups':['observations.cohort'],'measures':[]})
+        card=self.propose(intent,distribution={'groups':['observations.cohort'],'metrics':['count']})
+        item=next(c for c in member.get(BASE).json()['candidates'] if c['id']==card['id'])
+        self.assertEqual(item['status'],'ready',item['gap'])
+        self.assertNotIn('permission_request',item)
+        def post(path,**body):
+            res=member.post(path,json=body)
+            self.assertEqual(res.status_code,200,res.text[:300])
+            return res.json()
+        flow=post(BASE+'/'+card['id']+'/run',expected_version=card['version'],confirmed=True)['flow']
+        self.assertEqual(self.e.run(self.e.store.require('job',flow['job_id']))['state'],'success')
+        path=QUERIES+'/'+flow['id']
+        member.get(path)
+        d=post(path+'/result')
+        self.assertEqual(d['result']['rows'],[])
+        choices=d['overview']['access']['choices']
+        self.assertEqual([v['action'] for v in choices],['summary'],d['grading'])
+        args=dict(flow=flow['id'],resources=choices[0]['resources'],actions=['discover','overview','summary'],reason='仅查看统计')
+        oid=post(root+'apply',**args)['id']
+        self.assertEqual(post(root+'apply',**args)['id'],oid)
+        self.assertTrue(post(path+'/result')['overview']['access']['choices'][0]['pending'])
+        req=next(q for q in post(root+'mine')['requests'] if q['id']==oid)
+        self.post(root+'review',dict(id=oid,version=req['version'],approve=True,resources=args['resources'],
+                                     actions=args['actions'],reason='同意汇总'))
+        released=post(path+'/result')
+        self.assertEqual(released['delivery_id'],d['delivery_id'])
+        self.assertEqual(released['result']['rows'],[['A',18]])
+
+        self.assertFalse(released['can_download'])
+        def repeat():
+            other=post(BASE+'/'+card['id']+'/run',expected_version=card['version'],confirmed=True)['flow']
+            self.assertEqual(self.e.run(self.e.store.require('job',other['job_id']))['state'],'success')
+            member.get(QUERIES+'/'+other['id'])
+            return other['id']
+        second=repeat()
+        self.assertFalse(post(QUERIES+'/'+second+'/result')['result']['rows'])
+        args['flow']=second
+        req2=post(root+'apply',**args)
+        preview=self.post(root+'preview',dict(id=req2['id'],version=1,scope='service'))
+        self.assertEqual(preview['options'],['query','service','resource'])
+        self.assertNotIn('summary',preview['matrix'][0]['before'])
+        self.assertIn('summary',preview['matrix'][0]['after'])
+        self.assertNotIn('product',preview['matrix'][0]['after'])
+        self.post(root+'review',dict(id=req2['id'],version=1,approve=True,scope='service',
+                 binding=preview['binding'],resources=args['resources'],actions=args['actions'],reason='同服务授权'))
+        third=repeat()
+        self.assertEqual(post(QUERIES+'/'+third+'/result')['result']['rows'],[['A',18]])
+        args.update(flow=third,actions=['discover','overview','product'])
+        product=post(root+'apply',**args)
+        preview=self.post(root+'preview',dict(id=product['id'],version=1))
+        self.assertEqual(preview['scope'],'query')
+        self.assertTrue(any(g['id']==req2['id'] for g in preview['existing']))
+        self.assertIn('product',preview['matrix'][0]['after'])
+        self.post(root+'review',dict(id=product['id'],version=1,approve=True,scope='query',
+                  resources=args['resources'],actions=args['actions'],reason='下载本次汇总'))
+        def download(fid):
+            url=QUERIES+'/'+fid
+            return member.get(url+'/download',params={'delivery_id':post(url+'/result')['delivery_id']}).status_code
+        self.assertTrue(post(QUERIES+'/'+third+'/result')['can_download'])
+        self.assertEqual(download(third),200)
+        self.assertEqual(download(second),403)
+        self.assertFalse(post(QUERIES+'/'+second+'/result')['can_download'])
+        self.post(root+'revoke',dict(id=product['id'],version=2,reason='撤回下载'))
+        self.assertFalse(post(QUERIES+'/'+third+'/result')['can_download'])
+        self.assertEqual(download(third),403)
+        self.post(root+'revoke',dict(id=req2['id'],version=2,reason='撤回服务'))
+        self.assertFalse(post(QUERIES+'/'+third+'/result')['result']['rows'])
+        self.assertEqual(post(path+'/result')['result']['rows'],[['A',18]])
+
     def test_compute_required_before_listing_as_ready(self):
         from tests.integration.test_resource_permissions import PermissionsTest
         intent=self.intent('analysis',[],analysis={'groups':['observations.cohort'],'measures':[]})
@@ -78,6 +161,13 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(restricted['status'],'restricted')
         self.assertIn(field,restricted['permission_request']['resources'])
         self.assertIn('compute',restricted['permission_request']['actions'])
+        binding={'id':card['id'],'version':card['version']}
+        body={**restricted['permission_request'],'candidate':binding,'reason':'申请计算'}
+        req=member.post(root+'apply',json=body)
+        self.assertEqual(req.status_code,200,req.text)
+        again=member.post(root+'apply',json=body).json()
+        self.assertEqual(again['id'],req.json()['id'])
+        self.assertEqual(member.post(root+'mine',json={}).json()['requests'][0]['candidate'],binding)
         self.assertEqual(member.get(BASE+'/'+card['id']+'/draft?expected_version='+str(card['version'])).status_code,403)
 
     def test_click_executes_single_group_and_empty_result_with_stable_headers(self):
@@ -299,7 +389,8 @@ class CandidateServicesTest(unittest.TestCase):
         import sqlite3
         from contextlib import closing
         with closing(sqlite3.connect(self.data/'his.db')) as db,db:
-            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
+            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(i,) for i in range(5,12)])
+            db.execute("INSERT INTO observations VALUES ('C',1,'2026-01-05')")
         store=self.m.store
         field=next(f for f in refresh(store) if f['meta']['field']=='cohort')
         store.save('data_grade',field['id'],{**field,'level':4,'review':True},field['version'],'system','复核')
@@ -321,7 +412,7 @@ class CandidateServicesTest(unittest.TestCase):
         options=member.post(path+'/analysis/options',json={'delivery_id':result['delivery_id']})
         self.assertEqual(options.status_code,200,options.text[:120])
         self.assertEqual(options.json()['rows'],1)
-        self.assertEqual(result['result']['rows'],[['A',5]])
+        self.assertEqual(result['result']['rows'],[['A',10]])
         self.assertFalse(result['can_download'])
 
     def test_unusable_fields_remove_dependencies_and_block_old_links(self):
@@ -348,3 +439,37 @@ class CandidateServicesTest(unittest.TestCase):
         deny(fields['value'])
         self.assertEqual(member.get(catalog).json()['tables'],[])
         self.assertFalse(member.get('/api/portal/services').json()['capabilities'])
+
+
+class DependencyChecks(unittest.TestCase):
+    setUp = test_portal.PortalTest.setUp
+    tearDown = test_portal.PortalTest.tearDown
+    propose = CandidateServicesTest.propose
+    intent = CandidateServicesTest.intent
+
+    def test_legacy_and_field_scope(self):
+        from management.services.discovery import CANDIDATE
+        card=self.propose(self.intent('analysis',[],analysis={'groups':['observations.cohort'],'measures':[]}))
+        store=self.m.store
+        snapshot=DiscoveryCatalog(self.runtime)
+        row=store.require(CANDIDATE,card['id'])
+        row.pop('dependency_key')
+        row['signatures']={i:snapshot.pre_unit[i] for i in row['table_ids']}
+        store.save(CANDIDATE,row['id'],row,row['version'])
+        snapshot.migrate_candidates()
+        migrated=store.require(CANDIDATE,row['id'])
+        self.assertTrue(migrated['dependency_key'])
+        def change(name,**values):
+            field=next(x for x in store.list('field_definition') if x['name']==name)
+            store.save('field_definition',field['id'],{**field,**values},field['version'])
+        def status():
+            return next(c['status'] for c in self.client.get(BASE,headers=PLATFORM).json()['candidates']
+                        if c['id']==row['id'])
+        self.assertEqual(status(),'ready')
+        change('observed_at',unit='s')
+        change('cohort',aliases=['组别'])
+        self.assertEqual(status(),'ready')
+        change('cohort',definition='字段业务含义变化')
+        self.assertEqual(status(),'needs_review')
+        self.assertEqual(self.client.get(BASE+'/'+row['id']+'/draft?expected_version='+str(migrated['version']),
+                                        headers=PLATFORM).status_code,409)

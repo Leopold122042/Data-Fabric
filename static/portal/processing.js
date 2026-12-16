@@ -73,7 +73,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   const wrap=document.createElement('div');wrap.className='version-scroll';
   const grid=document.createElement('table');grid.className='result-table';
   const head=grid.createTHead().insertRow(),body=grid.createTBody();
-  for(const c of table.columns){const th=document.createElement('th');th.textContent=ctx.label(c);head.append(th)}
+  for(const c of table.columns){const th=document.createElement('th');th.textContent=ctx.label(c,table.units);head.append(th)}
   for(const row of table.preview){
    const tr=body.insertRow();
    for(const value of row)tr.insertCell().textContent=typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'—');
@@ -125,6 +125,17 @@ export function arrangeTools(host,delivery,flow,ctx){
  add(bar,'下载 ▾',()=>{
   const {dialog,body,proxy}=menu('下载结果');
   const {product,item}=activity;
+  const note=document.createElement('p');
+  if(delivery.can_download){
+   note.textContent=(delivery.is_aggregate?'汇总产品':'查询结果')+' · L'+delivery.release_level+
+    (delivery.is_aggregate?' · 仅包含允许展示的统计结果。':'')+(delivery.qr_reason||'');
+   body.append(note);
+   if(delivery.download_sources?.length){
+    const sources=document.createElement('p');
+    sources.textContent='下载授权来源 · '+delivery.download_sources.join('、');
+    body.append(sources);
+   }
+  }
   function save(value,ext){
    const a=document.createElement('a');
    a.href=URL.createObjectURL(new Blob([value]));a.download=(current()?'当前版本':'查询结果')+'.'+ext;
@@ -140,13 +151,13 @@ export function arrangeTools(host,delivery,flow,ctx){
     save(JSON.stringify(result.report,null,2),'quality.json');
    });
    for(const ext of ['CSV','JSON'])add(body,'当前版本 · '+ext,async()=>{
-    const {columns,rows}=await fetchTable('table');
+    const {columns,rows,units}=await fetchTable('table');
     const cell=x=>{
      let s=x===null?'':typeof x==='object'?JSON.stringify(x):String(x);
      if(typeof x==='string'&&/^[\s\uFEFF]*[=+@-]/.test(s))s="'"+s;
      return '"'+s.replaceAll('"','""')+'"';
     };
-    save(ext==='CSV'?'\uFEFF'+[columns,...rows].map(r=>r.map(cell).join(',')).join('\r\n'):JSON.stringify({columns,rows}),ext.toLowerCase());
+    save(ext==='CSV'?'\uFEFF'+[columns.map(c=>units?.[c]?ctx.label(c,units):c),...rows].map(r=>r.map(cell).join(',')).join('\r\n'):JSON.stringify({columns,rows,units}),ext.toLowerCase());
    });
    if(current())proxy('export-result','原始查询 · Excel');
    if(item&&product)add(body,'上游清洗版本与质量报告',()=>ctx.download(product));
@@ -155,7 +166,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   }else{
    const msg=document.createElement('p');
    msg.textContent=delivery.download_reason||'当前交付未开放明细下载。';body.append(msg);
-   if(delivery.can_apply_download)add(body,'申请数据下载权限',()=>{dialog.close();ctx.apply()});
+   if(delivery.can_apply_download)add(body,delivery.download_action==='product'?'申请汇总产品下载权限':'申请明细下载权限',()=>{dialog.close();ctx.apply()});
   }
   if(product&&byId('result-code'))add(body,'清洗版本 · 下载二维码',()=>{dialog.close();ctx.qr(product)});
   proxy('result-code','原始查询 · 下载二维码');
@@ -168,7 +179,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   for(const b of buttons){
    if(['open-analysis','open-result-cleaning','open-dataset-quality','result-code','export-result','imaging-export-selected'].includes(b.id))continue;
    if(current()&&b.id==='copy-result')continue;
-   proxy(b.id,b.id==='research-create'?'保存原查询为项目':undefined);
+   proxy(b.id);
   }
   if(ctx.full)add(body,'重新核对并查询完整结果',()=>{dialog.close();ctx.full()});
   const revise=document.getElementById('edit-query-plan');
@@ -185,7 +196,11 @@ export function arrangeTools(host,delivery,flow,ctx){
   if(saved.run&&!run)throw Error('处理版本已过期');
   if(seq===id)await select(saved.product,run||null);
  }
- restore().catch(e=>status.textContent='已保留原查询。'+e.message);
+ restore().then(async()=>{
+  if(!ctx.resume)return;
+  if(!available)throw Error('当前结果为空或未开放处理，请核对结果和使用范围。');
+  return start();
+ }).catch(e=>status.textContent='已保留原查询。'+e.message);
  return {select,start,activity};
 }
 export async function workspace(call,esc,provider,download,flow,context={}){
@@ -382,6 +397,7 @@ export async function workspace(call,esc,provider,download,flow,context={}){
  if(context.item&&!active){dialog.close();throw Error('当前版本不可用，请重新选择')}
  try{
   await show(active);
-  if(context.cleaning)await edit({cleaning:true,goal:context.goal||''});
+  if(context.steps)await edit({steps:context.steps});
+  else if(context.cleaning)await edit({cleaning:true,goal:context.goal||''});
  }catch(e){dialog.close();throw e}
 }

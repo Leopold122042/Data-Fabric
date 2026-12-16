@@ -54,8 +54,7 @@ def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False, proc
         from management.catalog.grading import decide,direct,grouped_product
         from platform_core.resource_acl import plan_rights
         rights=plan_rights(runtime,principal,plan)
-        if not grouped_product(runtime,plan,decide(runtime,plan),rights):
-            direct(runtime,plan,principal)
+        direct(runtime,plan,principal)
     if sandbox:
         from platform_core.resource_acl import plan_rights
         plan_rights(runtime,principal,plan,'sandbox')
@@ -88,7 +87,7 @@ def fields_for(context):
         definition=catalog.get('field_definition',sources[0]['id']) if len(sources)==1 else None
         fields[name]={
             'name':name,'label':(definition or {}).get('label') or name,'type':rule['type'],
-            'definition':(definition or {}).get('definition',''),'unit':(definition or {}).get('unit',''),
+            'definition':(definition or {}).get('definition',''),'unit':context.result.get('units',{}).get(name,{}).get('unit') or (definition or {}).get('unit',''),
             'classification':field_classification(field),'sources':sources,
             'operations':[op for op in cleaner.operations_for(field) if op in quality.REPAIR_OPS],
         }
@@ -221,6 +220,16 @@ def _repair(body, context, fields, spec):
         factor,offset=rule.get('factor'),rule.get('offset',0)
         unit=quality._text(rule.get('target_unit',''),'换算后单位',80)
         basis=quality._text(rule.get('basis',''),'换算依据')
+        from platform_core.units import factors, symbol
+        source_unit=fields[field].get('unit')
+        standard=rule.get('standard') is True
+        if standard:
+            source_unit=symbol(source_unit)
+            unit=symbol(unit)
+            factor,offset=factors(source_unit,unit)
+            basis=f'标准单位换算 {source_unit} → {unit}'
+        elif context.result.get('units',{}).get(field):
+            raise DomainError('本列已登记单位，请使用标准换算，避免手填系数与单位不符')
         decimals=rule.get('decimals')
         if (fields[field]['type']!='number' or not quality.number(factor) or factor<=0
                 or not quality.number(offset) or not unit or not basis):
@@ -228,7 +237,7 @@ def _repair(body, context, fields, spec):
         if decimals is not None and (type(decimals) is not int or not 0<=decimals<=12):
             raise DomainError('请填写 0 至 12 位的小数精度')
         conversions.append({'op':'scale','field':field,'factor':factor,'offset':offset,
-                            'target_unit':unit,'basis':basis,**({'decimals':decimals} if decimals is not None else {})})
+                            'target_unit':unit,'basis':basis,**({'standard':True,'source_unit':source_unit} if standard else {}),**({'decimals':decimals} if decimals is not None else {})})
     if len(rules)>30 or len({rule['field'] for rule in conversions})!=len(conversions):
         raise DomainError('每次最多配置 30 项清洗规则，同一字段只可换算一次')
     operations=(cleaner.normalize_options({'rules':ordinary,'deduplicate':deduplicate},context.fields())
@@ -395,7 +404,9 @@ def _compute(context, options, fields):
             for column,rule in conversion_columns.items():
                 value=row[column]
                 if quality.number(value):
-                    adjusted=rule['factor']*value+rule['offset']
+                    from platform_core.units import convert
+                    adjusted=(convert(value,rule['source_unit'],rule['target_unit']) if rule.get('standard')
+                              else rule['factor']*value+rule['offset'])
                     if not quality.number(adjusted):
                         raise DomainError(f"「{rule['field']}」换算超出可交付数值范围")
                     if 'decimals' in rule:
@@ -410,6 +421,10 @@ def _compute(context, options, fields):
     else:
         updated=context.result
         report=None
+    for rule in conversions:
+        if rule.get('standard'):
+            updated.setdefault('units',{})
+            updated['units']={**updated['units'],rule['field']:{'unit':rule['target_unit'],'source':rule['source_unit'],'mode':'fixed'}}
     after=_assessment(context,updated,fields,spec,coverage) if report else before
     return updated,{'scope':_scope(context),'before':before,'after':after,
                     'repair':report,'recommendations':quality.recommend(fields,spec['modality'],spec['purpose'])}

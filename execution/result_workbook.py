@@ -51,7 +51,9 @@ def result_workbook(result, *, labels: Mapping[str, str] | None = None, dataset=
     heading_fill = PatternFill(fill_type='solid', fgColor='224869')
     def header(name):
         label = labels.get(name) if labels else None
-        return label if isinstance(label, str) and label else name
+        title=label if isinstance(label, str) and label else name
+        unit=result.get('units',{}).get(name,{}).get('unit')
+        return f'{title}（{unit}）' if unit and not title.endswith(f'（{unit}）') else title
 
     headings = Counter(header(name).casefold() for name in columns)
     for index, name in enumerate(columns, 1):

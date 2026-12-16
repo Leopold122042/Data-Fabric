@@ -71,7 +71,14 @@ class Delivery:
                 raise DeliveryQualityError(
                     f'已读取 {len(rows)} 条记录。输出字段完整率为 {completeness:.1%}，'
                     f'本次方案要求 {threshold:.1%}。含空值的字段：{details}。',403)
-        if failed:raise DomainError('交付复核未通过：'+', '.join(failed),403)
+        if failed:
+            reasons={'format':'返回列或行结构与交付约定不一致，请重新选择输出字段',
+                     'quality':'结果完整率未达要求，请核对缺失字段或调整查询范围',
+                     'authorization':'授权已失效，请重新申请',
+                     'sensitive_information':'实际返回的字段或格式未通过输出安全校验，请核对字段定义及已授权范围',
+                     'granularity':'统计粒度或分组数量未达到交付要求，请扩大分组',
+                     'subsequent_purpose':'执行用途与授权用途不一致，请按当前用途重新申请'}
+            raise DomainError('交付复核未通过：'+'。'.join(reasons[k] for k in failed)+'（'+', '.join(failed)+'）',403)
         return checks
 
     def create(self,result,plan,grant_id,actor,run_id,quality=None,*,data_read=None,comparison_delivery_id=None):
@@ -112,6 +119,13 @@ class Delivery:
         grant=self.store.require('grant',d['grant_id'])
         self.require_checks(d['result'],plan,grant)
         if len(d['result']['rows'])>grant['max_rows']:raise DomainError('交付行数超出授权',403)
+        if hasattr(self,'runtime') and plan.get('output_mode')=='aggregate':
+            from management.catalog.products import enforce,rules
+            from management.catalog.grading import decide
+            minimum=rules(self.runtime.management.store,decide(self.runtime,plan)['level'])['minimum']
+            checked=enforce(d['result'],plan,max(minimum,grant['min_group_size']))
+            if checked['rows']!=d['result']['rows']:
+                raise DomainError('该历史结果不符合当前分组保护策略，请重新查询。',409)
         return d
     def destroy(self,oid,actor):
         d=self.store.require('delivery',oid)

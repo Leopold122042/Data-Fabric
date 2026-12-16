@@ -3,7 +3,7 @@ const date=v=>new Date(v).toLocaleString('zh-CN',{hour12:false});
 export function accessDialog({api,esc,source,mode,project,countAvailable=false}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog';
- dialog.innerHTML=`<header><strong>${mode==='request'?'申请专项使用':mode==='qr'?'扫码访问':mode?'签发数据令牌':'访问凭证与申请'}</strong><button class="button small">关闭</button></header><section></section><p role="alert"></p>`;
+ dialog.innerHTML=`<header><strong>${mode==='request'?'申请专项使用':mode==='qr'?'扫码访问':mode==='credentials'?'访问凭证':mode==='specials'?'专项使用申请':mode?'签发数据令牌':'访问凭证与申请'}</strong><button class="button small">关闭</button></header><section></section><p role="alert"></p>`;
  document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove());
  dialog.querySelector('header button').onclick=()=>dialog.close();dialog.showModal();
  const main=dialog.querySelector('section'),get=s=>main.querySelector(s);
@@ -28,6 +28,7 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
  }
  async function requestForm(){
   const o=await call('options',source);
+  if(!Object.keys(o.choices).length&&!countAvailable)dialog.querySelector('header strong').textContent='向管理员咨询 · 不签发权限';
   const choices={...o.choices,...(countAvailable?{count:'单次源端计数'}:{}),note:'其他需求 · 仅咨询'};
   main.innerHTML='<label>申请方式<select id="kind">'+Object.entries(choices).map(([k,v])=>'<option value="'+k+'">'+esc(v)+'</option>').join('')+'</select></label><div id="scope"></div>'+
    '<div class="rs-fields" id="limits"><label>批准后有效分钟<input type="number" min="1" max="1440" value="15"></label><label>使用次数<input type="number" min="1" max="100" value="1"></label></div>'+
@@ -97,7 +98,11 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
    const active=!t.revoked&&t.remaining>0&&Date.parse(t.expires)>Date.now();
    return `<article><div><b>L${t.level} · ${esc(labels[t.mode])} · ${esc(t.id.slice(0,8))}</b><small>${esc(t.project||'')} · ${t.revoked?'已撤销':active?'剩余 '+t.remaining+' 次':'已失效'}<br>到期 ${esc(date(t.expires))}</small></div>${active?`<button class="button small" data-revoke="${i}">撤销</button>`:''}</article>`;
   }).join('')||'<p>暂未签发凭证。</p>'}
-  <h3>专项使用申请</h3>${r.requests.reverse().map(requestCard).join('')||'<p>暂无申请。</p>'}`;
+  <hr data-split><h3>专项使用申请</h3>${r.requests.reverse().map(requestCard).join('')||'<p>暂无申请。</p>'}`;
+  const split=get('[data-split]');
+  if(mode==='credentials')while(split.nextSibling)split.nextSibling.remove();
+  if(mode==='specials')while(split.previousSibling)split.previousSibling.remove();
+  split.remove();
   main.querySelectorAll('[data-use]').forEach(b=>b.onclick=()=>safe(()=>exercise(r.requests.find(q=>q.id===b.dataset.use))));
   main.querySelectorAll('[data-count]').forEach(b=>b.onclick=()=>safe(async()=>{
    const result=await call('source-count',{id:b.dataset.count});
@@ -105,7 +110,7 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
   }));
   main.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=()=>safe(async()=>{await call('revoke',{id:r.items[b.dataset.revoke].id});await list()}));
  }
- if(!mode)return safe(list);
+ if(!mode||['credentials','specials'].includes(mode))return safe(list);
  if(mode==='request')return safe(requestForm);
  if(mode==='qr')return safe(async()=>{
   const {qrcode}=await import('/static/portal/vendor/qrcode-generator-2.0.4.js');
@@ -133,42 +138,72 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false})
  });
 }
 
-import {mountWorkbench} from './sandbox-workbench.js?v=2';
-export function overview({host,delivery,flow,api,esc,research,analyze}){
+import {mountWorkbench} from './sandbox-workbench.js?v=0.1.144';
+export function overview({host,delivery,flow,api,esc,research,analyze,save,resume,revise}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
+ const names={view:'申请查看明细',mask:'申请脱敏预览',compute:'申请统计计算',sandbox:'申请受控分析',summary:'申请查看汇总',product:'申请下载汇总产品'};
+ const product=o.access?.choices?.find(c=>c.action==='product');
+ const options=[...(o.access?.choices||[])].filter(c=>c.action!=='product').sort((a,b)=>Number(b.action===g.decision?.action)-Number(a.action===g.decision?.action));
+ const progress=async()=> (await import('./permissions.js?v=0.1.145')).permissions({requests:true});
+ const display=name=>esc(o.schema.find(c=>c.name===name)?.label||name);
+ const partial=o.partial;
+ const visible=partial?`<section aria-label="已授权结果">
+ <p>已展示 ${partial.columns.length} 列，未展示 ${partial.withheld.map(display).join('、')}。筛选与分组条件保持不变。</p>
+ <div tabindex="0" style="overflow:auto;max-height:45vh"><table><thead><tr>${partial.columns.map(c=>'<th>'+display(c)+'</th>').join('')}</tr></thead>
+ <tbody>${partial.rows.map(row=>'<tr>'+row.map(v=>'<td>'+esc(String(v??'—'))+'</td>').join('')+'</tr>').join('')}</tbody></table></div></section>`:'';
  const facts=[['字段数',o.fields.length],['数据来源',g.sources.join('、')||'已登记服务'],['有效至',date(delivery.expires_at)],['记录数',o.rows],['非空单元格',o.completeness==null?null:o.completeness+'%']];
  host.innerHTML=`<section class="panel result-panel analysis-overview sb-work">
- <div class="result-head"><h2>数据沙箱</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
- <div class="sb-tabs" role="tablist" aria-label="沙箱步骤">${['数据集总览','数据分析','分析结果'].map((name,i)=>`<button role="tab" id="sb-tab-${i}" aria-controls="sb-pane-${i}" aria-selected="${!i}" tabindex="${i?-1:0}">${name}</button>`).join('')}</div>
+ <div class="result-head"><h2>${o.aggregate?"统计结果":delivery.can_research?"进一步分析":"交付说明"}</h2><strong class="dg-tag dg-${g.level}">L${g.level} · ${esc(g.label)}</strong></div>
+ ${visible}
+ ${g.decision?`<p role="note">来源 L${g.level} · 产品 L${g.decision.product_level}　${esc(g.decision.message)}</p>`:''}
+ <div class="actions" style="margin:12px 0 20px;flex-wrap:wrap;gap:10px">
+ ${o.recovery?.count?'<button class="button primary" data-draft="count">改为计数 · 预览</button>':''}
+ <button class="button" data-requery>${g.decision?.code==='unsupported'?'调整统计字段':g.decision?.code==='threshold'?'调整筛选范围':'修改查询条件'}</button>
+ ${options.map((v,i)=>'<button class="button" data-apply="'+i+'">'+esc(v.pending?v.label+' · 查看审批进度':names[v.action]||'申请'+v.label)+'</button>').join('')}
+ ${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}
+ <button class="button" data-special ${options.length&&g.level!==5?'hidden':''}>${g.source_count?'申请源端计数或专项使用':g.level===5?'申请专项使用':'其他用途与咨询'}</button>
+ </div>
+ <div class="sb-tabs" ${delivery.can_research?'':'style="display:none"'} role="tablist" aria-label="沙箱步骤">${['数据集总览','数据分析','分析结果'].map((name,i)=>`<button role="tab" id="sb-tab-${i}" aria-controls="sb-pane-${i}" aria-selected="${!i}" tabindex="${i?-1:0}">${name}</button>`).join('')}</div>
  <section role="tabpanel" id="sb-pane-0" aria-labelledby="sb-tab-0">
  <dl class="sb-facts">${facts.filter(([,v])=>v!=null).map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}</dl>
- <details open class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
- <details class="details"><summary>数据权限与使用限制</summary><p>${esc(g.reasons.join(' · ')||g.route)}。本次交付不显示原始明细。</p>
+ <details ${partial||o.aggregate?'':'open'} class="details"><summary>字段结构${o.preview?'与掩码预览':''}</summary><div style="overflow:auto"><table><thead><tr><th>字段</th><th>类型</th><th>缺失数</th>${(o.preview||[]).map((_,i)=>`<th>样例 ${i+1}</th>`).join('')}</tr></thead><tbody>${o.schema.map((v,i)=>`<tr><td>${esc(v.label||v.name)}</td><td>${esc(v.type)}</td><td>${v.missing??'—'}</td>${(o.preview||[]).map(row=>`<td>${esc(row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>
+ <details class="details"><summary>数据权限与使用限制</summary><p>${esc(g.reasons.join(' · ')||g.route)}。</p>
  ${(o.access?.notes||[]).map(n=>'<p>'+esc(n)+'</p>').join('')}</details>
  </section>
  <section hidden role="tabpanel" id="sb-pane-1" aria-labelledby="sb-tab-1"></section>
  <section hidden role="tabpanel" id="sb-pane-2" aria-labelledby="sb-tab-2"></section>
  <div role="status" data-status></div>
- <div class="actions">${g.channels.qr?'<button class="button" data-code>访问二维码</button>':''}<button class="button" data-request>权限说明与申请</button>
- <a class="button" data-requery href="?page=${flow.query_mode==='professional'?'query':'ask'}">重新查询</a>
- <button class="button primary" data-start>开始数据分析</button></div></section>`;
+ <div class="actions">
+ <button class="button primary" data-start>进一步分析</button></div></section>`;
  host.querySelector('[data-code]')?.addEventListener('click',()=>accessDialog({api,esc,source,mode:'qr'}));
- host.querySelector('[data-request]').onclick=()=>permissionDialog({api,esc,source,delivery});
- mountWorkbench(host.querySelector('.sb-work'),{delivery,source,api,esc,analyze,save:()=>research({api,esc,source})});
+ host.querySelector('[data-requery]').onclick=()=>revise();
+ host.querySelectorAll('[data-draft]').forEach(b=>b.onclick=()=>revise(o.recovery[b.dataset.draft]));
+ host.querySelector('[data-special]').onclick=()=>accessDialog({api,esc,source,mode:'request',countAvailable:g.source_count});
+ host.querySelectorAll('[data-apply]').forEach(b=>{
+  const choice=options[b.dataset.apply];
+  b.onclick=()=>choice.pending?progress():permissionDialog({api,esc,source,delivery,choice,progress,flow,onSent:()=>{
+   choice.pending=true;b.textContent=choice.label+' · 查看审批进度';
+  }});
+ });
+ const requestProduct=product?b=>product.pending?progress():permissionDialog({api,esc,source,delivery,choice:product,progress,flow,onSent:()=>{
+  product.pending=true;b.textContent='查看下载审批进度';
+ }}):null;
+ mountWorkbench(host.querySelector('.sb-work'),{delivery,source,api,esc,analyze,requestProduct,save:save||(()=>research({api,esc,source})),resume});
 }
 
-function permissionDialog({api,esc,source,delivery}){
+function permissionDialog({api,esc,source,delivery,choice,progress,flow,onSent}){
  const d=document.createElement('dialog');
- const {choices=[],notes=[]}=delivery.overview.access||{};
+ const notes=delivery.overview.access?.notes||[];
+ const choices=[choice];
  d.className='research-dialog';
- d.innerHTML=`<header><strong>权限说明与申请</strong><button class="button small">关闭</button></header>
- <section><p>当前可查看数据总览${delivery.can_research?'、进一步分析':''}，无法直接查看本次明细。</p>
+ d.innerHTML=`<header><strong>申请${esc(choice.label)}</strong><button class="button small">关闭</button></header>
+ <section>
  ${notes.map(n=>'<p>'+esc(n)+'</p>').join('')}
- ${choices.length?`<form><label>待申请权限<select>${choices.map((v,i)=>'<option value="'+i+'">'+esc(v.label)+'</option>').join('')}</select></label>
+ ${choices.length?`<form><label hidden>待申请权限<select>${choices.map((v,i)=>'<option value="'+i+'">'+esc(v.label)+'</option>').join('')}</select></label>
  <div data-gap></div><label>使用期限（天）<input type="number" value="7" min="1" max="3650" required></label>
  <label>申请用途<textarea required maxlength="300" placeholder="说明要完成的工作"></textarea></label>
  <button class="button primary">提交权限申请</button></form>`:''}
- <p role="status"></p><button class="button small" data-special>${delivery.grading.source_count?'申请源端计数或其他专项用途':'其他用途 · 单次交付申请'}</button></section>`;
+ <p role="status"></p><button class="button small" data-special ${delivery.overview.aggregate?'hidden':''}>${delivery.grading.source_count?'申请源端计数或其他专项用途':'其他用途 · 单次交付申请'}</button></section>`;
  document.body.append(d);
  d.onclose=()=>d.remove();
  const get=q=>d.querySelector(q);
@@ -192,9 +227,13 @@ function permissionDialog({api,esc,source,delivery}){
   const v=choices[select.value];
   form.inert=true;
   try{
-   await api('/api/portal/permissions/apply',{flow:source.flow,resources:v.resources,actions:['discover','overview',v.action],days:Number(get('input').value),reason:get('textarea').value.trim()});
+   await api('/api/portal/permissions/apply',{flow:source.flow,sql:flow.query_mode==='professional',resources:v.resources,actions:['discover','overview',v.action],days:Number(get('input').value),reason:get('textarea').value.trim()});
    form.remove();
-   status.textContent=v.label+'申请已提交。可在「我的权限」查看进度，批准后重新打开查询结果。';
+   onSent();
+   status.textContent=v.label+'申请已提交。批准后可继续原查询，过期结果需要重新查询。';
+   const link=document.createElement('button');
+   link.className='button';link.textContent='查看审批进度';link.onclick=()=>{d.close();progress()};
+   status.after(link);
   }catch(err){status.textContent=err.message;form.inert=false}
  };
 }

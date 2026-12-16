@@ -36,6 +36,7 @@ class LogicalTables:
                 or registration.get('connector') in {'sqlite', 'managed_sql'})
 
     def workspace(self, table_id):
+        from platform_core.units import unit_hint
         definitions = {item['id']: item for item in FieldLibrary(self.store).items()}
         fields = defaultdict(list)
         for field in self.catalog.objects(kind='field', status='active'):
@@ -44,7 +45,8 @@ class LogicalTables:
                 'id': field['id'], 'name': field['name'], 'label': definition.get('label') or field['name'],
                 'definition': definition.get('definition') or field.get('meaning') or '',
                 'type': field_type(field), 'classification': field_classification(field),
-                'aliases': definition.get('aliases', []), 'unit': definition.get('unit', ''),
+                'aliases': definition.get('aliases', []), 'unit': field['structure'].get('unit') or definition.get('unit', ''),
+                'unit_hint': unit_hint(field['name'],field['structure'].get('comment','')),
                 'definition_version': definition.get('version'), 'definition_status': definition.get('status'),
             })
         tables = []
@@ -83,7 +85,8 @@ class LogicalTables:
                               'version': candidate['version'], 'evidence': candidate['evidence']})
         retired = [{'id': row['id'], 'name': row['name'], 'version': row['version']}
                    for row in self.store.list(DESIGN) if row['status']=='retired']
-        return {'tables': tables, 'edges': edges, 'design': design, 'retired': retired}
+        from platform_core.units import GROUPS, ALIASES
+        return {'unit_groups': GROUPS, 'unit_aliases': ALIASES, 'tables': tables, 'edges': edges, 'design': design, 'retired': retired}
 
     def _compile(self, body, old=None):
         name = text(body.get('name'), '表名称', 120, required=True)
@@ -106,6 +109,8 @@ class LogicalTables:
             selected[oid] = field
             return field
 
+        from platform_core.units import symbol, factors, threshold
+        unit_rules = {}
         normalized, projections, used_ids, used_names = [], {}, set(), set()
         for index, column in enumerate(columns):
             if not isinstance(column, dict):
@@ -130,14 +135,48 @@ class LogicalTables:
                 if field_type(source) not in allowed_types or field_classification(source) == 'identifier':
                     raise DomainError('该字段类型不能使用所选计算方式')
                 expr = {'operator': operation, 'args': [expr]}
+            rule = column.get('conversion')
+            unit = text(column.get('unit',''), '单位', 60)
+            if rule is not None:
+                if not isinstance(rule,dict) or rule.get('mode') not in ('fixed','column','embedded'):
+                    raise DomainError('请选择固定、同行字段或数值内嵌单位')
+                if operation!='copy' or field_classification(source)=='identifier':
+                    raise DomainError('单位换算只适用于直接引用的测量字段，不能用于标识符')
+                unit = symbol(unit)
+                mode = rule['mode']
+                rule = {'mode':mode,'target':unit,**{k:rule.get(k) for k in
+                        (['source'] if mode=='fixed' else ['field'] if mode=='column' else [])}}
+                if mode=='fixed':
+                    rule['source']=symbol(rule['source'])
+                    declared=source['structure'].get('unit')
+                    if declared and symbol(declared)!=rule['source']:
+                        raise DomainError('原始单位与来源声明不一致，请核对最新来源单位')
+                    factors(rule['source'],unit)
+                if mode=='column':
+                    other=select(rule['field'])
+                    if other['parent_id']!=source['parent_id'] or other['id']==source['id'] or field_classification(other)=='identifier':
+                        raise DomainError('单位列必须选择同表的另一个非标识符字段')
+                    expr['unit_dependency']={'field':other['id']}
+                if source['id'] in unit_rules:
+                    raise DomainError('同一来源字段只能指定一套换算方式')
+                unit_rules[source['id']]=rule
+                dtype='DOUBLE'
             out = f'c{index + 1}'
             projections[oid] = {'name': out, 'expression': expr}
+            if not rule and operation=='copy' and source['structure'].get('unit'):
+                original=source['structure']['unit']
+                if not unit:unit=original
+                if unit!=original and symbol(unit)!=symbol(original):
+                    raise DomainError('仅更改单位名称不会换算数值，请使用固定单位换算')
             normalized.append({'id': oid, 'key': out, 'source': source['id'], 'label': label,
                                'definition': text(column.get('definition', ''), '字段定义', 400),
                                'type': dtype, 'operator': operation,
-                               'unit': text(column.get('unit', ''), '单位', 60),
+                               'unit': unit, **({'conversion':rule} if rule else {}),
                                'aliases': self._aliases(column.get('aliases', []))})
 
+        for col in normalized:
+            if col['source'] in unit_rules and 'conversion' not in col:
+                raise DomainError('请将原始值与换算值分别发布到不同的逻辑表')
         joins = body.get('joins', [])
         if not isinstance(joins, list) or len(joins) >= MAX_JOIN_TABLES:
             raise DomainError('跨表逻辑表最多使用四张来源表')
@@ -157,6 +196,10 @@ class LogicalTables:
                 raise DomainError('筛选条件需要字段、比较方式和值')
             select(condition['field'])
             filter_values(condition['op'], condition['value'])
+        if any(oid in unit_rules for pair in joins for oid in pair):
+            raise DomainError('换算字段不宜作为关联键，请先发布规范化逻辑表再关联')
+        filters=[{**c,'value':threshold(c['value'],unit_rules[c['field']]['target'])}
+                 if c['field'] in unit_rules else c for c in filters]
         source_tables = {field['parent_id'] for field in selected.values()}
         reached = {next(iter(source_tables))}
         for _ in source_tables:
@@ -169,12 +212,14 @@ class LogicalTables:
         cleaning = normalize_cleaning(body.get('cleaning', []), selected)
         if any(rule['op'] in REPORTS for rule in cleaning):
             raise DomainError('逻辑表配置只接受会应用到查询的清洗规则')
+        if any(rule['field'] in unit_rules and rule['op']=='scale' for rule in cleaning):
+            raise DomainError('同一字段已设置标准单位，请移除重复的倍数换算')
         view = {'id': 'workbench-draft', 'version': 0, 'fields': list(selected), 'mapping_versions': {},
                 'field_versions': {oid: f['version'] for oid, f in selected.items()},
                 'projections': projections, 'output_fields': list(projections), 'joins': joins,
                 'join_validation': 'catalog', 'filters': filters, 'group_by': [],
                 'output_mode': 'object', 'distinct': body.get('distinct', False),
-                'workbench_cleaning': cleaning}
+                'workbench_cleaning': cleaning, 'unit_rules':unit_rules}
         # For a renamed or derived column, the engine preserves its source classification.
         policy = view_output_policy(view, selected)
         scopes_by_key = {}
@@ -210,7 +255,7 @@ class LogicalTables:
         old = self.store.get(DESIGN, text(body.get('id', ''), '表编号', 64))
         compiled = self._compile(body, old)
         view = compiled['view']
-        response = {'columns': [item['label'] for item in compiled['columns']], 'rows': [],
+        response = {'columns': [item['label']+(f"（{item['unit']}）" if item['unit'] else '') for item in compiled['columns']], 'rows': [],
                     'sources': compiled['source_scopes'], 'join_count': len(view['joins']),
                     'cleaning_count': len(view['workbench_cleaning'])}
         if any(item['classification'] not in ('public', 'internal')
@@ -265,7 +310,8 @@ class LogicalTables:
                     'meaning': col['definition'] or source.get('meaning') or col['label'],
                     'classification': output['classification'],
                     'structure': {'name': col['key'], 'type': col['type'], 'logical_version': spec['version'],
-                                  'source_field': col['source']}}
+                                  'source_field': col['source'], 'unit':col['unit'],
+                                  **({'conversion':col['conversion']} if col.get('conversion') else {})}}
             field = self.store.save('object', col['id'], data, (prior or {}).get('version', 0),
                                     actor, '发布逻辑表字段')
             definition = self.store.get('field_definition', field['id'])

@@ -215,6 +215,8 @@ def handle(runtime, principal, flow_id, action, body):
 
         _, source, _ = read_product(ctx, product)
     columns = source["columns"]
+    for name,info in source.get('units',{}).items():
+        if name in fields:fields[name]['unit']=info['unit']
     fields = {key: fields.get(key, {"label": key, "type": "unknown"}) for key in columns}
 
     def version(key):
@@ -243,11 +245,14 @@ def handle(runtime, principal, flow_id, action, body):
         from execution.comprehensive import identifier
         excluded = [k for k,field in metadata.items() if field.get("classification")=="identifier" or identifier(field.get("label") or k)]
         grant=store.require("grant",ctx.delivery["grant_id"])
+        from management.catalog.products import rules
+        from management.catalog.grading import decide
+        minimum=max(grant.get('min_group_size',5),rules(runtime.management.store,decide(runtime,ctx.plan)['level'])['minimum'])
         summary=ctx.plan.get("output_mode")=="aggregate"
         if body.get("run_id"):
             summary=summary or any(s["op"] in ("group","count","report","quality","monthly","describe") for s in version(body["run_id"])["steps"])
         report = build_skill_report({"skill": skill, "excluded_metrics":excluded},
-            {**table,"minimum_group":grant.get("min_group_size",5),"calculation":"analysis" if summary else None}, principal)
+            {**table,"minimum_group":minimum,"calculation":"analysis" if summary else None}, principal)
         require(report is not None, "当前结果不支持该报告")
         store.save(
             "analysis_report",
@@ -471,7 +476,7 @@ def handle(runtime, principal, flow_id, action, body):
                 "analysis",
                 [],
                 {
-                    "result": {"columns": columns, "rows": source["rows"]},
+                    "result": {"columns": columns, "rows": source["rows"], "units": source.get("units",{})},
                     "steps": steps,
                     "export": (
                         "table"

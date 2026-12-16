@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 from zipfile import ZipFile, ZIP_STORED
 
-from execution.result_downloads import download_permissions
+from execution.result_downloads import release
 from execution.security.output_policy import policy_for
 from management.catalog.sources import sql_identifier
 from platform_core.access import can_read_management, level_for, require_action, require_plan_scope
@@ -58,8 +58,10 @@ def delivery_assets(runtime,principal,flow_id,delivery_id,column,keys,*,export=F
         plan=execution.get(flow['execution_plan_id'],flow['execution_plan_version'])
         execution.current(plan)
         require_plan_scope(principal,runtime,plan)
-        if export and not download_permissions(plan,principal)['can_download']:
-            raise DomainError('本次查询的交付方式未授权下载文件',403)
+        if export:
+            permission=release(runtime,plan,principal,flow=flow)
+            if not permission['can_download']:
+                raise DomainError(permission['download_reason'],403)
         source,kind=image_columns(runtime,plan).get(column,(None,None))
         if not source or (export and kind!='series_key'):
             raise DomainError('请在影像明细查询中返回序列标识或切片标识',422)

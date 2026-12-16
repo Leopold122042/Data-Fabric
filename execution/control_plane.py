@@ -18,7 +18,7 @@ class Execution:
     def __init__(self,runtime):
         self.runtime=runtime;self.management=runtime.management
         self.evidence=self.management.evidence;self.store=self.evidence.store
-        self.security=Security(self.store,catalog_store=self.management.store);self.delivery=Delivery(self.store,self.security);self.queries=Queries(self.management,self.store)
+        self.security=Security(self.store,catalog_store=self.management.store);self.delivery=Delivery(self.store,self.security);self.delivery.runtime=runtime;self.queries=Queries(self.management,self.store)
         self.lock=threading.RLock();self.security.lock=self.lock;self.stop=threading.Event();self.workers=[]
         self.security.plan_validator=self.current
     def start(self):
@@ -282,7 +282,12 @@ class Execution:
             grant=self.guard(job,plan,'begin_read')
             from management.catalog.grading import decide
             grade=decide(self.runtime,plan)
+            from management.catalog.products import rules, enforce
+            minimum=rules(self.runtime.management.store,grade['level'])['minimum'] if plan['output_mode']=='aggregate' else 0
+            grant={**grant,'min_group_size':max(minimum,grant['min_group_size'])}
             metadata_only=grade['level']==5 and (plan.get('output_policy') or {}).get('origin')=='catalog'
+            if grade['level']==5 and not metadata_only:
+                raise DomainError('该服务依赖高度敏感字段，需专项审批或源端计算。未读取记录。',403)
             live_key=None if metadata_only else fallback.version_key(self,plan,grant)
             failure=None
             if metadata_only:
@@ -292,6 +297,7 @@ class Execution:
                     node_states[nid]={'status':'skipped','reason':'仅提供资源说明，未读取来源明细'}
             for nid in ([] if metadata_only else plan['order']):
                 node=next(n for n in plan['nodes'] if n['id']==nid);grant=self.guard(job,plan,'node:'+nid)
+                grant={**grant,'min_group_size':max(minimum,grant['min_group_size'])}
                 timeline.append({'stage':'node_started','node':nid,'time':now()})
                 node_status='success'
                 prior=(previous or {}).get('nodes',{}).get(nid)
@@ -386,10 +392,13 @@ class Execution:
                         if previous_delivery:
                             comparison=previous_delivery['id']
             if not isinstance(output,dict) or 'columns' not in output:raise DomainError('服务未提供受控表格交付适配器，不能直接交付原始对象',409)
+            output={**output,'rows':enforce(output,plan,minimum)['rows']}
             self.guard(job,plan,'before_delivery')
             with self.lock,self.management.store.lock:
                 self.guard(job,plan,'delivery_commit')
                 with self.store.atomic():
+                    from management.catalog.products import protect_difference
+                    protect_difference(self.store,job['actor'],plan,grade,output,minimum)
                     delivery=self.delivery.create(output,plan,job['grant_id'],job['actor'],job['id'],
                                                   data_read=data_read,comparison_delivery_id=comparison)
                     if live_key and not failure:

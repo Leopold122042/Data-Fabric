@@ -16,7 +16,7 @@ class SandboxTest(unittest.TestCase):
     def test_scope(self):
         for account in (1, 2, 3, 4):
             for grade in (2, 3, 4):
-                self.assertTrue(USE <= default(account, grade))
+                self.assertEqual(USE <= default(account, grade), account >= grade-2)
             self.assertNotIn("sandbox", default(account, 5))
         self.assertNotIn("view", default(1, 2))
         self.assertIn("view", default(4, 3))
@@ -57,6 +57,14 @@ class SandboxTest(unittest.TestCase):
         member.get("/api/portal/" + path)
         result = run(path + "/result")
         self.assertFalse(result["result"]["rows"])
+        self.assertFalse(result["can_research"])
+        choices={v["action"]:v for v in result["overview"]["access"]["choices"]}
+        self.assertIn("summary",choices)
+        req=run("permissions/apply",resources=choices["summary"]["resources"],
+            actions=["discover","overview","summary"],reason="查看汇总")
+        self.post("/api/portal/permissions/review",dict(id=req["id"],version=1,approve=True,
+            resources=choices["summary"]["resources"],actions=["discover","overview","summary"],reason="批准汇总"))
+        result=run(path+"/result")
         self.assertTrue(result["can_research"])
         src = dict(flow=f["id"], delivery=result["delivery_id"])
         revision = run("sandbox/options", **src)["revision"]
@@ -79,6 +87,12 @@ class SandboxTest(unittest.TestCase):
         v = run("sandbox/run", **spec, method="dedup", fields=[])
         self.assertNotIn("rows", v)
         self.assertFalse(v["can_export"])
+        task = run("my-analysis/list")["items"][0]
+        self.assertEqual(task["delivery"],src["delivery"])
+        self.assertNotIn("rows",task)
+        recipe = run("my-analysis/recipe",**src,kind="sandbox_version",run=v["id"])
+        self.assertEqual(recipe["controlled"][0]["method"],"dedup")
+        self.assertEqual(self.post("/api/portal/my-analysis/list",{})["items"],[])
         self.assertEqual(
             member.post("/api/portal/sandbox/export", json=dict(**spec, parent=v["id"])).status_code, 403
         )

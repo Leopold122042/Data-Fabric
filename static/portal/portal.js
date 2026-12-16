@@ -1,7 +1,8 @@
 import {insightHTML} from './insight.js?v=135';
-import {arrangeTools} from './processing.js?v=135-ui1';
-import {research} from '/static/portal/research.js?v=0.1.135-ui1';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.135-sb2';
+import {arrangeTools} from './processing.js?v=0.1.145';
+import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=137';
+import {research} from '/static/portal/research.js?v=137';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.145';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -24,11 +25,10 @@ let fieldChangeController=null;
 let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
-async function api(path,body,signal){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('平台暂时没有返回有效响应，请稍后重试。');}if(!response.ok){
- if(response.status===403&&currentAccess()?.principal?.level<5){
-  toast(result.error||result.detail||'数据使用范围已变化，请刷新后重试。',true);
- }
- throw Error(result.error||result.detail||'请求未完成');
+async function api(path,body,signal){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('连接异常，平台没有返回有效响应。请检查网络或重新登录后重试。');}if(!response.ok){
+ const message=result.error||result.detail||'请求未完成';
+ const e=Error(result.category_label?result.category_label+' · '+message:message);
+ e.reason=result.category;e.operations=result.operations;e.resources=result.resources;throw e;
 }return result;}
 const queryAction=(id,action,body)=>api('/api/portal/queries/'+encodeURIComponent(id)+'/'+action,body);
 const isAssistantService=f=>f.query_mode==='assistant_service';
@@ -49,7 +49,11 @@ function loading(text='正在加载…'){return `<div class="loading"><span clas
 function errorBox(error){return `<div class="notice error" role="alert">${esc(error.message||error)}</div>`;}
 async function task(button,fn){if(busy)return;busy=true;button.disabled=true;const old=button.innerHTML;button.textContent='处理中…';try{await fn();}catch(error){toast(error.message,true);const host=$('#action-error');if(host)host.innerHTML=errorBox(error);}finally{busy=false;if(button.isConnected){button.disabled=false;button.innerHTML=old;}}}
 function button(id,fn){const el=$('#'+id);if(el)el.onclick=()=>task(el,fn);}
-function go(next,id,askDraft){const url=new URL(location.href);url.search='';url.searchParams.set('page',next);if(id)url.searchParams.set('flow',id);history.pushState(null,'',url);renderRoute(askDraft);}
+function go(next,id,askDraft){const url=new URL(location.href);url.search='';url.searchParams.set('page',next);if(id){
+ const replay=new URL(location.href).searchParams.get('replay');
+ if(replay)url.searchParams.set('replay',replay);
+ url.searchParams.set('flow',id);
+}history.pushState(null,'',url);renderRoute(askDraft);}
 document.addEventListener('click', event => {
  const anchor = event.target.closest('a');
  if (!anchor || anchor.hasAttribute('data-full-navigation') || anchor.target || anchor.hasAttribute('download')) return;
@@ -67,7 +71,7 @@ document.addEventListener('click', event => {
  history.pushState(null, '', url);
  renderRoute();
 });
-button('research-projects',()=>research({api,esc}));
+button('research-projects',()=>analysisSpace({api,esc,research}));
 window.addEventListener('popstate',renderRoute);$('#refresh').onclick=()=>renderRoute();
 window.addEventListener('pagehide',()=>voiceInput?.dispose());
 async function loadCatalog(){if(catalogLoaded)return;catalog=(await api('/api/portal/catalog')).tables;catalogLoaded=true;}
@@ -175,7 +179,7 @@ async function home(gen){
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
  fieldChangeController = new AbortController();
- button('my-permissions',async()=> (await import('./permissions.js?v=0.1.1291')).permissions());
+ button('my-permissions',async()=> (await import('./permissions.js?v=0.1.145')).permissions());
  button('home-grants',()=>accessDialog({api,esc}));
  refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
 }
@@ -190,6 +194,11 @@ function serviceOptions(tools){
  }
  return '<option value="">自动选择</option>'+[...groups].map(([category,items])=>
   `<optgroup label="${esc(category)}">${items.map(item=>`<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</optgroup>`).join('');
+}
+function metricNotice(columns=[]){
+ const suspect=(columns||[]).filter(c=>['avg','sum','max','min'].includes(c.operation)&&/编号|标识符|唯一标识|_id\b/i.test(c.label));
+ if(suspect.length)return '<p role="alert">请核对 '+esc(suspect.map(c=>c.label).join('、'))+'。编号用于区分记录，如需分析数值，请选择实际测量字段。</p>';
+ return columns?.some(c=>['max','min'].includes(c.operation))?'<p>极值可能暴露单条记录，受控汇总可能无法展示。可改用计数。</p>':'';
 }
 function reviseAsk(f){
  if(f.custom_service){
@@ -499,9 +508,9 @@ function operationSummary(f){
   const groups=shape.analysis_columns.filter(item=>item.field).map(item=>candidateLabels?.[item.name]||label(item.field));
   const metrics=shape.analysis_columns.filter(item=>item.name.startsWith('metric_')).map(item=>item.label);
   const base=shape.tables.find(table=>table.id===shape.calculation.table);
-  return path+`<div class="notice operation-summary"><strong>组合统计计划</strong>
+  return path+`<div class="notice operation-summary"><strong>组合统计计划</strong>${metricNotice(shape.analysis_columns)}
    <ol><li>从 ${esc(base?.name||'基础表')} 取数，${esc(conditions||'使用可访问的整表范围')}。</li>
-    <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。有效样本或去重计数不足 5 的分组不交付。</li>
+    <li>${links.length?'按以上路径匹配记录。':''}${groups.length?'按 '+esc(groups.join('、'))+' 分组。':'汇总为一组。'}每组内同一条基础记录只计一次。有效样本或去重计数未达到当前分级门槛的分组不交付。</li>
     <li>交付${esc(candidateLabels?.count||'基础记录数')}${metrics.length?'、'+esc(metrics.join('、')):''}。${groups.length?'最多返回 '+shape.max_rows+' 组。':''}</li></ol></div>`;
  }
  if(calculation){
@@ -635,7 +644,7 @@ async function loadFlow(id,gen){
  const expectedDelivery=new URLSearchParams(location.search).get('delivery');
  applyFlowResponse(result);
  if(expectedDelivery&&(flow.state!=='query_completed'||flow.delivery_id!==expectedDelivery)){
-  throw Error('二维码对应的查询结果已不可用，请从原查询获取当前结果。');
+  throw Error('所选交付已不可用，请从原查询获取当前结果。');
  }
  renderFlow();
  if(flow.state==='query_completed'&&allowed('delivery.read'))await readResult(gen,expectedDelivery);
@@ -731,15 +740,6 @@ function renderFlow(){
  const customConditions=custom?.conditions?`<div class="notice"><strong>本次补充条件</strong><p>${esc(custom.conditions)}</p></div>`:'';
  $('#main').innerHTML=heading(f.candidate_query?.name||custom?.name||(f.query_mode==='professional'?'专业查询':'自然语言查询'), '', headingAction)+`<section class="conversation"><div class="user-bubble">${esc(custom?.description||(f.request_text||'').split(/\n用户(?:补充：|针对)/)[0])}</div>${customConditions}<div class="assistant-head"><img class="assistant-brand-mark" src="/static/shared/lingzhi-mark.svg?v=2" alt="" width="34" height="34">数据助手 ${badge(f.state)}${f.ai_provider?`<span class="ai-model-badge">${esc(modelName(f.ai_provider))}${f.ai_model?' · '+esc(f.ai_model):''}</span>`:''}</div><div class="answer-card"><h2>${pending.length?'还有 '+pending.length+' 项需要你确认':esc(title)}</h2><p>${esc(briefText)}</p>${datasetSummary}${skillPlan(f)}${guidanceHtml}${confirmedHtml}${operationSummary(f)}${outputs.length?`<div class="chips">${outputs.map(o=>`<span class="chip">${icon('check')}${esc(o.label||fieldLabel(o.field_name))}</span>`).join('')}</div>`:''}<div id="flow-content"></div><div id="action-error" role="alert"></div>${technical(f)}</div><div id="results"></div></section>`;
  const host=$('#flow-content');
- if(currentAccess()?.principal?.level<5){
-  host.insertAdjacentHTML('beforebegin','<button type="button" id="permission-request" class="button small">申请所需权限</button>');
-  button('permission-request',async()=>{
-   const context={apply:true,sql:f.query_mode==='professional',draft:f.query_draft&&f.query_mode==='professional'?f.query_draft:f.request_text||'',
-     flow:f.state==='attention'||f.state==='awaiting_chain_confirmation'?null:f.id,
-     resources:(f.resources||[]).filter(r=>r.kind==='field').map(r=>r.id)};
-   return (await import('./permissions.js?v=0.1.1291')).permissions(context);
-  });
- }
  if(assistantService)host.insertAdjacentHTML('beforebegin',serviceQueryConditions(f));
  if(canEditQuery){
   host.insertAdjacentHTML('beforebegin',`<div class="actions"><button type="button" id="edit-query-plan" class="button small">${f.state==='query_completed'?'修改后重新查询':'修改查询方案'}</button></div>
@@ -822,7 +822,7 @@ function renderFlow(){
   const level=currentAccess().principal?.level||1;
   const quality=f.draft?.execution_constraints?.quality_min_complete===0&&!f.professional_preview?.cleaning?.length
    ?'<p>空值按数据源的实际结果保留，以「—」显示。</p>':'';
-  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}<p>${dataset?'请核对查询范围与输出字段，平台按本次授权交付完整结果。':'请核对查询口径。确认后平台按你的权限执行。'}</p></div>${cleaningPreview(f)}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并查询':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?.id?'修改服务参数':'修改需求')}</button></div>`;
+  host.innerHTML=`<div class="notice operation-summary"><strong>当前权限：${level}级</strong><p>${esc(currentAccess().principal?.visibility||'按账户等级控制结果查看范围')}</p><p>可用表：${esc(tableNames.join('、')||'已按账户范围匹配')}</p>${quality}${metricNotice(f.professional_preview?.analysis_columns)}<p>${dataset?'请核对查询范围与输出字段，平台按本次授权交付完整结果。':'请核对查询口径。确认后平台按你的权限执行。'}</p></div>${cleaningPreview(f)}<div class="actions"><button class="button primary" id="confirm-intent">${customRunLabel||(dataset?'确认并查询':'确认意图并执行')} ${icon('arrow')}</button><button class="button" id="revise">${customEditLabel||(dataset?.id?'修改服务参数':'修改需求')}</button></div>`;
   button('confirm-intent',async()=>{const result=await api('/api/portal/queries/'+encodeURIComponent(f.id)+'/execute',{expected_version:f.version,confirmed:true});await useFlow(result.flow);});
   $('#revise').onclick=()=>{if(queryPage==='query'){builder.dataset=Boolean(dataset);builder.sqlOverride=f.query_draft;go('query');}else reviseAsk(f);};return;
  }
@@ -917,13 +917,20 @@ async function advance(){let f=flow;
  if(f.state==='awaiting_plan_confirmation'&&allowed('plan.confirm'))f=(await queryAction(f.id,'confirm-plan',{expected_version:f.version,confirmed:true,note:'用户已确认本次查询范围和固定方案'})).flow;
  await useFlow(f);
 }
+function reviseResult(sql){
+ if(sql||flow.query_mode==='professional'){
+  builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:!sql&&!!flow.dataset,sqlOverride:sql||flow.query_draft||null};
+  builder.previewRecovery=!!sql;
+  go('query');
+ }else reviseAsk(flow);
+}
 async function readResult(gen,expectedDelivery=null){
  try{
   const request=expectedDelivery?'result?delivery_id='+encodeURIComponent(expectedDelivery):'result';
   const result=await queryAction(flow.id,request,{});
   if(gen!==routeGeneration)return;
   delivery=result;flow=result.flow;
-  $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.can_research?'<p>查询已完成，已按分级规则进入数据沙箱，可继续分析。</p>':'<p>查询已完成，已按分级规则进入数据沙箱。</p>'):result.data_read?.mode==='fallback'
+  $('#flow-content').innerHTML=result.sandbox_result?'<p>已在沙箱完成统计，只显示达到交付要求的分组。</p>':result.overview?(result.overview.aggregate?'<p>统计已完成，以下按当前授权范围展示。</p>':result.can_research?'<p>可对本次结果进行受控分析。</p>':'<p>请查看下方的交付说明和可选操作。</p>'):result.data_read?.mode==='fallback'
    ?'<p>实时来源暂不可用，已按本次条件交付上一版结果。</p>'
    :result.result?.notice==='完整数据集'
    ?'<p>已完成查询。以下是本次授权范围内的完整匹配结果。</p>'
@@ -931,7 +938,15 @@ async function readResult(gen,expectedDelivery=null){
   renderResult();
  }catch(error){
   if(gen!==routeGeneration)return;
-  $('#results').innerHTML=errorBox(error)+'<button class="button" id="read-again">重新读取结果</button>';
+  const canApply=error.reason==='permission'&&error.resources?.length&&error.operations?.length;
+  const labels={discover:'资源发现',overview:'数据总览',view:'查看明细',mask:'脱敏预览',compute:'统计计算',sandbox:'受控分析',summary:'查看汇总',product:'下载汇总产品',download:'下载数据',qr:'二维码',join:'组合查询',model:'模型计算',token:'接口令牌'};
+  const needed=(error.operations||[]).map(op=>labels[op]||op).join('、');
+  $('#flow-content').textContent='本次结果暂不可用';
+  $('#results').innerHTML=errorBox(error)+(canApply?'<button class="button primary" id="scope-apply">申请'+esc(needed)+'</button>':'')+
+   '<button class="button" id="revise-result">修改原查询</button>'+
+   '<button class="button" id="read-again">重新读取结果</button>';
+  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
+  button('revise-result',()=>reviseResult());
   button('read-again',()=>readResult(gen,expectedDelivery));
  }
  if(expectedDelivery&&gen===routeGeneration)$('#results').scrollIntoView({block:'start'});
@@ -1131,7 +1146,7 @@ function renderSkillReport(report, label, canDownloadCode) {
   ${charts ? `<section class="panel result-panel" aria-labelledby="skill-chart-title">
    <div class="result-head"><div><h2 id="skill-chart-title">${grouped?'分组图表':'数值分布'}</h2><small>${esc(scope)} ${grouped?'横条显示各组的指标值。':'横条表示区间内的记录数。'}</small></div>
    ${canDownloadCode?downloadCodeButton('skill-chart-code'):''}</div>
-   ${figures || '<p class="empty">暂无可展示的数值分布。每个区间至少需要 5 条有效记录。</p>'}
+   ${figures || '<p class="empty">暂无可展示的数值分布。请检查数值字段和分组门槛。</p>'}
   </section>` : ''}`;
 }
 
@@ -1149,21 +1164,34 @@ function renderJoinCoverage(coverage){
 
 function renderResult(){
  const view=delivery,activeFlow=flow;
+ const saveAnalysis=async()=>{
+  if(await bookmark(api,{flow:activeFlow.id,delivery:view.delivery_id},activeFlow.request_text||''))toast('已保存到「我的分析」');
+ };
  const analyze=async(options={})=>{
   if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
    const source={flow:currentFlowId,delivery:currentDeliveryId};
    if(view.overview)return research({api,esc,analysis:true,source});
-   const {sandbox}=await import('./sandbox.js?v=135');
+   const {sandbox}=await import('./sandbox.js?v=0.1.144');
    return sandbox({api,esc,source:{...source,product:options.product||''},goal:options.goal,cleaning:options.cleaning,
-    analyze:()=>research({api,esc,analysis:true,source}),save:()=>research({api,esc,source})});
+    analyze:()=>research({api,esc,analysis:true,source}),save:saveAnalysis});
   }
-  const {workspace}=await import('./processing.js?v=135-ui1');
+  const {workspace}=await import('./processing.js?v=0.1.145');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
   await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow,options);
  };
  const currentFlowId=flow.id,currentDeliveryId=delivery.delivery_id;
- if(view.overview)return overview({host:$('#results'),delivery,flow,api,esc,research,analyze});
+ const address=new URL(location.href),resume=address.searchParams.has('continue');
+ const replay=address.searchParams.get('replay');
+ if(resume||replay){
+  address.searchParams.delete('continue');address.searchParams.delete('replay');
+  history.replaceState(null,'',address);
+ }
+ if(view.overview){
+  overview({host:$('#results'),delivery,flow,api,esc,research,analyze,save:saveAnalysis,resume,revise:reviseResult});
+  if(replay)offerReplay({api,host:$('#results'),source:{flow:currentFlowId,delivery:currentDeliveryId},key:replay,view});
+  return;
+ }
  const result=delivery.result||{},columns=result.columns||[],original=result.rows||[];
  const imageColumn=['slice_key','series_key'].find(name=>(delivery.image_columns||[]).includes(name)&&columns.includes(name));
  const imageIndex=columns.indexOf(imageColumn);
@@ -1184,8 +1212,14 @@ function renderResult(){
  const analysisColumnLabels=new Map((flow.professional_preview?.analysis_columns||[]).map(item=>[item.name,item.label]));
  const datasetColumns=Array.isArray(dataset?.columns)?dataset.columns.filter(item=>columns.includes(item.name)):[];
  const datasetColumnLabels=new Map(datasetColumns.map(item=>[item.name,item.label]));
- const resultLabel=name=>flow.candidate_query?.column_labels?.[name]??datasetColumnLabels.get(name)??analysisColumnLabels.get(name)??(name==='count'&&calculation?calculation
+ const baseLabel=name=>flow.candidate_query?.column_labels?.[name]??datasetColumnLabels.get(name)??analysisColumnLabels.get(name)??(name==='count'&&calculation?calculation
   :service?serviceColumnLabel(name,flow):fieldLabel(name));
+ const resultLabel=(name,metadata)=>{
+  const label=baseLabel(name),unit=(metadata&&typeof metadata==='object'?metadata:result.units)?.[name]?.unit;
+  return unit&&!label.endsWith('（'+unit+'）')?label+'（'+unit+'）':label;
+ };
+ const unitInfo=Object.entries(result.units||{}).map(([name,u])=>esc(baseLabel(name))+' · '+
+  esc(u.source||({column:'按行读取单位',embedded:'拆分数值和单位',original:'原始单位'}[u.mode]||''))+' → '+esc(u.unit));
  const indices=columns.map((_,index)=>index);
  const sectionKeys=sectionIndex<0?[]:[...new Set(original.map(row=>row[sectionIndex]))];
  const grouped=sectionKeys.length>0;
@@ -1259,12 +1293,12 @@ function renderResult(){
    </table></div></details>`:'<p class="empty">没有可交付的分组。</p>'}</section>`:'';
  $('#results').innerHTML=`<section class="panel result-panel">
   <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small>${result.minimum_group?'<small>'+(delivery.sandbox_result?'沙箱统计 · ':'')+'每组至少 '+esc(result.minimum_group)+' 个有效样本，未达门槛的分组不显示。</small>':''}</div>
-   <div class="result-tools">${delivery.grading?`<span class="dg-tag dg-${delivery.grading.level}">L${delivery.grading.level} · ${esc(delivery.grading.label)}</span>`:''}${delivery.can_download&&delivery.grading?.channels.token?'<button id="read-token" class="button small">读取令牌</button>':''}${delivery.grading?'<button id="apply-special" class="button small">申请专项使用</button>':''}<input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
+   <div class="result-tools">${delivery.grading?`<span class="dg-tag dg-${delivery.grading.level}">来源 L${delivery.grading.level} · 产品 L${delivery.grading.decision?.product_level||delivery.grading.level}</span>`:''}${delivery.can_download&&delivery.grading?.channels.token?'<button id="read-token" class="button small">读取令牌</button>':''}${delivery.grading&&!delivery.is_aggregate?'<button id="apply-special" class="button small">申请专项使用</button>':''}<input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_research&&delivery.grading?.channels.sandbox?'<button id="research-create" class="button small">加入数据沙箱</button>':''}
+    ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存到我的分析</button>':''}
     <button id="open-analysis" class="button small">复杂分析</button>
     <button id="open-result-cleaning"   type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
     <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
@@ -1292,6 +1326,7 @@ function renderResult(){
   ${datasetColumns.length?`<details class="details dataset-dictionary"><summary>查看字段说明</summary><ul>${datasetColumns.map(item=>
    `<li><strong>${esc(item.label||item.name)}</strong>${item.definition?' · '+esc(item.definition):''}<small>${esc([item.type,item.source].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul></details>`:''}
   <div class="result-foot"><span>${completeDataset?'交付本次授权范围内的全部匹配记录':calculation||aggregateService?'本次仅交付汇总结果':'仅展示本次已授权的返回记录'}</span><span>有效至 ${esc(date(delivery.expires_at))}</span></div></section>
+  ${unitInfo.length?'<details class="details"><summary>计量单位与换算依据</summary><p>'+unitInfo.join('<br>')+'</p></details>':''}
   ${summaryHtml}${reportActions}${renderSkillReport(delivery.skill_report, resultLabel, canDownloadCode)}<dialog id="result-code-dialog" class="result-code-dialog" aria-labelledby="result-code-title"></dialog>
   ${delivery.can_clean===true?'<dialog id="result-cleaning-dialog" class="result-cleaning-dialog" aria-labelledby="result-cleaning-title"></dialog>':''}
   ${delivery.can_build_dataset===true?'<dialog id="dataset-quality-dialog" class="result-cleaning-dialog dataset-quality-dialog" aria-labelledby="dataset-quality-title"></dialog>':''}
@@ -1384,7 +1419,7 @@ function renderResult(){
  button('copy-result',async()=>{await navigator.clipboard.writeText([columns.map(resultLabel),...filtered].map(row=>row.map(v=>String(v??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n'));toast('已复制当前筛选后的结果');});
  button('apply-special',()=>accessDialog({api,esc,mode:'request',source:{flow:currentFlowId,delivery:currentDeliveryId}}));
  button('read-token',()=>accessDialog({api,esc,mode:'read',source:{flow:currentFlowId,delivery:currentDeliveryId}}));
- button('research-create',()=>research({api,esc,source:{flow:currentFlowId,delivery:currentDeliveryId}}));
+ button('research-create',saveAnalysis);
  button('compare-previous-result',async()=>{
   const host=$('#previous-result');
   try{
@@ -1440,7 +1475,7 @@ function renderResult(){
  };
  const openQuality=async(mode,context={})=>{
   const dialog=$('#dataset-quality-dialog');
-  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=134');
+  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=138');
   if(!dialog?.isConnected||dialog.open)return;
   await openDatasetQuality({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
    esc,date,mode,context,build:buildQuality,legacy:delivery.can_clean===true?legacyCleaning:null,
@@ -1450,7 +1485,7 @@ function renderResult(){
  if(hasQuality&&flow.skill?.id==='dataset-quality')void buildQuality().then(v=>tools.select(v.id)).catch(()=>{});
  button('open-analysis',analyze);
  const tools=arrangeTools($('#results'),view,activeFlow,{
-  call:(path,b)=>queryAction(currentFlowId,path,b),analyze,label:resultLabel,
+  call:(path,b)=>queryAction(currentFlowId,path,b),analyze,label:resultLabel,resume,
   full:!completeDataset&&!flow.custom_service&&!flow.requested_service_id&&!flow.candidate_query&&!view.is_aggregate?()=>{
    if(flow.query_mode==='professional'){
     const sql=flow.query_draft||flow.query_validation?.normalized_sql;
@@ -1461,10 +1496,11 @@ function renderResult(){
   quality:c=>openQuality('auto',view.can_process?c:{select:c.select}),
   download:id=>downloadResultFile(currentFlowId,currentDeliveryId,null,'xlsx',id),
   qr:id=>openResultCode(null,'quality',id),analysisQR:id=>openResultCode(null,'xlsx',null,id),
-  apply:async()=> (await import('./permissions.js?v=0.1.1291')).permissions({apply:true,flow:currentFlowId,
-   actions:['discover','overview','download'],resources:view.download_resources,reason:'申请下载本次查询结果'})
+  apply:async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,flow:currentFlowId,
+   actions:['discover','overview',view.download_action||'download'],resources:view.download_resources,reason:'申请下载本次查询结果'})
  });
 
+ if(replay)offerReplay({api,host:$('#results'),source:{flow:currentFlowId,delivery:currentDeliveryId},key:replay,view,tools});
  if(delivery.can_process!==false&&flow.skill?.id==='analysis-flow'&&$('#open-analysis')&&!sessionStorage.getItem('analysis-open-'+currentDeliveryId)){
   sessionStorage.setItem('analysis-open-'+currentDeliveryId,'1');
   setTimeout(()=>{if(delivery?.delivery_id===currentDeliveryId)$('#open-analysis')?.click();},0);
@@ -1506,9 +1542,14 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=0.1.1291')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=0.1.145')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
+ if(builder.previewRecovery){
+  builder.previewRecovery=false;
+  $('#preview-query')?.click();
+  $('#sql-details')?.scrollIntoView({block:'center'});
+ }
 }
 function renderTableList() {
  const query = $('#table-search').value.trim().toLowerCase();
@@ -1558,13 +1599,13 @@ function renderBuilder() {
   </section>`;
   return;
  }
- const options=(selected,empty=false)=>`${empty?'<option value="">不排序</option>':''}${fields.map(f=>`<option value="${esc(f.id)}" ${f.id===selected?'selected':''}>${esc(f.label)}${tables.length>1?' · '+esc(f.table.name):''}</option>`).join('')}`;
+ const options=(selected,empty=false)=>`${empty?'<option value="">不排序</option>':''}${fields.map(f=>`<option value="${esc(f.id)}" ${f.id===selected?'selected':''}>${esc(f.label)}${f.unit?'（'+esc(f.unit)+'）':''}${tables.length>1?' · '+esc(f.table.name):''}</option>`).join('')}`;
  const fieldGroups = tables.map(table => {
   const code = table.label && table.label !== table.name ? ` <code>${esc(table.name)}</code>` : '';
   const groupTitle = tables.length > 1 ? `<h3 class="fields-from">${esc(table.label || table.name)}${code}</h3>` : '';
   const choices = table.fields.map(f => `<label class="field-check">
    <input type="checkbox" data-field="${esc(f.id)}" ${builder.fields.includes(f.id) ? 'checked' : ''}>
-   <span>${esc(f.label)}<small>${esc(f.name)} · L${f.grade||3} ${f.permissions?.includes('view')?'可查看':f.permissions?.includes('sandbox')?'沙箱使用':'需授权'}</small></span></label>`).join('');
+   <span>${esc(f.label)}${f.unit?'（'+esc(f.unit)+'）':''}<small>${esc(f.name)} · L${f.grade||3} ${f.grade===5?'专项审批':f.permissions?.includes('view')?'按授权查看':f.permissions?.includes('sandbox')?'沙箱使用':'需授权'}</small></span></label>`).join('');
   return `${groupTitle}<div class="field-grid">${choices}</div>`;
  }).join('');
  host.innerHTML = `
@@ -1636,7 +1677,7 @@ function renderBuilder() {
     :response.calculation?'计算汇总值':`筛选，最多返回 ${response.max_rows} 条`;
    preview.innerHTML=`<div class="answer-card"><h2>${dataset?'完整结果范围已准备好':'查询已准备好'}</h2>
     <p>从 ${esc(response.tables.join(' + '))} 按 ${response.filters.length} 个条件${scope}。</p>
-    ${response.grading?`<p><span class="dg-tag dg-${response.grading.level}">预计 L${response.grading.level} · ${esc(response.grading.route)}</span> 交付时将按最新权限复核</p>`:''}
+    ${metricNotice(response.analysis_columns)}${response.grading?`<p><span class="dg-tag dg-${response.grading.level}">预计 L${response.grading.level} · ${esc(response.grading.route)}</span> 交付时将按最新权限复核</p>`:''}
     <div class="chips">${response.outputs.map(field=>`<span class="chip">${esc(field.label)}</span>`).join('')}</div>
     <details class="details"><summary data-press-feedback><span class="qj-hover-label">核对查询 SQL</span></summary><pre>${esc(response.sql)}</pre></details>
     <div class="actions"><button id="save-pro" class="button primary">${dataset?'确认并查询':'确认意图并执行'}</button></div></div>`;
@@ -1677,7 +1718,12 @@ async function renderRoute(askDraft){
   if(resume){
    sessionStorage.removeItem('permissionResume');
    const draft=JSON.parse(resume);
-   if(draft.sql)builder.sqlOverride=draft.text;else askDraft={text:draft.text};
+   if(draft.sql){builder.sqlOverride=draft.text;builder.dataset=!!draft.dataset}else askDraft={text:draft.text,dataset:!!draft.dataset};
+  }
+  if(params.get('analysis')==='1'){
+   const url=new URL(location.href);url.searchParams.delete('analysis');
+   history.replaceState(null,'',url);
+   analysisSpace({api,esc,research});
   }
   if(params.has('ticket')){
    const t=await api('/api/portal/data-access/scan',{id:params.get('ticket')});

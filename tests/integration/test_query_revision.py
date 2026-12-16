@@ -129,8 +129,8 @@ class QueryRevisionTest(unittest.TestCase):
         self.post('/api/portal/data-access/change',{'id':row['id'],'level':5,'version':row['version'],'note':'受控汇总'})
         admin={'id':'demo-platform','role':'platform','level':5,'enabled':True}
         with patch.object(self.runtime.account_store,'account',return_value=admin), patch.object(self.app.state.identity,'principal',return_value=admin):
-            self.assertEqual(self.post(url+'options',body)['columns'],result['columns'])
-        self.assertEqual(self.client.post(url+'options',json=body,headers=ADMIN).status_code,403)
+            self.assertEqual(self.client.post(url+'options',json=body,headers=ADMIN).status_code,409)
+        self.assertEqual(self.client.post(url+'options',json=body,headers=ADMIN).status_code,409)
         self.assertEqual(result['columns'],['cohort','count','metric_1'])
         self.assertEqual(result['rows'],[['A',5,2.5],['B',5,4.0]])
 

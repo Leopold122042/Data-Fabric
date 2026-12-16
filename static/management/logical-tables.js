@@ -82,6 +82,37 @@ export function logicalTableWorkspace(onChange) {
     return input;
   }
 
+  function unitPicker(...hints) {
+    const groups = new Map(Object.entries(data.unit_groups || {}).map(([name, units])=>[name, units.split(' ')]));
+    const canonical = value=>{
+      const key = (value || '').trim().replaceAll('μ','µ').replace(/\s*\/\s*/g,'/')
+        .replace(/\bu(?=[gmL])/g,'µ').replace(/([cm])\^?([23])\b/g,(_,u,n)=>u+(n==='2'?'²':'³'));
+      return data.unit_aliases?.[key] || key;
+    };
+    const category = hints.map(canonical).map(unit=>[...groups].find(([,list])=>list.includes(unit))?.[0]).find(Boolean);
+    const controls = [];
+    const picker = labeled(detail,'单位类别',category || '',name=>{
+      for (const {fill,update} of controls) {
+        fill(name,'');
+        update?.('');
+      }
+    },{options:[['','请先选择类别'],...[...groups.keys()].map(name=>[name,name])]});
+    return (label,value,update)=>{
+      const select = labeled(detail,label,'',update,{options:[]});
+      function fill(name,current) {
+        const units = groups.get(name) || [];
+        select.replaceChildren(new Option(name?'请选择单位':'请先选择类别',''));
+        for (const unit of units) select.add(new Option(unit,unit));
+        if (current && !units.includes(current)) select.add(new Option(current+'（原值）',current));
+        select.value = current || '';
+        select.disabled = !name && !current;
+      }
+      fill(picker.value,value);
+      controls.push({fill,update});
+      return select;
+    };
+  }
+
   function fieldLabel(id) {
     const field = fields.get(id);
     return field ? tables.get(field.table).label+' / '+field.label : '已移除字段';
@@ -317,7 +348,7 @@ export function logicalTableWorkspace(onChange) {
         row.dataset.sourceField=f.id;
         if (selected?.id === f.id) row.classList.add('lt-picked');
         const body = action(f.label,()=>focus({type:'field',id:f.id}),{plain:true});
-        body.append(element('small',typeLabels[f.type] || f.type));
+        body.append(element('small',(typeLabels[f.type] || f.type)+(f.unit?' · '+f.unit:f.unit_hint?' · 待核实 '+f.unit_hint:'')));
         const handles = ['left','right'].map(side=>{
           const port = action('',()=>choosePort(f.id),{plain:true});
           port.setAttribute('aria-label','关联 '+fieldLabel(f.id)+(side==='left'?'（左侧）':''));
@@ -490,6 +521,13 @@ export function logicalTableWorkspace(onChange) {
   function showTable(item) {
     if (!item) return;
     detail.append(element('h3',item.label),element('p',item.fields.length+' 个字段 · '+item.source));
+    const known=item.fields.filter(f=>f.unit||f.unit_hint);
+    if(known.length){
+      const box=element('details');
+      box.append(element('summary','单位检查 · '+known.length+' 个字段'));
+      for(const f of known)box.append(action(f.label+' · '+(f.unit||'待核实 '+f.unit_hint),()=>focus({type:'field',id:f.id}),{plain:true}));
+      detail.append(box);
+    }
     if (item.editable) {
       const loadDesign = async () => {
         if (draftTouched && !confirm('切换会替换当前未发布的修改，继续吗？')) return;
@@ -560,7 +598,8 @@ export function logicalTableWorkspace(onChange) {
   function showField(field) {
     if (!field) return;
     const item = tables.get(field.table);
-    detail.append(element('h3',field.label),element('p',item.label+' · '+(typeLabels[field.type]||field.type)+' · '+field.name));
+    detail.append(element('h3',field.label),element('p',item.label+' · '+(typeLabels[field.type]||field.type)+' · '+field.name+(field.unit?' · '+field.unit:'')));
+    if(field.unit_hint&&!field.unit)detail.append(element('p','名称提示单位可能为 '+field.unit_hint+'，请核实后在逻辑表中设置换算。'));
     if (item.queryable) controls(detail,action('加入逻辑表',()=>{
       if (!draft) beginDraft();
       addColumn(field);
@@ -583,7 +622,8 @@ export function logicalTableWorkspace(onChange) {
     const label = labeled(detail,'显示名称',field.label);
     const definition = labeled(detail,'业务定义',field.definition,null,{multiline:true});
     const aliases = labeled(detail,'别名（逗号分隔）',field.aliases.join('、'));
-    const unit = labeled(detail,'单位',field.unit);
+    const unit = unitPicker(field.unit,field.unit_hint)('单位', field.unit);
+    detail.append(element('small','这里只登记原始单位。要换算数值，请在逻辑表输出字段中选择单位处理。'));
     controls(detail,action('保存并确认定义',async()=>{
       if (!label.value.trim() || !definition.value.trim()) throw Error('请填写字段名称和业务定义。');
       const url = '/api/management/field-library/'+field.id;
@@ -834,11 +874,42 @@ export function logicalTableWorkspace(onChange) {
       if (button) button.textContent=value || '未命名字段';
     });
     labeled(detail,'字段定义',col.definition,value=>{col.definition=value; draftTouched=true;},{multiline:true});
-    labeled(detail,'单位',col.unit,value=>{col.unit=value; draftTouched=true;});
+    const origin=fields.get(col.source),rule=col.conversion;
+
+    labeled(detail,'单位处理',rule?.mode||'none',mode=>{
+      delete col.conversion;
+      col.unit=origin?.unit||'';
+      if(mode!=='none'){
+        col.conversion={mode};
+        if(mode==='fixed')col.conversion.source=col.unit||origin?.unit_hint||'';
+        else col.unit='';
+        if(mode==='column'){
+          const units=[...fields.values()].filter(f=>f.table===origin?.table&&f.id!==col.source&&/(^unit |[_]unit |单位)/i.test(f.name+' '+f.label));
+          if(units.length===1)col.conversion.field=units[0].id;
+        }
+      }
+      draftTouched=true;focus({type:'column',index});
+    },{options:[['none','保留原值（仅登记单位）'],['fixed','固定单位换算'],['column','逐行读取单位列'],['embedded','拆分数值和单位，如 175cm']]});
+    const unitSelect = unitPicker(rule?.source,col.unit,origin?.unit,origin?.unit_hint);
+    if(rule?.mode==='fixed') unitSelect('原始单位',rule.source,v=>{
+      rule.source=v;
+      draftTouched=true;
+    });
+    if(rule?.mode==='column'){
+      const others=[...fields.values()].filter(f=>f.table===origin?.table&&f.id!==col.source&&f.classification!=='identifier');
+      labeled(detail,'同一行的单位字段',rule.field,v=>{rule.field=v;draftTouched=true},
+        {options:[['','请选择单位字段'],...others.map(f=>[f.id,f.label+' · '+f.name])]});
+    }
+    unitSelect(rule?'标准单位（筛选与统计使用）':'单位',col.unit,v=>{
+      col.unit=v;
+      draftTouched=true;
+    });
+    if(rule)detail.append(element('p','发布前请预览。单位缺失或不可换算时会停止，原数据保持不变。'));
+
     labeled(detail,'别名（逗号分隔）',(col.aliases||[]).join('、'),value=>{
       col.aliases=value.split(/[、，,]/); draftTouched=true;
     });
-    labeled(detail,'来源字段',col.source,value=>{col.source=value; draftTouched=true;},{options:sourceOptions()});
+    labeled(detail,'来源字段',col.source,value=>{col.source=value;delete col.conversion;col.unit=fields.get(value)?.unit||'';draftTouched=true;focus({type:'column',index})},{options:sourceOptions()});
     labeled(detail,'计算方式',col.operator,value=>{col.operator=value; draftTouched=true;},{options:Object.entries(operations)});
     const move = offset=>{
       moveColumn(index,index+offset);
