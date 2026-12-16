@@ -1,7 +1,7 @@
 import {overviewLayout} from './topic1-layout.js?v=0.1.57';
 import {mountGalaxySky} from './galaxy-sky.js?v=0.1.90';
-import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.94';
-import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.94';
+import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.146-arc1';
+import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.146-arc1';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
 import {watchFieldChanges} from '/static/shared/field-change-updates.js?v=1';
 
@@ -31,6 +31,7 @@ function sourceLabel(table) {
 }
 const sessions = new WeakMap();
 const graphLoads = new WeakMap();
+const starHue = (grade, galaxy) => grade ? [0,155,211,48,24,355][grade] : galaxy.hue;
 const changeLabels = {added: '新增', removed: '已移除', renamed: '字段改名', type_changed: '类型变更', definition_changed: '字段口径变更'};
 const historyWindow = 7 * 24 * 60 * 60 * 1000;
 const changeDate = new Intl.DateTimeFormat('zh-CN', {
@@ -188,6 +189,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
   const {signal} = session.controller;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const panel = host.querySelector('.kg-panel');
+  const scene = panel.querySelector('.kg-scene');
   const atlas = panel.querySelector('.kg-atlas');
   const aside = panel.querySelector('.kg-inspector');
   const search = panel.querySelector('[data-graph-search]');
@@ -215,6 +217,16 @@ function mountGraph(host, session, tables, relations, changes = []) {
   }
   const sky = mountGalaxySky(atlas.querySelector('canvas'), signal, session.lingzhi);
   const positions = session.pins.fields;
+  // Use the unfiltered catalog so fields stay in place when a relation filter changes.
+  const linkedByTable = new Map();
+  if (session.lingzhi) {
+    for (const {members} of relations) {
+      for (const {table, field} of members) {
+        if (!linkedByTable.has(table.id)) linkedByTable.set(table.id, new Set());
+        linkedByTable.get(table.id).add(field.id);
+      }
+    }
+  }
   const resetButton = panel.querySelector('[data-reset-layout]');
   const overview = mountOverviewDrag(atlas, signal, stars, sky, session.pins, () => draw(false), updateReset);
   function updateReset() {
@@ -234,6 +246,8 @@ function mountGraph(host, session, tables, relations, changes = []) {
   }, updateReset);
   const searchable = new Map(tables.map(t => [t.id, [t.source, sourceLabel(t), t.galaxy.name, t.display,
     t.name, t.physical_name, ...t.fields.flatMap(f => [f.name, f.label, f.definition])].join(' ').toLowerCase()]));
+  const viewport = session.lingzhi ? host.closest('#main') : null;
+  const viewportHeight = () => viewport?.clientHeight ?? document.documentElement.clientHeight;
   let lastFocus, lastInspector, lastWidth, lastHeight;
   let resizeFrame = 0;
   let expiryTimer = 0;
@@ -326,10 +340,12 @@ function mountGraph(host, session, tables, relations, changes = []) {
     if (table) tablePicker.value = table.index;
     const width = atlas.clientWidth;
     if (width < 120) return;
-    const top = atlas.getBoundingClientRect().top + window.scrollY;
-    const minHeight = Math.max(380, Math.round(document.documentElement.clientHeight - top - 76));
+    // Measure from the scroll origin so redraws keep the same height after scrolling.
+    const top = atlas.getBoundingClientRect().top + (viewport
+      ? viewport.scrollTop - viewport.getBoundingClientRect().top : window.scrollY);
     lastWidth = width;
-    lastHeight = document.documentElement.clientHeight;
+    lastHeight = viewportHeight();
+    const minHeight = Math.max(380, Math.round(lastHeight - top - 76));
     const matched = tables.filter(t => (!source || source === t.source) && (!term || searchable.get(t.id).includes(term)));
     let nodes = [], skies = [], height, caption, countText, legend, origin;
     const sceneChanged = lastFocus !== (focus ? table.id : null);
@@ -371,10 +387,23 @@ function mountGraph(host, session, tables, relations, changes = []) {
         }
       }
       const neighbours = neighboursFor(visibleRelations, visible, table, fieldId);
-      const layout = fieldLayout(table, neighbours, width, minHeight, positions, session.lingzhi);
+      if (session.lingzhi) {
+        // Align destinations with the first source field they link to.
+        const order = new Map(table.fields.map((field, i) => [field.id, i]));
+        const rank = new Map();
+        for (const [partner, links] of neighbours) {
+          let first = table.fields.length;
+          for (const {members} of links) for (const member of members) {
+            if (member.table.id === table.id) first = Math.min(first, order.get(member.field.id));
+          }
+          rank.set(partner, first);
+        }
+        neighbours.sort(([a], [b]) => rank.get(a) - rank.get(b));
+      }
+      const layout = fieldLayout(table, neighbours, width, minHeight, positions, session.lingzhi, linkedByTable.get(table.id));
       height = layout.height;
       atlas.style.setProperty('--kg-hue', table.galaxy.hue);
-      skies = [{id: table.galaxy.id, ...layout.center, rx: Math.min(width * .4, layout.fieldAreaHeight * .68),
+      if (!session.lingzhi) skies = [{id: table.galaxy.id, ...layout.center, rx: Math.min(width * .4, layout.fieldAreaHeight * .68),
         ry: layout.fieldAreaHeight * .31, hue: table.galaxy.hue, tilt: -17}];
       const active = activeByTable.get(table.id) || [];
       const linkedChange = changes.find(event => event.table_id === table.id && event.id === state.changeId);
@@ -382,15 +411,26 @@ function mountGraph(host, session, tables, relations, changes = []) {
       const changedFields = new Map([...active].reverse().flatMap(event => event.fields
         .filter(field => field.field_id && (field.kind !== 'removed' || event.pending_review))
         .map(field => [field.field_id, {...field, pending_review: event.pending_review}])));
-      nodes = [tableStar(table, layout.center, layout.core.width, {core: true, alerts: active}),
+      const current = tableStar(table, layout.header || layout.center, (layout.header || layout.core).width,
+        {core: true, alerts: active});
+      const sameGrade = layout.header && table.grade && table.fields.length &&
+        table.fields.every(field => field.grade === table.grade);
+      if (layout.header) {
+        const name = table.physical_name || table.name;
+        current.label = sameGrade ? table.display : current.label;
+        current.caption = [sameGrade ? '全表 L' + table.grade : '', width >= 400 && name !== table.display ? name : ''].filter(Boolean).join(' · ');
+        current.size = 30;
+      }
+      nodes = [current,
         ...table.fields.map((field, index) => ({...layout.fields[index], key: `f:${table.index}:${index}`,
-          field: true, index, hue: field.grade?[0,155,211,48,24,355][field.grade]:table.galaxy.hue, size: field.id === fieldId ? 24 : 17,
-          label: (field.grade?'L'+field.grade+' · ':'')+(field.label || field.name),
+          field: true, above: session.lingzhi, index, hue: starHue(field.grade, table.galaxy), size: field.id === fieldId ? 24 : 17,
+          label: (!sameGrade && field.grade ? 'L' + field.grade + ' · ' : '') + (field.label || field.name),
           caption: session.lingzhi && field.label && field.label !== field.name ? field.name : '',
-          description: `${field.label || field.name} · ${field.name} · ${field.type || '字段'} · 属于 ${table.display}`,
+          description: [field.label !== field.name && field.label, field.name, field.type,
+            field.grade && 'L' + field.grade, !layout.header && '属于 ' + table.display].filter(Boolean).join(' · '),
           changeLabel: changeLabel(changedFields.get(field.id)), selected: field.id === fieldId})),
         ...neighbours.map(([t, links], i) => {
-          const star = tableStar(t, layout.points[i], layout.labelWidth, {alerts: activeByTable.get(t.id)});
+          const star = tableStar(t, layout.points[i], layout.points[i].width ?? layout.labelWidth, {alerts: activeByTable.get(t.id)});
           const names = [...new Set(links.map(link => link.label))];
           star.caption = names.length === 1 ? names[0] : names.length + ' 组关联';
           star.description += ' · ' + names.join('、');
@@ -415,9 +455,10 @@ function mountGraph(host, session, tables, relations, changes = []) {
         }
       }
       drag.setLayout(table, layout);
-      caption = neighbours.length ? `<div class="kg-relations-divider" style="top:${layout.relationTop}px"><span>关联表</span></div>` : '';
+      caption = neighbours.length ? relationDivider(layout) : '';
       countText = `${table.fields.length} 个字段 · ${neighbours.length} 张关联表`;
-      legend = '<span><i class="kg-member-key"></i>字段归属</span><span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>';
+      legend = (layout.header ? '' : '<span><i class="kg-member-key"></i>字段归属</span>') +
+        (neighbours.length ? '<span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>' : '');
       const inspectorKey = JSON.stringify([table.id, fieldId, state.filter, history]);
       if (lastInspector !== inspectorKey) {
         const sameTable = aside.dataset.table === table.id;
@@ -435,7 +476,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
     if (captions.innerHTML !== caption) captions.innerHTML = caption;
     if (sceneChanged && motion) captions.animate([{opacity: 0}, {opacity: 1}], {duration: 400});
     if (focus && motion) svg.animate([{opacity: .1}, {opacity: 1}], {duration: sceneChanged ? 490 : 230});
-    sky.setScene({width, height, galaxies: skies});
+    sky.setScene(session.lingzhi && focus ? {width: 0, height: 0, galaxies: []} : {width, height, galaxies: skies});
     stars.draw(nodes, previous, origin, motion);
     panel.querySelector('.kg-counts').textContent = countText;
     panel.querySelector('.kg-legend').innerHTML = legend + (nodes.some(node => node.changeLabel)
@@ -498,8 +539,15 @@ function mountGraph(host, session, tables, relations, changes = []) {
       const core = atlas.querySelector('.is-core:not(:disabled)');
       core?.focus({preventScroll: true});
       if (core) {
-        const bounds = core.getBoundingClientRect();
-        if (bounds.bottom < 0 || bounds.top > window.innerHeight) core.scrollIntoView({block: 'center'});
+        if (viewport) {
+          // The star may still be in flight. Its destination is at the top of the atlas.
+          const top = atlas.getBoundingClientRect().top;
+          const frame = viewport.getBoundingClientRect();
+          if (top < frame.top || top + 78 > frame.bottom) panel.querySelector('.kg-window').scrollIntoView({block: 'start'});
+        } else {
+          const bounds = core.getBoundingClientRect();
+          if (bounds.bottom < 0 || bounds.top > window.innerHeight) core.scrollIntoView({block: 'center'});
+        }
       }
     } else if (data.fieldIndex != null) {
       aside.querySelector(`[data-field-index="${Number(data.fieldIndex)}"]`)?.focus({preventScroll: true});
@@ -517,7 +565,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
     if (resizeFrame || railTransition) return;
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = 0;
-      if (signal.aborted || (lastWidth === atlas.clientWidth && lastHeight === document.documentElement.clientHeight)) return;
+      if (signal.aborted || (lastWidth === scene.clientWidth && lastHeight === viewportHeight())) return;
       // A moving sidebar changes the viewport every frame. Lay out the stars once at its final width.
       railTransition = shell?.getAnimations().find(animation => animation.transitionProperty === 'grid-template-columns' && animation.playState === 'running');
       if (railTransition) {
@@ -530,7 +578,8 @@ function mountGraph(host, session, tables, relations, changes = []) {
   };
   if (globalThis.ResizeObserver) {
     session.observer = new ResizeObserver(queueResize);
-    session.observer.observe(panel.querySelector('.kg-scene'));
+    session.observer.observe(scene);
+    if (viewport) session.observer.observe(viewport);
   }
   window.addEventListener('resize', queueResize, {signal});
   signal.addEventListener('abort', () => {
@@ -545,11 +594,21 @@ function mountGraph(host, session, tables, relations, changes = []) {
   draw(false);
 }
 
+function relationDivider({arc, width, relationTop}) {
+  if (!arc) return `<div class="kg-relations-divider" style="top:${relationTop}px"><span>关联表</span></div>`;
+  const {radius, depth} = arc;
+  return `<div class="kg-relations-arc" style="top:${relationTop - depth}px;height:${depth}px">
+    <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 ${width} ${depth}" preserveAspectRatio="none">
+      <path d="M0 0 A${radius} ${radius} 0 0 0 ${width} 0"/>
+    </svg><span>关联表</span>
+  </div>`;
+}
+
 function tableStar(table, point, width, {core = false, alerts = []} = {}) {
   const tableRename = alerts.some(event => event.table_renamed);
   const fieldChange = alerts.some(event => event.fields?.length);
   return {...point, width, key: 't:' + table.index, index: table.index, core,
-    size: table.starSize + (core ? 26 : 0), label: (table.grade?'L'+table.grade+' · ':'')+table.display, hue: table.grade?[0,155,211,48,24,355][table.grade]:table.galaxy.hue,
+    size: table.starSize + (core ? 26 : 0), label: (table.grade?'L'+table.grade+' · ':'')+table.display, hue: starHue(table.grade, table.galaxy),
     caption: core ? sourceLabel(table) : '',
     changeLabel: tableRename ? (fieldChange ? '表名与字段有变化' : '表名变更') : fieldChange ? '字段有变化' : '',
     description: `${table.display} · ${sourceLabel(table)} · ${table.fields.length} 个字段`};
@@ -598,7 +657,7 @@ function inspector(table, relations, fieldId, changedFields, history, active) {
     return `<button type="button" class="kg-field-row ${count ? 'has-relation' : ''} ${item.id === fieldId ? 'is-active' : ''}${change ? ' has-field-change' : ''}"
       data-field-index="${index}" aria-pressed="${item.id === fieldId}">
       <span class="kg-field-heading"><b>${esc(item.label)}</b><code>${esc(item.name)}</code><em>${esc(item.type)}</em></span>
-      <small>${esc(item.definition || '字段含义待补充')}</small>
+      ${item.definition && [item.label, item.name].includes(item.definition) ? '' : `<small>${esc(item.definition || '字段含义待补充')}</small>`}
       ${statusText ? `<span class="kg-field-status ${item.status === 'confirmed' ? 'confirmed' : ''}">${statusText}</span>` : ''}${change ? `<span class="kg-field-change-label">${esc(changeLabel(change))}</span>` : ''}</button>`;
   }).join('');
   const selected = field ? links.filter(link => link.members.some(member => member.table.id === table.id && member.field.id === fieldId)) : links;

@@ -29,7 +29,7 @@ export function mountStarLayer(layer, reducedMotion, signal) {
     const positions = new Map();
     for (const [key, {button}] of records) {
       const rect = button.getBoundingClientRect();
-      positions.set(key, {x: rect.left + rect.width / 2, y: rect.top + 14, opacity: Number(getComputedStyle(button).opacity)});
+      positions.set(key, {x: rect.left + rect.width / 2, y: button.classList.contains('kg-above') ? rect.bottom - 14 : rect.top + 14, opacity: Number(getComputedStyle(button).opacity)});
     }
     return positions;
   }
@@ -71,7 +71,7 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       record.motion = null;
       button.disabled = false;
       button.className = 'kg-star' + (node.field ? ' kg-field-star' : ' kg-table-star')
-        + (node.core ? ' is-core' : '') + (node.selected ? ' is-active' : '')
+        + (node.above ? ' kg-above' : '') + (node.core ? ' is-core' : '') + (node.selected ? ' is-active' : '')
         + (node.changeLabel ? ' has-field-change' : '');
       button.dataset[node.field ? 'starField' : 'tableIndex'] = node.index;
       button.style.left = x + 'px';
@@ -200,11 +200,21 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
   function placeLabels() {
     frame = 0;
     const space = labelSpace(layout.width, layout.height);
-    const extra = layout.extraLabelHeight ?? 0;
-    space.reserve(layout.center.x, layout.center.y + 17 + extra / 2, layout.core.width + 3, 89 + extra);
-    for (const p of layout.fields) space.reserve(p.x, p.y + 9 + extra / 2, p.width + 3, 47 + extra);
-    for (const p of layout.points) space.reserve(p.x, p.y + 17 + extra / 2, layout.labelWidth + 3, 64 + extra);
-    if (layout.points.length) space.reserve(layout.width / 2, layout.relationTop + 7, 68, 19);
+    if (layout.header) {
+      space.reserve(layout.width / 2, layout.header.height / 2, layout.width, layout.header.height);
+      for (const p of layout.fields) space.reserve(p.x, p.y - 31, p.width + 3, 96);
+      for (const p of layout.points) space.reserve(p.x, p.y + 24, p.width + 3, 82);
+    } else {
+      space.reserve(layout.center.x, layout.center.y + 17, layout.core.width + 3, 89);
+      for (const p of layout.fields) space.reserve(p.x, p.y + 9, p.width + 3, 47);
+      for (const p of layout.points) space.reserve(p.x, p.y + 17, layout.labelWidth + 3, 64);
+    }
+    if (layout.points.length && layout.arc) {
+      space.reserve(layout.width / 2, layout.relationTop - 14, 70, 27);
+      for (let x = 0; x < layout.width; x += 20) {
+        space.reserve(x + 10, layout.relationTop - layout.arc.rise(x + 10), 20, 14);
+      }
+    } else if (layout.points.length) space.reserve(layout.width / 2, layout.relationTop + 7, 68, 19);
     const focused = active != null || hovered != null;
     const membershipLimit = !focused && layout.fields.length > 8 ? 2 : Infinity;
     let memberships = 0;
@@ -336,7 +346,7 @@ export function mountEdgeLayer(svg, relationLabels, readout) {
       byField.get(index).push(edge);
       setPath(edge);
     }
-    table.fields.forEach((field, i) => {
+    if (!layout.header) table.fields.forEach((field, i) => {
       const name = field.label && field.label !== field.name ? `${field.label}（${field.name}）` : field.name;
       const summary = name + ' 属于 ' + table.display;
       add(i, layout.center, 'membership', .075, ['属于 ' + table.display, '属于本表'], summary, summary);

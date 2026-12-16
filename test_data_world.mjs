@@ -96,3 +96,50 @@ test('a saved drag position follows the field ID and viewport size only in its o
       fieldLayout(other, [], width, minHeight, new Map()).fields);
   }
 });
+
+test('portal reserves the upper left for the table and places linked fields nearest other tables', () => {
+  for (const count of [0, 1, 5, 39]) {
+    const table = {id: 'works', fields: Array.from({length: count}, (_, id) => ({id}))};
+    const linked = new Set(table.fields.filter(f => f.id % 2 === 0).map(f => f.id));
+    for (const width of [271, 341, 767, 886, 1194]) {
+      const layout = fieldLayout(table, Array(5), width, 380, new Map(), true, linked);
+      const {header, fields, points, relationTop, height} = layout;
+      assert.equal(header.x - header.width / 2, 20);
+      assert.equal(fields.length, count);
+      assert.equal(points.length, 5);
+      const boxes = fields.map(p => bounds(p, -79, 16));
+      assert.ok(boxes.every(box => box.top >= header.height));
+      assertClear(boxes, width, relationTop);
+      assertClear(points.map(p => bounds(p, -14, 62)), width, height);
+      const dividerAt = x => relationTop - layout.arc.rise(x);
+      assert.ok(fields.every(p => p.y + 16 < dividerAt(p.x)));
+      assert.ok(points.every(p => p.y - 14 > dividerAt(p.x)));
+      if (count > 1) assert.ok(fields[0].y > fields[1].y);
+      assert.deepEqual(fieldLayout(table, [], width, 380, new Map(), true, linked).fields, fields);
+    }
+  }
+});
+
+test('portal pins cannot cover the table title or cross into the related tables', () => {
+  const table = {id: 'works', fields: [{id: 'source'}, {id: 'year'}]};
+  const pins = new Map([[table.id, new Map([['source', {x: 0, y: 0}], ['year', {x: 1, y: 1}]])]]);
+  const layout = fieldLayout(table, [[]], 390, 480, pins, true);
+  assert.ok(layout.fields[0].y - 79 > layout.header.height);
+  const pinned = layout.fields[1];
+  assert.ok(pinned.y + 16 < layout.relationTop - layout.arc.rise(pinned.x));
+});
+
+test('portal field and partner markers follow the same downward circular arc as the divider', () => {
+  const table = {id: 'works', fields: Array.from({length: 5}, (_, id) => ({id}))};
+  const linked = new Set([0, 1, 2, 3, 4]);
+  const {arc, fields, points, width} = fieldLayout(table, Array(5), 1100, 580, new Map(), true, linked);
+  assert.ok(Math.abs(arc.rise(0) - arc.depth) < 0.01);
+  assert.equal(arc.rise(width / 2), 0);
+  for (const row of [fields, points]) {
+    const middle = row[2];
+    assert.ok(row[0].y < row[1].y && row[1].y < middle.y);
+    assert.equal(row[0].y, row[4].y);
+    assert.equal(row[1].y, row[3].y);
+    assert.ok(row.every(p => Math.abs(p.y + arc.rise(p.x) - middle.y) < 1));
+  }
+});

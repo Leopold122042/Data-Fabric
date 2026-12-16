@@ -121,7 +121,8 @@ test('two-line portal field names leave room for the selected relationship at ph
     const layer = mountEdgeLayer(svg, {reference: '已登记参照'}, readout);
     layer.draw(layout, table, neighbours, 0);
     const visible = svg.children.filter(n => n.tag === 'text' && n.attrs.display !== 'none');
-    assert.deepEqual(visible.map(n => n.children[1].data).sort(), ['属于 检验记录', '患者标识关联 · 已登记参照']);
+    assert.ok(!svg.children.some(n => n.dataset.kind === 'membership'));
+    assert.deepEqual(visible.map(n => n.children[1].data), ['患者标识关联 · 已登记参照']);
     assert.equal(readout.hidden, true);
     layer.clear();
   }
