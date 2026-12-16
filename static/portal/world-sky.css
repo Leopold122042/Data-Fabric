@@ -146,8 +146,8 @@
 }
 .qj-world .kg-is-galaxy .kg-search-box {margin-left: 0}
 .qj-world .kg-is-galaxy .kg-scene {overflow-x: auto}
-.qj-world .kg-is-galaxy .kg-star {cursor: pointer; touch-action: manipulation; scroll-margin-block: 32px}
-.qj-world .kg-is-galaxy .kg-table-star {cursor: default}
+.qj-world .kg-is-galaxy .kg-star {cursor: grab; touch-action: none; scroll-margin-block: 32px}
+.qj-world .kg-is-galaxy .kg-star.is-dragging {cursor: grabbing}
 [data-sky="lingzhi"] .kg-is-galaxy .kg-edges {--kg-attribute-size: 12px; --kg-relation-size: 11px}
 [data-sky="lingzhi"] .kg-is-galaxy .kg-attribute-name {fill: var(--sky-ink); font: 600 var(--kg-attribute-size) var(--qj-font-ui)}
 [data-sky="lingzhi"] .kg-is-galaxy .kg-edge-label.is-active {fill: #dfd7ff; font-size: var(--kg-relation-size)}

@@ -92,7 +92,7 @@ export function mountStarLayer(layer, reducedMotion, signal) {
       const caption = button.querySelector('small');
       caption.textContent = [node.changeLabel, node.caption].filter(Boolean).join(' · ');
       caption.hidden = !caption.textContent;
-      const movable = (node.field && !attribute) || node.cluster != null;
+      const movable = node.field || node.cluster != null;
       const description = [node.description, node.changeLabel].filter(Boolean).join(' · ');
       if (attribute) button.removeAttribute('title');
       else button.title = description + (movable ? ' · 拖动或按方向键移动' : '');
@@ -141,6 +141,15 @@ export function mountStarLayer(layer, reducedMotion, signal) {
   }
   return {snapshot, draw, setPaused(value) { paused = value; syncOrbits(); },
     setGrabbing(value) { grabbing = value; syncOrbits(); },
+    reposition(nodes) {
+      for (const {key, x, y} of nodes) {
+        const record = records.get(key);
+        if (!record) continue;
+        record.motion?.cancel();
+        record.button.style.left = x + 'px';
+        record.button.style.top = y + 'px';
+      }
+    },
     moveCluster(id, dx, dy) { clusters.get(id).style.translate = dx + 'px ' + dy + 'px'; },
     stopFlight(index) {
       const record = records.get('t:' + index);

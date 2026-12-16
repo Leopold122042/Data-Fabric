@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {galaxyLayout, renderGalaxy} from './static/report/galaxy-map.js';
+import {galaxyLayout, pinAt, renderGalaxy} from './static/report/galaxy-map.js';
 
 function entity(index, count) {
   return {index, id: 't' + index, display: 'Table ' + index,
@@ -71,5 +71,41 @@ test('all fields lie on one circle per table and have separate hit targets insid
         assert.ok(Math.hypot(x - other.x, y - other.y) >= 28);
       }
     });
+  }
+});
+
+test('moving a table translates only its own circle and updates the connecting curves', () => {
+  const initial = render();
+  const group = initial.groups[0];
+  const pin = pinAt(group, null, group.x + 42, group.y + 10, initial);
+  const moved = render({pins: new Map([[group.table.id, pin]])});
+  for (const [i, point] of moved.groups[0].fields.entries()) {
+    assert.ok(Math.abs(point.x - group.fields[i].x - 42) < 1e-6);
+    assert.ok(Math.abs(point.y - group.fields[i].y - 10) < 1e-6);
+  }
+  assert.equal(moved.groups[1].x, initial.groups[1].x);
+  assert.notEqual(moved.curves[0](), initial.curves[0]());
+  const original = moved.curves[0]();
+  moved.groups[0].drift = {x: -4, y: 6};
+  assert.notEqual(moved.curves[0](), original);
+  moved.groups[0].drift = null;
+  assert.equal(moved.curves[0](), original);
+});
+
+test('a dragged field keeps its angle on resize and displaces an occupied spot without overlap', () => {
+  const initial = render();
+  const group = initial.groups[0];
+  const [field, destination] = group.fields;
+  const angle = Math.atan2(destination.y - group.y, destination.x - group.x);
+  const pin = pinAt(group, field, destination.x, destination.y, initial);
+  const pins = new Map([[group.table.id, pin]]);
+  for (const width of [320, 900, 1500]) {
+    const {groups: [after]} = render({pins, width});
+    const moved = after.fields[0];
+    assert.ok(Math.abs(moved.x - after.x - Math.cos(angle) * after.radius) < 1e-6);
+    assert.ok(Math.abs(moved.y - after.y - Math.sin(angle) * after.radius) < 1e-6);
+    for (const other of after.fields.slice(1)) {
+      assert.ok(Math.hypot(moved.x - other.x, moved.y - other.y) >= 28 - 1e-6);
+    }
   }
 });

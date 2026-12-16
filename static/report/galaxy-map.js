@@ -1,6 +1,7 @@
 // Positions depend on the visible catalog, never on data rows. Keep indices
 // local to a table: different sources can use the same field identifier.
 const tau = Math.PI * 2;
+const origin = {x: 0, y: 0};
 const fieldKey = (table, field) => JSON.stringify([table.id, field.id]);
 const registered = link => link.kind === 'confirmed' || link.kind === 'reference';
 export const acceptsRelation = (link, filter) =>
@@ -90,7 +91,49 @@ function positionFields(group) {
   for (const field of fields) if (!field.partners.size) Object.assign(field, slots.pop());
 }
 
-export function galaxyLayout(tables, relations, width, minHeight) {
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+
+// Keep manual offsets relative to the automatic layout. Polar coordinates
+// retain the radius even if the inspector or the viewport changes size.
+export function pinAt(group, field, x, y, layout, previous) {
+  if (!field) {
+    const margin = group.radius + 21;
+    return {...previous,
+      dx: (clamp(x, margin, layout.width - margin) - group.baseX) / layout.width,
+      dy: (clamp(y, margin, layout.height - margin) - group.baseY) / layout.height};
+  }
+  const angles = new Map(previous?.angles);
+  angles.delete(field.field.id);
+  angles.set(field.field.id, Math.atan2(y - group.y, x - group.x));
+  return {...previous, angles};
+}
+
+function applyPin(group, pin, size) {
+  group.baseX = group.x;
+  group.baseY = group.y;
+  if (!pin) return;
+  const {fields, radius} = group;
+  const margin = radius + 21;
+  group.x = clamp(group.x + (pin.dx || 0) * size.width, margin, size.width - margin);
+  group.y = clamp(group.y + (pin.dy || 0) * size.height, margin, size.height - margin);
+  // Start at the last grabbed field and leave a full hit target between
+  // neighbours, nudging only those that would otherwise overlap.
+  const [grabbed, anchor = 0] = Array.from(pin.angles || []).at(-1) || [];
+  const gap = 2 * Math.asin(14 / radius);
+  const positions = fields.map(node => {
+    const angle = pin.angles?.get(node.field.id) ?? Math.atan2(node.y - group.baseY, node.x - group.baseX);
+    return {node, delta: (angle - anchor + tau) % tau};
+  }).sort((a, b) => a.delta - b.delta ||
+    Number(b.node.field.id === grabbed) - Number(a.node.field.id === grabbed));
+  let last = -gap;
+  positions.forEach(({node, delta}, i) => {
+    last = pin.angles?.size ? clamp(delta, last + gap, tau - (fields.length - i) * gap) : delta;
+    node.x = group.x + radius * Math.cos(anchor + last);
+    node.y = group.y + radius * Math.sin(anchor + last);
+  });
+}
+
+export function galaxyLayout(tables, relations, width, minHeight, pins) {
   const nodes = new Map();
   const groups = tables.map(table => {
     const group = {table, partners: new Set(), degree: 0};
@@ -117,6 +160,7 @@ export function galaxyLayout(tables, relations, width, minHeight) {
   }
   const size = positionTables(groups, width, minHeight);
   for (const group of groups) positionFields(group);
+  for (const group of groups) applyPin(group, pins?.get(group.table.id), size);
   return {...size, groups, nodes, links};
 }
 
@@ -124,7 +168,7 @@ export function galaxyLayout(tables, relations, width, minHeight) {
 // curving around the other fields at either end before drawing the link.
 function curve(a, b) {
   const length = distance(a, b);
-  if (!length) return '';
+  if (!length) return () => '';
   const dx = (b.x - a.x) / length, dy = (b.y - a.y) / length;
   const bend = Math.min(46, length * .13);
   const offsets = [bend, -bend, 0, 2 * bend, -2 * bend];
@@ -144,22 +188,27 @@ function curve(a, b) {
   }
   const offset = offsets[cost.indexOf(Math.min(...cost))];
   const cx = (a.x + b.x) / 2 - dy * offset, cy = (a.y + b.y) / 2 + dx * offset;
-  return `M${a.x} ${a.y} Q${cx} ${cy} ${b.x} ${b.y}`;
+  // Keep the chosen bend stable while table groups drift.
+  return () => {
+    const from = a.group?.drift || origin, to = b.group?.drift || origin;
+    return `M${a.x + from.x} ${a.y + from.y} Q${cx + (from.x + to.x) / 2} ${cy + (from.y + to.y) / 2} ${b.x + to.x} ${b.y + to.y}`;
+  };
 }
 
 // A multi-member relation is one group, not a set of confirmed pairwise joins.
-function paths({members, link}, active, labels, relationLabels) {
+function paths({members, link}, active, labels, relationLabels, curves) {
   const hub = members.length > 2 ? mean(members) : null;
   const pairs = hub ? members.map(p => [p, hub]) : [members];
   const segments = pairs.map(([a, b]) => curve(a, b));
-  const path = segments.join(' ');
+  const path = () => segments.map(segment => segment()).join(' ');
+  curves.push(path);
   if (active) labels.push({text: relationLabels[link.kind] || link.kind, hub});
   const kind = registered(link) ? 'kg-link-registered' : 'kg-link-candidate';
-  return `<path class="${kind}${active ? ' is-active' : ''}" d="${path}"/>`;
+  return `<path class="${kind}${active ? ' is-active' : ''}" d="${path()}"/>`;
 }
 
-export function renderGalaxy({tables, relations, width, minHeight, pick, filter, term, esc, relationLabels}) {
-  const {height, width: canvasWidth, groups, nodes, links} = galaxyLayout(tables, relations, width, minHeight);
+export function renderGalaxy({tables, relations, width, minHeight, pick, filter, term, esc, relationLabels, pins}) {
+  const {height, width: canvasWidth, groups, nodes, links} = galaxyLayout(tables, relations, width, minHeight, pins);
   const selected = pick && nodes.get(JSON.stringify([pick.tableId, pick.fieldId]));
   const accepts = link => acceptsRelation(link, filter);
   const visible = links.filter(({link}) => accepts(link));
@@ -187,11 +236,11 @@ export function renderGalaxy({tables, relations, width, minHeight, pick, filter,
     spokes.push('</g>');
     if (center.lit) found = true;
   }
-  const labels = [];
+  const labels = [], curves = [];
   const pathsMarkup = spokes.join('') + visible.map(edge =>
-    paths(edge, active.has(edge.link), labels, relationLabels)).join('');
+    paths(edge, active.has(edge.link), labels, relationLabels, curves)).join('');
   const details = selected ? fieldDetails(selected, active, esc, relationLabels) : '';
-  return {width: canvasWidth, height, groups, stars, pathsMarkup, labels, details, target: selected, noMatch: term && !found,
+  return {width: canvasWidth, height, groups, stars, pathsMarkup, labels, curves, details, target: selected, noMatch: term && !found,
     count: `${groups.length} 张逻辑表 · ${nodes.size} 个字段 · ${visible.length} 组关联`};
 }
 

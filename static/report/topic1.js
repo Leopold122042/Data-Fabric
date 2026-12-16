@@ -1,8 +1,9 @@
-import {acceptsRelation, renderGalaxy} from './galaxy-map.js?v=3';
+import {acceptsRelation, renderGalaxy} from './galaxy-map.js?v=4';
+import {clusterKey, mountGalaxyMotion} from './galaxy-motion.js?v=1';
 import {overviewLayout} from './topic1-layout.js?v=0.1.57';
 import {mountGalaxySky} from './galaxy-sky.js?v=0.1.90';
 import {fieldLayout, bindFieldDrag} from './field-constellation.js?v=0.1.146-arc1';
-import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.146-er3';
+import {mountStarLayer, mountEdgeLayer} from './atlas-stars.js?v=0.1.146-er4';
 import {mountOverviewDrag} from './overview-drag.js?v=0.1.57';
 import {watchFieldChanges} from '/static/shared/field-change-updates.js?v=1';
 
@@ -79,7 +80,7 @@ export async function renderKnowledgeGraph(host) {
     const catalog = await readGraphJSON('/api/portal/catalog?include_relations=true', load.signal);
     if (load.signal.aborted) return false;
     const session = {controller: new AbortController(), lingzhi: host.dataset.sky === 'lingzhi', view: previous?.readView?.(),
-      pins: previous?.pins || {fields: new Map(), groups: new Map(), tables: new Map()}};
+      pins: previous?.pins || {galaxies: new Map(), fields: new Map(), groups: new Map(), tables: new Map()}};
     const catalogTables = catalog.tables || [];
     const maxFields = catalogTables.reduce((max, table) => Math.max(max, table.fields.length), 1);
     const tables = catalogTables.map(table => {
@@ -101,6 +102,16 @@ export async function renderKnowledgeGraph(host) {
     }
     const liveGroups = new Set(tables.map(table => table.galaxy.id));
     for (const id of session.pins.groups.keys()) if (!liveGroups.has(id)) session.pins.groups.delete(id);
+    for (const [id, pins] of session.pins.galaxies) {
+      if (!liveGroups.has(id)) session.pins.galaxies.delete(id);
+      for (const [tableId, pin] of pins) {
+        const table = tableMap.get(tableId);
+        if (table?.galaxy.id !== id) pins.delete(tableId);
+        else if (pin.angles) for (const key of pin.angles.keys()) {
+          if (!table.fieldsById.has(key)) pin.angles.delete(key);
+        }
+      }
+    }
     const relations = (catalog.relations || []).map(relation => ({
       ...relation,
       members: relation.members.flatMap(member => {
@@ -240,8 +251,10 @@ function mountGraph(host, session, tables, relations, changes = []) {
   }
   const resetButton = panel.querySelector('[data-reset-layout]');
   const overview = mountOverviewDrag(atlas, signal, stars, sky, session.pins, () => draw(false), updateReset);
+  const galaxyMotion = session.lingzhi
+    ? mountGalaxyMotion(atlas, stars, signal, reducedMotion, () => draw(false)) : null;
   function updateReset() {
-    resetButton.hidden = state.mode === 'galaxy' ? true :
+    resetButton.hidden = state.mode === 'galaxy' ? !session.pins.galaxies.get(state.galaxyId)?.size :
       state.mode === 'focus' ? !positions.has(state.table?.id) : !overview.hasPins();
   }
   const drag = bindFieldDrag(atlas, signal, positions, (index, point) => {
@@ -359,6 +372,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
     // Cancel a gesture against the old geometry before replacing any paths.
     drag.setLayout(null, null);
     overview.clearScene();
+    galaxyMotion?.clear();
     panel.classList.toggle('kg-is-focus', focus);
     panel.classList.toggle('kg-is-galaxy', !!galaxy);
     if (session.lingzhi) {
@@ -397,12 +411,15 @@ function mountGraph(host, session, tables, relations, changes = []) {
     lastHeight = viewportHeight();
     const minHeight = Math.max(380, Math.round(lastHeight - top - 76));
     const matched = tables.filter(t => (!source || source === t.source) && (!term || searchable.get(t.id).includes(term)));
-    let nodes = [], skies = [], height, caption, countText, legend, origin;
+    let nodes = [], skies = [], height, caption, countText, legend, origin, prepareMotion;
     const sceneId = focus ? 'table:' + table.id : state.mode;
     const sceneChanged = lastScene !== sceneId;
     if (galaxy) {
-      const map = renderGalaxy({tables: galaxy, relations, width, minHeight, pick: state.pick,
-        filter: state.filter, term, esc, relationLabels});
+      if (!session.pins.galaxies.has(state.galaxyId)) session.pins.galaxies.set(state.galaxyId, new Map());
+      const pins = session.pins.galaxies.get(state.galaxyId);
+      const build = () => renderGalaxy({tables: galaxy, relations, width, minHeight, pick: state.pick,
+        filter: state.filter, term, esc, relationLabels, pins});
+      const map = build();
       height = map.height;
       atlas.style.minWidth = map.width + 'px';
       if (sceneChanged && map.width > width) scene.scrollLeft = (map.width - width) / 2;
@@ -410,19 +427,26 @@ function mountGraph(host, session, tables, relations, changes = []) {
       atlas.style.setProperty('--kg-hue', galaxy[0].galaxy.hue);
       nodes = map.stars.map(star => {
         const muted = highlighting && !star.lit;
-        if (star.field) return {...star, hue: starHue(star.grade, galaxy[0].galaxy), muted};
+        if (star.field) return {...star, cluster: clusterKey(star.attributeOf), hue: starHue(star.grade, galaxy[0].galaxy), muted};
         const {table, x, y, width} = star;
-        return {...tableStar(table, {x, y}, width), label: table.display, muted};
+        return {...tableStar(table, {x, y}, width), label: table.display, cluster: clusterKey(table.index), muted};
       });
       caption = map.noMatch ? '<p class="kg-no-matches">未找到匹配的表或字段</p>' : '';
       countText = map.count;
-      legend = '<span><i class="er-field-key"></i>点击星点查看字段</span><span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>';
+      legend = '<span><i class="er-field-key"></i>点击星点查看字段，拖动调整位置</span><span><i></i>已确认或已登记</span><span><i class="kg-candidate-key"></i>候选关联</span>';
       if (aside.innerHTML !== map.details) aside.innerHTML = map.details;
       lastInspector = null;
       delete aside.dataset.table;
       edges.drawGalaxy(map, highlighting);
       target.hidden = !map.target;
       if (map.target) placeTarget(map.target);
+      prepareMotion = () => galaxyMotion.prepare(map, pins, highlighting, () => {
+        const next = build();
+        stars.reposition(next.stars);
+        edges.drawGalaxy(next, highlighting);
+        if (next.target) placeTarget(next.target);
+        return next;
+      });
     } else if (!focus) {
       const groups = new Map();
       for (const item of matched) {
@@ -553,6 +577,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
     if ((focus || galaxy) && motion) svg.animate([{opacity: .1}, {opacity: 1}], {duration: sceneChanged ? 490 : 230});
     sky.setScene(session.lingzhi && focus ? {width: 0, height: 0, galaxies: []} : {width, height, galaxies: skies});
     stars.draw(nodes, previous, origin, motion);
+    prepareMotion?.();
     panel.querySelector('.kg-counts').textContent = countText;
     panel.querySelector('.kg-legend').innerHTML = legend + (nodes.some(node => node.changeLabel)
       ? '<span><i class="kg-change-key"></i>24 小时内发现表或字段变化</span>' : '');
@@ -585,6 +610,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
     const data = button.dataset;
     if (button === resetButton) {
       if (state.mode === 'focus') positions.delete(state.table.id);
+      else if (state.mode === 'galaxy') session.pins.galaxies.delete(state.galaxyId);
       else overview.reset();
       draw();
       return;
@@ -594,6 +620,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
       panel.classList.toggle('kg-paused', state.paused);
       sky.setPaused(state.paused);
       stars.setPaused(state.paused);
+      galaxyMotion?.setPaused(state.paused);
       motionButton.setAttribute('aria-pressed', String(state.paused));
       motionButton.title = state.paused ? '继续星图动效' : '暂停星图动效';
       motionButton.setAttribute('aria-label', motionButton.title);
@@ -611,7 +638,18 @@ function mountGraph(host, session, tables, relations, changes = []) {
       panel.querySelector('[data-graph-back]').focus({preventScroll: true});
       return;
     }
-    if (state.mode === 'galaxy' && data.tableIndex != null) return;
+    if (state.mode === 'galaxy' && data.tableIndex != null) {
+      if (!state.paused && !reducedMotion.matches) {
+        const ring = target.cloneNode();
+        ring.hidden = false;
+        ring.style.left = ring.style.top = '50%';
+        button.querySelector('.kg-marker').append(ring);
+        const pulse = ring.animate([{scale: .65, opacity: 0}, {scale: 1, opacity: 1, offset: .32},
+          {scale: 1.45, opacity: 0}], {duration: 490, easing: 'ease-out'});
+        pulse.finished.then(() => ring.remove(), () => ring.remove());
+      }
+      return;
+    }
     if (data.erField != null || data.erClose != null) {
       const previousPick = atlas.querySelector('[data-er-field][aria-pressed="true"]')?.dataset;
       const owner = tables[Number(data.erTable)];
