@@ -1,3 +1,4 @@
+import {mountSuggestions} from './recommendations.js?v=0.2.1';
 import {insightHTML} from './insight.js?v=135';
 import {arrangeTools} from './processing.js?v=0.1.146';
 import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=137';
@@ -219,11 +220,12 @@ function skillReturnLink(trial,skillId,flowId){
 function ask(initial='',initialService='',datasetDraft={}){
  const enabled=allowed('demand.create'),generation=routeGeneration;
  voiceInput?.dispose();
- const candidate=datasetDraft.candidate;
+ const recommendation=datasetDraft.candidate?.mode==='recommendation'?datasetDraft.candidate:null;
+ const candidate=recommendation?null:datasetDraft.candidate;
  const skill=datasetDraft.skill,skillTrial=datasetDraft.skillTrial===true;
  const voiceControls=enabled?`<button class="button small voice-button" id="voice-input" type="button" data-press-feedback aria-pressed="false" aria-describedby="voice-status" title="使用浏览器识别语音">${icon('mic')}<span class="qj-hover-label">语音输入</span></button>
   <button class="voice-dictation" id="voice-dictation" type="button" data-press-feedback><span class="qj-hover-label">系统听写</span></button>`:'';
- $('#main').innerHTML=heading('自然语言查询')+`<div class="ask-workspace${candidate?' candidate-composer':''}">
+ $('#main').innerHTML=heading('自然语言查询')+`<div class="ask-workspace${candidate||recommendation?' candidate-composer':''}">
   <form id="ask-form" class="composer">
    ${skill?`<div class="selected-skill"><strong>${skillTrial?'试运行草稿':'技能'} · ${esc(skill.name)}</strong>
     ${skillReturnLink(skillTrial,skill.id)}</div>`:''}
@@ -233,6 +235,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <a href="/user/services">返回可用服务</a></div>`:''}
    <label class="ask-question-label" for="question">你想从数据中了解什么？</label>
    <textarea id="question" maxlength="4000" placeholder="${defaultQuestionPlaceholder}" required ${enabled?'aria-describedby="query-service-hint query-service-status"':'disabled'}>${esc(initial)}</textarea>
+   ${recommendation&&enabled?'<div id="question-suggestions"></div>':''}
    <div id="template-options" hidden></div>
    <div class="composer-options">
     <div class="ai-model-picker" id="ask-model-picker"><label for="ai-provider">AI 接口</label><select id="ai-provider" aria-describedby="ai-provider-status" disabled><option>正在读取可用接口…</option></select><small id="ai-provider-status" hidden></small></div>
@@ -251,11 +254,12 @@ function ask(initial='',initialService='',datasetDraft={}){
     <div id="voice-candidate-list" class="voice-candidate-list"></div>
    </details></div>`:''}
   </form>
-  ${candidate?'':`<aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}</aside>`}<div id="ask-error" role="alert"></div></div>`;
+  ${candidate||recommendation?'':`<aside class="examples" aria-labelledby="examples-title"><h2 id="examples-title">示例问题</h2>${['查询唐军的性别和就诊科室','统计普通感冒患者人数','在 OpenAlex 查 5 篇糖尿病论文，再看第一篇的作者和机构'].map(x=>`<button class="example" type="button" data-press-feedback ${enabled?'':'disabled'}><span class="qj-hover-label">${esc(x)}</span></button>`).join('')}</aside>`}<div id="ask-error" role="alert"></div></div>`;
  voiceInput=enabled?mountVoiceInput($('#ask-form')):null;
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
  const parameterFields=$('#dataset-parameters'),providerSelect=$('#ai-provider'),submit=$('#ask-submit');
+ if(recommendation&&enabled)mountSuggestions($('#question-suggestions'),question,recommendation.suggestions);
  const editor=mountTemplateOptions(question,$('#template-options'));
  let candidateDraft=datasetDraft.candidate?.editor_options||candidate?.composer?.initial_values;
  let candidateManual=Boolean(datasetDraft.candidate?.manual);
@@ -846,7 +850,7 @@ function renderFlow(){
   if(retrying&&f.candidate_query){
    host.innerHTML=errorBox(f.query_error||'查询执行失败。')+'<div class="actions">'+
     (f.candidate_query.fixed?'<a class="button primary" href="/user/services">返回可用服务</a>'
-     :'<button id="candidate-revise" class="button primary">补充后查询</button>')+'</div>';
+     :'<button id="candidate-revise" class="button primary">编辑问题</button>')+'</div>';
    if($('#candidate-revise'))$('#candidate-revise').onclick=()=>reviseAsk(f);
    return;
   }
@@ -1777,6 +1781,10 @@ async function renderRoute(askDraft){
     skill=skillTrial?item?.draft:item;
     if(skillTrial&&!skill)throw Error('当前没有可试运行的草稿，请从技能维护页重新选择。');
     if(!skill)throw Error('所选技能已不可用，请返回技能列表重新选择。');
+   }
+   if(candidate?.mode==='recommendation'){
+    ask(askDraft?.text??candidate.text,'',{candidate});
+    return;
    }
    ask(askDraft?.text??candidate?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',
     {...askDraft,candidate:candidate?{...candidate,...(askDraft?.candidate||{})}:undefined,

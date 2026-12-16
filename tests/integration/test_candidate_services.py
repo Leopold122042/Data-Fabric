@@ -24,10 +24,12 @@ class CandidateServicesTest(unittest.TestCase):
     tearDown = test_portal.PortalTest.tearDown
     post = test_portal.PortalTest.post
 
-    def propose(self, intent, *, distribution=None, gap='', name='观测分布'):
+    def propose(self, intent, *, distribution=None, gap='', name='观测分布', example=None):
         proposal = {'name': name, 'description': name, 'reason': '使用已登记的观测记录。',
                     'tables': ['observations'], 'fields': ['observations.cohort', 'observations.value'],
                     'operation': 'query', 'intent': intent, 'steps': [], 'gap': gap, 'distribution': distribution}
+        if example:
+            proposal.update(operation='recommendation',description=example)
         worker = self.runtime.service_discovery
         snapshot = DiscoveryCatalog(self.runtime)
         scope = {oid for oid, table in snapshot.tables.items() if table['name'] == 'observations'}
@@ -214,11 +216,11 @@ class CandidateServicesTest(unittest.TestCase):
     def test_distribution_must_match_real_grouping_and_metrics(self):
         scalar = self.propose(self.intent('count', []))
         self.assertEqual(scalar['status'], 'needs_context')
-        self.assertIn('分组字段', scalar['gap'])
+        self.assertEqual(scalar['mode'], 'recommendation')
         intent = self.intent('analysis', [], analysis={'groups': ['observations.cohort'], 'measures': []})
         mismatched = self.propose(intent, distribution={'groups': ['observations.value'], 'metrics': ['count']})
         self.assertEqual(mismatched['status'], 'needs_context')
-        self.assertIn('与执行方案不一致', mismatched['gap'])
+        self.assertFalse(mismatched['plan'])
         self.assertFalse(self.e.store.list('job'))
 
     def test_module_distribution_validates_the_returned_columns(self):
@@ -236,7 +238,7 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(checked['output_columns'], step['outputs'])
         self.assertEqual(checked['groups'], [tool['column_labels']['publication_year']])
 
-    def test_draft_keeps_real_conditions_and_allows_changes_before_submission(self):
+    def test_recommendation_has_no_hidden_filters_or_bound_outputs(self):
         conditions = [{'field': 'observations.cohort', 'op': '=', 'value': 'A'},
                       {'field': 'observations.value', 'op': '>=', 'value': '【输入数值】'}]
         intent = self.intent('records', conditions, outputs=['observations.cohort'])
@@ -244,21 +246,24 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(card['status'], 'needs_context')
         draft = self.client.get(f"{BASE}/{card['id']}/draft", params={'expected_version': card['version']},
                                 headers=PLATFORM).json()
-        self.assertEqual(draft['outputs'], ['observations.cohort'])
-        self.assertIn('已知筛选条件：observations.cohort = A', draft['text'])
-        self.assertNotIn('【输入数值】', draft['text'])
-        text = draft['text'].replace('输出字段：observations.cohort', '输出字段：observations.value')
-        text += '\nobservations.value >= 2'
-        intent = self.intent('records', [conditions[0], {**conditions[1], 'value': 2}],
+        self.assertEqual(draft['mode'],'recommendation')
+        self.assertNotIn('composer',draft)
+        self.assertNotIn('outputs',draft)
+        self.assertNotIn('observations.',draft['text'])
+        self.assertTrue(draft['suggestions'])
+        text = '查询观测值不低于2的B组记录，只返回观测值'
+        intent = self.intent('records', [{**conditions[0],'value':'B'}, {**conditions[1], 'value': 2}],
                              outputs=['observations.value'])
-        with patch('management.intake.semantic_query.interpret', return_value=intent):
-            flow = self.post(QUERIES, {'text': text, 'candidate': {'id': card['id'], 'version': card['version']}})['flow']
-        self.assertEqual(flow['candidate_query']['id'], card['id'])
+        with patch('management.intake.semantic_query.interpret', return_value=intent) as model:
+            flow = self.post(QUERIES, {'text': text, 'candidate': {'id': card['id'], 'version': card['version'],
+                              'options':{'filters':conditions},'manual':True}})['flow']
+        self.assertEqual(model.call_args.args[0],text)
+        self.assertFalse(flow.get('candidate_query'))
         self.assertEqual(flow['state'], 'waiting_manual_spec_confirmation')
         flow = self.post(QUERIES+'/'+flow['id']+'/execute', {'confirmed': True, 'expected_version': flow['version']})['flow']
         result = self.result(flow)['result']
         self.assertEqual(result['columns'], ['value'])
-        self.assertCountEqual(result['rows'], [[2], [3]])
+        self.assertCountEqual(result['rows'], [[4]])
 
     def test_inline_candidate_keeps_scope_with_visualization_skill(self):
         import sqlite3
@@ -287,45 +292,63 @@ class CandidateServicesTest(unittest.TestCase):
         self.assertEqual(result['result']['rows'], [['A',5]])
         self.assertEqual(result['skill_report']['charts'][0]['bins'], [{'label':'A','count':5}])
 
-    def test_inline_options_complete_missing_filter_and_use_new_outputs(self):
-        intent = self.intent('records', [{'field':'observations.value','op':'>=','value':'【值】'}],
+    def test_legacy_recommendation_is_only_a_prompt_and_can_change_source(self):
+        from tests.integration.test_join_review import JoinReviewTest
+        JoinReviewTest.catalog_source(self,'environment','weather',
+            "CREATE TABLE weather(city TEXT, rain INT); INSERT INTO weather VALUES ('N',7);")
+        intent = self.intent('records',[{'field':'observations.value','op':'>=','value':'【值】'}],
                              outputs=['observations.cohort'])
         card = self.propose(intent, name='观测记录明细')
-        draft = self.client.get(f"{BASE}/{card['id']}/draft",
-                                params={'expected_version': card['version']},headers=PLATFORM).json()
-        options = draft['composer']['initial_values']
-        self.assertIsNone(options['filters'][0]['value'])
-        body = {'text':'观测记录明细','candidate':{'id':card['id'],'version':card['version'],'options':options}}
-        error = self.client.post(QUERIES,json=body,headers=PLATFORM)
-        self.assertEqual(error.status_code,422)
+        store=self.m.store
+        row=store.require('service_candidate',card['id'])
+        old={**row,'proposal':{**row['proposal'],'intent':intent,'operation':'query','gap':'缺少条件'}}
+        legacy=store.save('service_candidate',row['id'],old,row['version'])
+        draft=self.client.get(f"{BASE}/{row['id']}/draft",params={'expected_version':legacy['version']},
+                              headers=PLATFORM).json()
+        self.assertNotIn('composer',draft)
+        self.assertEqual(draft['mode'],'recommendation')
+        result=self.client.post(f"{BASE}/{row['id']}/run",headers=PLATFORM,
+                                json={'confirmed':True,'expected_version':legacy['version']})
+        self.assertEqual(result.status_code,409)
+        changed=self.intent('records',[{'field':'weather.city','op':'=','value':'N'}],
+                            entity='weather',outputs=['weather.rain'])
+        with patch('management.intake.semantic_query.interpret',return_value=changed) as model:
+            flow=self.post(QUERIES,{'text':'查询N市降雨量','candidate':
+                    {'id':row['id'],'version':legacy['version'],'options':{}}})['flow']
+        self.assertFalse(flow.get('candidate_query'))
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
         self.assertFalse(self.e.store.list('job'))
-        options['filters'][0]['value'] = 3
-        options['outputs'] = ['observations.value']
-        flow = self.post(QUERIES,body)['flow']
-        result = self.result(self.confirm(flow))['result']
-        self.assertEqual(result['columns'],['value'])
-        self.assertCountEqual(result['rows'],[[3],[4]])
+        self.assertIn('weather',str(model.call_args))
+        self.assertEqual(self.result(self.confirm(flow))['result']['rows'],[[7]])
 
-    def test_inline_accepts_empty_cleaning_and_preserves_declared_group(self):
-        import sqlite3
-        from contextlib import closing
-        with closing(sqlite3.connect(self.data/'his.db')) as db,db:
-            db.executemany("INSERT INTO observations VALUES ('A',?,'2026-01-05')",[(5,),(6,)])
-        intent = self.intent('analysis', [], limit=None, cleaning=None)
-        card = self.propose(intent, distribution={'groups':['observations.cohort'], 'metrics':['count','metric_1']})
-        self.assertEqual(card['status'],'needs_context')
-        self.assertIn('分组维度和计算量',card['gap'])
-        draft = self.client.get(f"{BASE}/{card['id']}/draft",params={'expected_version':card['version']},
-                                headers=PLATFORM).json()
-        options = draft['composer']['initial_values']
-        self.assertEqual(options['groups'],['observations.cohort'])
-        body = {'text':'观测分布','candidate':{'id':card['id'],'version':card['version'],'options':options}}
-        blocked = self.client.post(QUERIES,json=body,headers=PLATFORM)
-        self.assertEqual(blocked.status_code,422)
-        self.assertIn('统计指标',blocked.json()['error'])
-        options['metrics'] = ['sum|observations.value']
-        result = self.result(self.confirm(self.post(QUERIES,body)['flow']))['result']
-        self.assertCountEqual(result['rows'],[['A',5,17.0]])
+    def test_model_recommendation_is_editable_without_execution_plan(self):
+        example='不同观测组的测量值有什么变化？'
+        card=self.propose(None,name='观测变化',example=example)
+        self.assertEqual(card['mode'],'recommendation')
+        url=f"{BASE}/{card['id']}/draft"
+        draft=self.client.get(url,params={'expected_version':card['version']},headers=PLATFORM).json()
+        self.assertEqual(draft['text'],example)
+        self.assertEqual(set(draft),{'id','version','name','mode','text','suggestions'})
+        self.assertEqual(self.client.get(url,params={'expected_version':0},headers=PLATFORM).status_code,409)
+        self.assertFalse(self.e.store.list('job'))
+
+    def test_trend_recommendation_drops_predefined_sort_and_metrics(self):
+        intent=self.intent('analysis',[],order_by=[{'field':'observations.observed_at','direction':'asc'}],
+            analysis={'groups':['observations.observed_at'],'measures':[{'op':'avg','field':'observations.value'}]})
+        card=self.propose(intent,name='观测趋势分析')
+        self.assertEqual(card['mode'],'recommendation')
+        row=self.m.store.require('service_candidate',card['id'])
+        self.assertIsNone(row['proposal']['intent'])
+        self.assertFalse(row['plan'])
+        draft=self.client.get(f"{BASE}/{card['id']}/draft",params={'expected_version':card['version']},
+                              headers=PLATFORM).json()
+        self.assertNotIn('排序',draft['text'])
+        self.assertNotIn('composer',draft)
+        with patch('management.intake.semantic_query.interpret',return_value=self.intent('count',[])) as model:
+            flow=self.post(QUERIES,{'text':'改为统计观测记录数'})['flow']
+        self.assertTrue(model.called)
+        self.assertEqual(flow['state'],'waiting_manual_spec_confirmation')
+        self.assertFalse(self.e.store.list('job'))
 
     def test_existing_candidate_with_empty_options_is_rechecked(self):
         intent = self.intent('analysis', [], limit=None, cleaning=None,
@@ -355,17 +378,13 @@ class CandidateServicesTest(unittest.TestCase):
             repeat = self.client.get(BASE, headers=PLATFORM).json()['candidates']
         self.assertEqual(next(item for item in repeat if item['id'] == card['id'])['version'], card['version'])
         self.assertEqual(card['status'], 'needs_context')
-        self.assertIn('DOI', card['gap'])
+        self.assertIn('DOI',card['reason'])
         draft = self.client.get(f"{BASE}/{card['id']}/draft", params={'expected_version':card['version']},
                                 headers=PLATFORM).json()
-        options = draft['composer']['initial_values']
-        body = {'text':service_name,'candidate':{'id':card['id'],'version':card['version'],'options':options}}
-        error = self.client.post(QUERIES,json=body,headers=PLATFORM)
-        self.assertEqual(error.status_code,422)
+        self.assertEqual(draft['mode'],'recommendation')
+        self.assertNotIn('composer',draft)
+        self.assertNotIn('steps',draft)
         self.assertFalse(self.e.store.list('job'))
-        options.update({'step0:identifier':'W101','step0:outputs':['title']})
-        flow = self.post(QUERIES,body)['flow']
-        self.assertEqual(self.result(self.confirm(flow))['result']['rows'], [['Publication fixture']])
 
     def test_free_text_cannot_discard_a_selected_filter(self):
         selected = {'field':'observations.cohort','op':'=','value':'A'}

@@ -4,7 +4,7 @@ const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tabs={available:'可用服务',mine:'我的服务',skills:'技能',products:'数据产品',tasks:'我的任务'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
-const candidateStates={all:'全部',ready:'可查询',needs_context:'需补充',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
+const candidateStates={all:'全部',ready:'可查询',needs_context:'查询推荐',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
 let directory;
 let view='available';
 let personalState='owned';
@@ -114,9 +114,9 @@ function discoveryCard(item,canRun) {
   const plan=item.plan||{};
   const runnable=item.status==='ready',canComplete=item.status==='needs_context';
   const status=runnable?(item.sandbox_only&&!plan.metrics?.length?'受控分析':'可查询'):item.status==='restricted'?'需授权':candidateStates[item.status];
-  const queryLabel=canComplete?'补充后查询':'查询';
+  const queryLabel=canComplete?'编辑问题':'查询';
   const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
-  const detail=[
+  const detail=canComplete?[['推荐依据',item.reason],['参考来源',item.sources?.join('、')]]:[
     ['交付范围',item.grading_hint],
     ['数据来源',item.sources?.join('、')],
 
@@ -308,7 +308,7 @@ function renderCards(){
         .some(value=>normalize(value).includes(search)));
     const entries=common+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
     const empty=candidateState==='needs_context'&&!search
-      ?'当前账户暂无需要补充条件的服务。':'没有匹配的服务。';
+      ?'当前账户暂无查询推荐。':'没有匹配的服务。';
     host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{

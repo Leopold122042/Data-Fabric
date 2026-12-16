@@ -374,8 +374,8 @@ class SemanticQueryTest(PortalTest):
         self.assertEqual(len(cards),1)
         first=cards[0]
         self.assertEqual(first['status'],'needs_context')
-        self.assertIn('关联',first['gap'])
-        self.assertTrue(first['hints'])
+        self.assertEqual(first['mode'],'recommendation')
+        self.assertFalse(first['plan'])
         blocked=self.client.post(base+'/'+first['id']+'/preview',headers=headers,
                                  json={'expected_version':first['version']})
         self.assertEqual(blocked.status_code,409)

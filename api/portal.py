@@ -1143,6 +1143,7 @@ def create_router(runtime, identity):
                  for row in catalog_rows(store)
                  if row['meta']['table']+'.'+row['meta']['field'] not in hidden}
         for card in cards:
+            if card.get('mode')=='recommendation':continue
             candidate=store.require(discovery.CANDIDATE,card['id'])
             tables=[store.require('object',t) for t in candidate['table_ids']]
             used={(t['source_id'],t.get('table') or t['name']) for t in tables}
@@ -1153,7 +1154,7 @@ def create_router(runtime, identity):
         cards=[card for card in cards if not card.get('hidden')]
         if not can_prepare_custom_service(principal):
             for card in cards:
-                if card['status']=='ready':card.update(status='restricted',gap='当前账户不能创建查询。')
+                if card['status'] in ('ready','needs_context'):card.update(status='restricted',gap='当前账户不能创建查询。')
         cards.sort(key=lambda item:(item['status']!='ready',item['name']))
         return {**runtime.service_discovery.status(),'candidates':cards,
                 'can_manage':can_manage,
@@ -1189,8 +1190,10 @@ def create_router(runtime, identity):
         card=discovery.candidate_card(row,snapshot,allowed,tools)
         if not card:
             raise DomainError('当前账户无法使用这项候选服务或其中的模块',403)
-        if blocker:=candidate_output_blocker(card,principal):
+        if card.get('mode')!='recommendation' and (blocker:=candidate_output_blocker(card,principal)):
             raise DomainError(blocker,403)
+        if complete and card.get('mode')=='recommendation':
+            raise DomainError('这是一条查询推荐，请编辑问题后生成查询方案。',409)
         if card['status'] not in (('ready',) if complete else ('needs_context','ready')):
             raise DomainError(card['gap'] or '请补充查询条件后提交',503 if card['status']=='offline' else 409)
         return row, card, snapshot, tools
@@ -1204,6 +1207,9 @@ def create_router(runtime, identity):
     def discovered_service_draft(candidate_id:str,expected_version:int,request:Request):
         principal=user(request,'demand.create');require_action(principal,'demand.understand')
         row,card,snapshot,tools=checked_candidate(candidate_id,expected_version,principal)
+        if card.get('mode')=='recommendation':
+            from management.services.recommendations import draft
+            return draft(row,card,snapshot)
         proposal=row['proposal']
         intent=proposal.get('intent') or {}
         fields={field['ref']:field['label'] for oid in row['table_ids'] for field in snapshot.fields[oid]
@@ -1251,7 +1257,7 @@ def create_router(runtime, identity):
         from management.intake.assistant_services import save_flow, validate_proposal
 
         with runtime.execution.lock, store.atomic():
-            row,card,snapshot,tools=checked_candidate(candidate_id,version,principal,complete=options is None)
+            row,card,snapshot,tools=checked_candidate(candidate_id,version,principal,complete=True)
             proposal=row['proposal']
             if options is None:
                 intent,steps,unchanged=proposal['intent'],proposal['steps'],True
@@ -1385,24 +1391,28 @@ def create_router(runtime, identity):
                     or not re.fullmatch(r'CAND-[0-9a-f]{24}',binding['id'])):
                 raise DomainError('候选服务编号无效，请重新打开候选卡片')
             row,card,snapshot,scoped_tools=checked_candidate(binding['id'],binding.get('version'),principal)
-            candidate_options=binding.get('options')
-            manual_candidate=binding.get('manual',False)
-            if type(manual_candidate) is not bool or (candidate_options is not None and not isinstance(candidate_options,dict)):
-                raise DomainError('候选查询选项无效，请重新打开编辑。')
-            binding={key:card[key] for key in ('id','version','name')}
-            if candidate_options is not None and manual_candidate:
-                template=candidate_templates.build(row,card,snapshot,scoped_tools)
-                expected,steps,_=candidate_templates.configured(row,template,candidate_options,ready=card['status']=='ready')
-                binding.update(editor_options=candidate_options,manual=True)
-                if expected:
-                    binding['selection']={key:expected[key] for key in
-                                          ('entity','selection','outputs','filters','analysis') if key in expected}
-                else:
-                    from management.intake.assistant_services import validate_proposal
+            if card.get('mode')=='recommendation':
+                # Legacy clients may still submit a candidate envelope. Use only the visible text.
+                binding=scoped_tools=None
+            else:
+                candidate_options=binding.get('options')
+                manual_candidate=binding.get('manual',False)
+                if type(manual_candidate) is not bool or (candidate_options is not None and not isinstance(candidate_options,dict)):
+                    raise DomainError('候选查询选项无效，请重新打开编辑。')
+                binding={key:card[key] for key in ('id','version','name')}
+                if candidate_options is not None and manual_candidate:
+                    template=candidate_templates.build(row,card,snapshot,scoped_tools)
+                    expected,steps,_=candidate_templates.configured(row,template,candidate_options,ready=card['status']=='ready')
+                    binding.update(editor_options=candidate_options,manual=True)
+                    if expected:
+                        binding['selection']={key:expected[key] for key in
+                                              ('entity','selection','outputs','filters','analysis') if key in expected}
+                    else:
+                        from management.intake.assistant_services import validate_proposal
 
-                    binding['module_steps']=validate_proposal({'service_steps':steps},scoped_tools)
+                        binding['module_steps']=validate_proposal({'service_steps':steps},scoped_tools)
 
-            available=[table for table in available if table['id'] in row['table_ids']]
+                available=[table for table in available if table['id'] in row['table_ids']]
         dataset=body.get('dataset',False)
         if type(dataset) is not bool:
             raise DomainError('请选择是否返回完整查询结果')
