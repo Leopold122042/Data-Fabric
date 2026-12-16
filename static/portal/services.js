@@ -81,7 +81,6 @@ function commonServices(capabilities){
     return `<li class="common-service">
       <a class="common-service-link" href="/user?${esc(params.toString())}" aria-describedby="${id}">
         ${icon(glyph).outerHTML}<strong>${esc(service.name)}</strong>${icon('arrow').outerHTML}
-        <small class="common-preview" aria-hidden="true">${esc(service.description)}</small>
       </a>
       <button type="button" class="common-toggle" aria-expanded="false" aria-controls="${id}" aria-label="${esc(service.name)}说明"></button>
       <div class="common-info" id="${id}" hidden>${esc(service.description)}
@@ -181,9 +180,9 @@ function toggleCommonInfo(tile,open){
 }
 
 main.addEventListener('pointerover',event=>{
-  const tile=event.target.closest('.common-service');
-  if(tile&&event.pointerType==='mouse'&&!tile.contains(event.relatedTarget)&&!event.target.closest('.common-toggle')){
-    toggleCommonInfo(tile,true);
+  const link=event.target.closest('.common-service-link');
+  if(link&&event.pointerType==='mouse'&&!link.contains(event.relatedTarget)){
+    toggleCommonInfo(link.closest('.common-service'),true);
   }
 });
 for(const type of ['pointerout','focusout']){
