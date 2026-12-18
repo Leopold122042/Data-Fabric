@@ -28,7 +28,7 @@ export function permissionContext(job,catalog,index){
    }else{
     const names=op==='local_count'?Object.keys(table?.fields||{}):op==='local_forecast'?(catalog.forecast||['row_id','business_id','observed_at','diagnosis']):s.fields;
     keys=b.keys.length?b.keys:names.map(n=>table?.fields[n]?.id);
-    if(op==='read')actions=['view'];
+    if(op==='read')actions=b.protected||names.some(n=>table?.fields[n]?.access==='沙箱')?['compute','sandbox']:['view'];
     if(op==='local_forecast')actions.push('model');
     if(op==='local_dataset')actions.push('sandbox');
    }
@@ -37,7 +37,7 @@ export function permissionContext(job,catalog,index){
   roots.set(s.id,[...new Set(keys)]);
   if(op==='join')actions.push('join');
   if((catalog.models||['future','classify','predict','trend','cluster','pca','text_group','importance','split','optimize']).includes(op))actions.push('model');
-  if(s.deliver&&!b.visible&&!keys.some(k=>needs.get(k)?.has('view'))&&op!=='read')actions=[...actions,'summary'];
+  if(s.deliver&&!b.visible&&(!b.protected||b.released)&&!keys.some(k=>needs.get(k)?.has('view'))&&op!=='read')actions=[...actions,'summary'];
   if(b.blocked&&b.blocked!=='上游权限不足')notes.add(b.blocked);
   for(const k of keys){
    if(!needs.has(k))needs.set(k,new Set());
@@ -48,9 +48,9 @@ export function permissionContext(job,catalog,index){
 }
 // Only project when every consumer names its complete input. An empty
 // quality/report field list explicitly asks for the entire table.
-export function projectInputs(steps){
+export function projectInputs(steps,catalog){
  return steps.map(s=>{
-  if(s.op!=='read'||s.deliver||!s.fields?.length)return s;
+  if(s.op!=="read"||s.deliver||catalog?.tables[s.table]?.summary||!s.fields?.length)return s;
   const uses=steps.filter(t=>String(t.input)===String(s.id)||t.op==='join'&&String(t.right)===String(s.id));
   if(!uses.length||!uses.every(t=>['count','report','quality','select'].includes(t.op)&&t.fields?.length))return s;
   const wanted=new Set(uses.flatMap(t=>t.fields));
@@ -133,8 +133,9 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     ${['filter','math','first','future','optimize'].includes(s.op)?input('value',({first:'条数',future:'预测天数',optimize:'预算',math:'常数（单列时）'})[s.op]||'值'):''}
     ${s.op==='math'?input('name','新列名'):''}</div>
     ${t&&root&&!s.op.startsWith('product_')&&!['local_count','local_forecast'].includes(s.op)?`<div class="fr">${Object.entries(t.fields).map(([name,f])=>`<label><input type="checkbox" data-field="${esc(name)}" ${s.fields.includes(name)?'checked':''}> ${esc(f.label)} ${f.access==='明细'?'':' · '+esc(f.access)} ${f.label!==name?'('+esc(name)+')':''}</label>`).join('')}</div>`:''}
+    ${t?.summary&&s.op==='read'?'<p>可交付计数 · 按 '+esc(t.summary.dimensions.join('、'))+' 分组，按 '+esc(t.summary.subject)+' 核对最小主体数。</p>'+btn('summary','统计记录数',i)+btn('distinct','统计去重主体数',i):''}
     ${!root?`<label>输入字段（按顺序用逗号分隔）<input data-k="fields" value="${esc(s.fields.join(', '))}"></label>`:''}
-    <p>${esc(catalog.hints[s.op]||({join:'左表键、右表键。同名非关联列加 _右 后缀。',future:'日期列、数值列。按日均值预测。',sort:'填写排序列',math:'填写一列和常数，或两列',filter:'填写筛选列',read:'仅提取勾选字段'})[s.op])}</p>
+    <p>${esc(catalog.hints[s.op]||({distinct_count:'先填分组字段，最后一列填去重标识，空标识不计入。',join:'左表键、右表键。同名非关联列加 _右 后缀。',future:'日期列、数值列。按日均值预测。',sort:'填写排序列',math:'填写一列和常数，或两列',filter:'填写筛选列',read:'仅提取勾选字段'})[s.op])}</p>
     <label><input data-k="deliver" type="checkbox" ${s.deliver?'checked':''}> 交付这一步的结果</label></article>`
   }).join('')}
   <div class="fr">${btn('add','＋ 添加操作')}${btn('read','＋ 添加数据表')}</div>
@@ -143,7 +144,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
  }
  let signature='',checking=false;
  function needsCheck(j){
-  return j?.status==='pending'&&j.steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible);
+  return j?.status==='pending'&&j.steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released));
  }
  async function recheck(force=false){
   const current=job;
@@ -164,7 +165,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
    const next=JSON.stringify([resources.filter(r=>required.has(r.id)).map(r=>[r.id,r.rights]).sort(),grants.map(r=>r.id).sort()]);
    const signatureBefore=signature,changed=signature&&next!==signature;
    signature=next;
-   const projected=projectInputs(current.steps);
+   const projected=projectInputs(current.steps,catalog);
    const reduced=projected.some((s,i)=>s!==current.steps[i]);
    const approved=!signatureBefore&&grants.some(r=>r.updated_at>current.updated_at);
    if(!force&&!changed&&!reduced&&!approved)return;
@@ -183,17 +184,31 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
  const timer=setInterval(refresh,12000);
  window.addEventListener('focus',refresh);
  d.addEventListener('close',()=>{clearInterval(timer);window.removeEventListener('focus',refresh)},{once:true});
+ function protectedPanel(j,s,b,i,r){
+  const rule=b.contract,ready=r?.status==='done';
+  const choice=channel=>{
+   const item=j.grants?.filter(x=>x.key===s.id&&x.channel===channel).sort((a,b)=>b.updated_at.localeCompare(a.updated_at))[0];
+   const title=channel==='preview'?'查看':'下载';
+   if(item?.status==='已批准')return btn(channel,title+(channel==='preview'?'前 200 条':'完整结果'),i)+'<small>至 '+esc(new Date(item.expires).toLocaleString())+'</small>';
+   if(item?.status==='待审批')return '<small>'+title+'待审批</small>';
+   return (item?'<small>'+title+esc(item.status)+'</small>':'')+btn('apply-'+channel,'申请'+title,i);
+  };
+  return '<p>可继续加工，原始内容受保护。'+(rule?.dimensions?'安全分组为 '+esc(rule.dimensions.join('、'))+'，每组至少 '+b.minimum+' 个独立主体。':'本步骤未满足自动交付条件。')+'</p>'+
+   (s.op==='read'?'<details><summary>查看模拟样例 · 非真实记录</summary><div class="ft"><table><tr>'+s.fields.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr><tr>'+s.fields.map((x,n)=>'<td>示例值 '+(n+1)+'</td>').join('')+'</tr></table></div></details>':'')+
+   (ready?'<div class="fr">'+btn('continue','进一步分析',i)+'<small>修改方案并确认后将重新取数</small>'+(b.review?choice('preview')+(b.raw_export?choice('download'):'')+btn('reload','刷新审批状态',i):'<small>提供方未开放专项申请</small>')+'</div><div data-preview="'+i+'"></div>':'');
+ }
  function show(j){
   job=j;goal=j.goal;steps=j.steps;resume=j.status==='partial'?j.id:j.resume;
-  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible)?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div class="fr">${steps.map(s=>'<span class="tag">'+esc((s.deps.length?s.deps.join(' + ')+' → ':'')+s.id+' '+catalog.methods[s.op])+'</span>').join('')}</div>${steps.map((s,i)=>{
+  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released))?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div class="fr">${steps.map(s=>'<span class="tag">'+esc((s.deps.length?s.deps.join(' + ')+' → ':'')+s.id+' '+catalog.methods[s.op])+'</span>').join('')}</div>${steps.map((s,i)=>{
    const b=j.bindings[s.id],r=j.records[s.id],t=catalog.tables[s.table];
    const fields=catalog.roots.includes(s.op)&&s.op!=='read'?b.fields:s.fields.length?s.fields:b.fields;
-   return `<article><div class="fr"><strong>${esc(s.id)} · ${esc(catalog.methods[s.op])}</strong><span class="tag">${esc(b.location)}</span>${s.deliver?esc(!b.visible?'需申请查看':b.download?'可查看和下载':'仅查看'):''}</div>
+   return `<article><div class="fr"><strong>${esc(s.id)} · ${esc(catalog.methods[s.op])}</strong><span class="tag">${esc(b.location)}</span>${s.deliver?esc(b.protected&&!b.visible&&!b.released?'仅可计算':!b.visible?'需申请查看':b.download?'可查看和下载':'仅查看'):''}</div>
     <p>${esc(t?t.source+' / '+t.name:'来自步骤 '+s.deps.join('、'))} → ${esc(fields.join('、'))} ${esc([s.method,s.value,s.name].filter(Boolean).join(' '))}</p>
-    ${b.blocked?'<p>'+esc(s.op==='read'&&b.blocked.includes('缺少脱敏查看')?'当前读取字段缺少明细查看权限，请申请后刷新。':b.blocked)+'</p>'+btn('rights','查看与申请权限',i):s.deliver&&!b.visible?btn('rights','查看与申请权限',i):s.op.startsWith('product_')?'<p>'+esc(b.plans[0].table+' · '+b.plans[0].recipe)+'</p>':''}
-    ${r?.error?'<p>'+esc(r.error)+'</p>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms} ms</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
+    ${b.blocked?'<p>'+esc(s.op==='read'&&b.blocked.includes('缺少脱敏查看')?'当前读取字段缺少明细查看权限，请申请后刷新。':b.blocked)+'</p>'+btn('rights','查看与申请权限',i):s.deliver&&b.protected&&!b.visible&&!b.released?protectedPanel(j,s,b,i,r):s.deliver&&!b.visible?btn('rights','查看与申请权限',i):s.op.startsWith('product_')?'<p>'+esc(b.plans[0].table+' · '+b.plans[0].recipe)+'</p>':''}
+    ${b.protected&&b.released&&b.visible?'<small>使用已通过分组检查的数据 · 每组至少 '+b.minimum+' 个独立主体</small>':''}
+    ${r?.error?'<p>'+esc(r.error)+'</p>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
     ${r?.status==='done'&&s.deliver&&b.visible?`<div class="fr">${btn('preview','查看结果',i)}${b.download?btn('download','下载 CSV',i):''}</div><div data-preview="${i}"></div>`:''}</article>`
-  }).join('')}<div class="fr fp">${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?btn('execute','确认并执行','',true):j.status==='running'?'正在执行…':j.saved?'已保存全部结果 · 可在产品血缘中查看':j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
+  }).join('')}<div class="fr fp">${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?btn('execute','确认并执行','',true):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
  }
  box.oninput=e=>{
   const el=e.target;if(el.hasAttribute('data-goal'))goal=el.value;
@@ -221,13 +236,27 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
   if(a==='refresh')return recheck(true);
   if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=6');await m.permissions(permissionContext(job,catalog,el.dataset.i===''?undefined:i))})}
   busy(async()=>{
+   if(a==='reload')return show(await call('get',{id:job.id}));
+   if(a.startsWith('apply-')){
+    const purpose=prompt('请填写本次使用目的。仅申请当前步骤，查看与下载分别审批。');
+    if(!purpose?.trim())return;
+    await call('request',{id:job.id,key:steps[i].id,channel:a.slice(6),purpose});
+    return show(await call('get',{id:job.id}));
+   }
+   if(['summary','distinct','continue'].includes(a)){
+    const src=steps[i],rule=catalog.tables[src.table]?.summary;
+    let n=1;while(steps.some(s=>s.id===String(n)))n++;
+    if(a!=='continue')src.fields=[...new Set([...src.fields,rule.subject,...rule.dimensions])];
+    steps.push({id:String(n),op:a==='summary'?'count':a==='distinct'?'distinct_count':'quality',input:src.id,fields:a==='summary'?rule.dimensions:a==='distinct'?[...rule.dimensions,rule.subject]:[],deliver:true});
+    edit();box.querySelector('[data-step="'+(steps.length-1)+'"]').scrollIntoView({block:'center'});return
+   }
    if(a==='suggest'||a==='change')return propose(a==='change'?box.querySelector('[data-change]').value:'');
    if(a==='add'||a==='read'){
     let n=1;while(steps.some(s=>String(s.id)===String(n)))n++;
     steps.push({id:String(n),op:a==='read'||!steps.length?'read':'quality',input:steps.at(-1)?.id,fields:[],deliver:true})
    }else if(a==='remove')steps.splice(i,1);
    else if(a==='up'||a==='down'){const next=i+(a==='up'?-1:1);if(steps[next])[steps[i],steps[next]]=[steps[next],steps[i]]}
-   else if(a==='save'){signature='';show(await call('save',{goal,steps:projectInputs(steps),resume}));setTimeout(refresh,0);return}
+   else if(a==='save'){signature='';show(await call('save',{goal,steps:projectInputs(steps,catalog),resume}));setTimeout(refresh,0);return}
    else if(a==='persist'){
     await call('persist',{id:job.id});show({...job,saved:true});
    }else if(a==='execute'){
@@ -240,7 +269,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     if(a==='download'){const link=document.createElement('a');link.href=URL.createObjectURL(data);link.download='查询结果-'+key+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);return}
     const step=steps[i],x=data.columns.indexOf(step.fields[0]),y=data.columns.indexOf(step.fields[1]);
     const chart=step.op==='chart'?data.data.map(r=>'<div class="fr"><span>'+esc(r[x])+'</span><meter min="0" max="'+Math.max(1,...data.data.map(t=>Math.abs(Number(t[y]))))+'" value="'+Math.abs(Number(r[y]))+'"></meter>'+esc(r[y])+'</div>').join(''):'';
-    box.querySelector('[data-preview="'+i+'"]').innerHTML=chart+`<div class="ft"><table><thead><tr>${data.columns.map(c=>'<th>'+esc(c)+'</th>').join('')}</tr></thead><tbody>${data.data.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>${data.data.length?'':'没有符合条件的记录'}${offset?btn('preview','上一页',i).replace('<button','<button data-offset="'+(offset-100)+'"'):''}${offset+100<job.records[key].rows?btn('preview','下一页',i).replace('<button','<button data-offset="'+(offset+100)+'"'):''}`;return
+    box.querySelector('[data-preview="'+i+'"]').innerHTML=chart+`<div class="ft"><table><thead><tr>${data.columns.map(c=>'<th>'+esc(c)+'</th>').join('')}</tr></thead><tbody>${data.data.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>${data.data.length?'':job.bindings[key].protected?'当前没有能交付的分组，可能没有匹配记录或分组未达到要求。':'没有符合条件的记录'}${offset?btn('preview','上一页',i).replace('<button','<button data-offset="'+(offset-100)+'"'):''}${offset+100<job.records[key].rows&&(!job.bindings[key].protected||offset===0)||job.bindings[key].protected&&!job.bindings[key].visible&&offset===0&&data.data.length===100?btn('preview','下一页',i).replace('<button','<button data-offset="'+(offset+100)+'"'):''}`;return
    }
    edit()
   })

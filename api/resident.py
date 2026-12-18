@@ -136,16 +136,20 @@ def router(runtime,identity):
             result=evaluate(body['exercise'])
             store.save('resident_audit',new_id('AUD'),dict(status='exercise',case=body['exercise']),0,who['id'],'模拟数据评测')
             return reply(result)
+        from api import protected_access
+        from execution.protected import configure
+        if body.get('decision'):
+            return reply(protected_access.decide(runtime,who,body))
         resources=catalog(runtime,who,True)
         if 'key' in body:
             key=body['key']
             mode=body.get('mode')
             if not isinstance(key,str) or not isinstance(mode,str) or key not in resources or mode not in MODES:raise DomainError('资源或策略无效')
             with LOCK:
-                store.save(POLICY,key,dict(mode=mode,source=resources[key]['source']),body.get('version'),who['id'],'修改出库限制')
+                store.save(POLICY,key,dict(mode=mode,source=resources[key]['source'],**configure(body,resources[key],resources)),body.get('version'),who['id'],'修改出库限制')
             resources=catalog(runtime,who,True)
         audit=[dict(id=j['id'],owner=j['owner'],status=j['status'],plan=j['plan'],at=j['updated_at']) for j in store.list(JOB)]
-        return reply(dict(resources=resources,modes=MODES,audit=sorted(audit,key=lambda j:j['at'],reverse=True)[:50]))
+        return reply(dict(requests=protected_access.queue(store),resources=resources,modes=MODES,audit=sorted(audit,key=lambda j:j['at'],reverse=True)[:50]))
 
     @routes.post('/api/portal/resident/{action}')
     def handle(action:str,request:Request,body:dict):

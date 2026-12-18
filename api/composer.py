@@ -8,7 +8,7 @@ from fastapi.responses import Response
 from platform_core.access import require_action
 from platform_core.storage import DomainError,new_id
 from execution import composer as c
-from api import query_archive as archive
+from api import query_archive as archive, protected_access as access
 
 def propose(d,goal,previous,provider='ollama'):
     tables=list(d.tables)
@@ -17,6 +17,8 @@ def propose(d,goal,previous,provider='ollama'):
     prompt="""根据用户需求规划可执行步骤，只返回 JSON 对象。所有查询都返回步骤，无法确定时返回 {"question":"具体需要确认的问题"}。修改已有步骤时仅改用户要求部分，保留其余。不要增加用户没要求的日期、筛选或验收。
 返回 {"steps":[{"id":"1","op":"read","table":0,"fields":["字段原名"],"deliver":false},{"id":"2","op":"quality","input":"1","fields":[],"deliver":true}]}。
 read 选表编号和实际列。local_ 为源端计算，product_ 为已有产品，直接选对应表编号，不需要 input。其余操作用 input 引用前序 id；可分支，多成果分别设 deliver=true。join 还要 right 引用另一个步骤，fields 为左右键，method 为 inner 或 left。filter 用一个字段，method 取 = != > >= < <= contains，value 为比较值。sort 的 method 取 asc 或 desc。first 用 value 设置条数。math 两列或一列与常数 value，method 为 + - * /，name 为新列。future 选择日期和数值列，value 为用户指定天数，method 取 linear 或 mean。涉及排名先排序。按照操作说明填写字段。按类统计记录数直接 count(input=原始输入,fields=[分类列])，禁止先group再count导致每组仅1条。group仅用于分组求数值统计。quality和report允许指定字段子集。不同交付目标并列引用同一输入，禁止遗漏步骤。字段后的(源端)为权限提示，使用local_原地计算，字段名不含权限提示。普通明细也编排为read、filter、select。条件字段只用于筛选时，最后select用户要求的列。"""
+    prompt+=' 标有(沙箱)的字段用read读取，在受控环境继续加工。固定汇总规则的subject必须随分组字段一起读取，统计记录数用count仅按dimensions分组，统计独立主体数用distinct_count依次填dimensions和subject。直接引用read。不可擅自修改用户条件。'
+    prompt+=json.dumps({i:d.tables[t]['summary'] for i,t in enumerate(tables) if 'summary' in d.tables[t]},ensure_ascii=False)
     current=[]
     for s in previous:
         current.append({**s,'table':tables.index(s['table']) if s.get('table') in tables else None})
@@ -52,9 +54,9 @@ def fresh(rt,user):
     require_action(u,'delivery.read')
     return u
 
-def checked(rt,user,j,key):
-    d=c.Directory(rt,fresh(rt,user))
-    bindings={}
+def checked(rt,user,j,key,d=None,bindings=None):
+    if d is None:d=c.Directory(rt,fresh(rt,user))
+    if bindings is None:bindings={}
     def visit(k):
         if k in bindings:return bindings[k]
         s=next(x for x in j['steps'] if x['id']==k)
@@ -71,7 +73,15 @@ def checked(rt,user,j,key):
 def execute(rt,user,j):
     store=rt.management.store
     jid=j['id']
-    require_action(user,'demand.confirm')
+    # Confirming one's own protected calculation is separate from approving a demand.
+    outputs=[s for s in j['steps'] if s['deliver']]
+    guarded=outputs and all(j['bindings'][s['id']].get('protected') for s in outputs)
+    if guarded:
+        needed={s['id'] for s in outputs}
+        for step in reversed(j['steps']):
+            if step['id'] in needed:needed.update(step['deps'])
+        guarded=len(needed)==len(j['steps'])
+    require_action(user,'demand.sandbox' if guarded and j['owner']==user['id'] else 'demand.confirm')
     pending={s['id']:s for s in j['steps']}
     frames={}
     reused={}
@@ -97,11 +107,25 @@ def execute(rt,user,j):
             frame,record=reused[key]
             return frame,dict(record,reused=j['resume'])
         if s['deps']:
-            df=c.apply_step(s,[frames[k] for k in s['deps']])
+            inputs=[frames[k] for k in s['deps']]
+            if b.get('protected'):
+                df=c.protected.apply(s,inputs,b,lambda:checked(rt,user,j,key))
+            else:df=c.apply_step(s,inputs)
         else:df=c.fetch_frame(rt,user,s,b)
         if not df.columns.is_unique:raise DomainError('结果列重名，请调整输入列')
         rec=dict(id=key,columns=list(df.columns),rows=len(df),ms=round(1000*(time.monotonic()-start)),
                  lineage=c.lineage_for(s,df,[records[k] for k in s['deps']],b),status='done')
+        if b.get('protected'):
+            checked(rt,user,j,key)
+            from platform_core.safeguards import audit
+            audit(rt,user['id'],'受控计算完成',workflow=jid,step=key,operation=s['op'],sources=b['sources'],
+                  policies=b['policies'],visible=b['visible'],minimum=b['minimum'])
+            if not b['visible']:
+                rec.pop('rows',None)
+                rec.pop('ms',None)
+                if s['op']!='read':
+                    rec['columns']=[]
+                    rec['lineage']={'受控结果':s['deps']}
         return df,rec
     with ThreadPoolExecutor() as pool:
         while pending:
@@ -181,32 +205,52 @@ def handle(rt,user,action,b,reply):
         return reply(store.save(c.KIND,new_id('FLOW'),job,0,owner,'保存待确认方案'))
     j=store.require(c.KIND,b.get('id',''))
     if j['owner']!=owner:raise DomainError('无权查看此方案',403)
+    if action in ('request','grants'):
+        return reply(access.request(rt,user,j,b,action,checked))
     if action=='persist':return reply(archive.persist(rt,user,j,c.CACHE,checked))
     if action=='delete-saved':
         if b.get('confirmed') is not True:raise DomainError('请确认删除保存的结果')
+        with c.LOCK:c.CACHE.pop(j['id'],None)
         return reply(archive.remove(rt.execution.store,owner,j['id']))
     if action=='execute':
         if j['status']!='pending' or j['version']!=b.get('version') or b.get('confirmed') is not True:raise DomainError('请重新确认当前方案',409)
         execute(rt,user,j)
         j=store.require(c.KIND,j['id'])
+        if j['status'] in ('done','partial') and any(j['bindings'][s['id']].get('protected') and s['deliver'] and j['records'].get(s['id'],{}).get('status')=='done' for s in j['steps']):
+            archive.persist(rt,user,j,c.CACHE,checked)
     if action in ('get','execute'):
         d=c.Directory(rt,user)
+        verified={}
         for k,info in j['bindings'].items():
             if any('discover' not in d.scope.rights(user,x) for x in info['keys']) or 'deny' in d.modes(info['keys']):raise DomainError('方案目录权限已变化',403)
             if info.get('blocked'):continue
+            if info.get('protected'):
+                if j['status'] in ('done','partial'):
+                    try:checked(rt,user,j,k,d,verified)
+                    except DomainError:
+                        info.update(visible=False,download=False,review=False,blocked='策略或数据版本变化，请重新核对方案')
+                        j['records'].pop(k,None)
+                if not info.get('visible'):j['records'].get(k,{}).pop('rows',None)
+                continue
             rights=set.intersection(*(d.scope.rights(user,x) for x in info['keys']))
             if not info['visible'] or (not any(p.get('masked') for p in info['plans']) and 'view' not in rights and ('summary' not in rights or any(p.get('op')=='dataset' and 'location' not in p for p in info['plans']))):
                 info.update(visible=False,download=False)
                 j['records'].get(k,{}).pop('rows',None)
-        return reply(dict(j,saved=bool(archive.entries(rt.execution.store,owner,j['id']))))
+        return reply(dict(j,grants=access.mine(store,j),saved=bool(archive.entries(rt.execution.store,owner,j['id']))))
+    if action not in ('preview','download'):raise DomainError('未知交付操作')
     key=b.get('key')
     if not any(s['id']==key and s['deliver'] for s in j['steps']):raise DomainError('请选择交付项')
     binding=checked(rt,user,j,key)
-    if not binding['visible']:raise DomainError('请申请相应数据的查看权限',403)
+    special=binding.get('protected') and not binding['visible']
+    if special:access.authorize(rt,user,j,key,action,binding)
+    elif not binding['visible']:raise DomainError('请申请相应数据的查看权限',403)
     stamp,outputs=c.CACHE.get(j['id'],(0,{}))
-    df=outputs[key] if time.time()-stamp<=3600 and key in outputs else archive.read(rt.execution.store,owner,j['id'],key)
+    df=outputs[key] if time.time()-stamp<=3600 and key in outputs else archive.read(rt.execution.store,owner,j['id'],key,rt if binding.get('protected') else None)
+    if binding.get('protected'):
+        from platform_core.safeguards import audit
+        audit(rt,owner,'沙箱交付请求',workflow=j['id'],step=key,channel=action,special=special)
     if action=='download':
-        if not binding['download']:raise DomainError('没有此成果的下载权限',403)
+        if not special and not binding['download']:raise DomainError('没有此成果的下载权限',403)
         from csv import QUOTE_ALL
         def excel_text(v):
             return "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v
@@ -215,8 +259,11 @@ def handle(rt,user,action,b,reply):
         for col in export.columns:export[col]=export[col].map(excel_text)
         data=export.to_csv(index=False,quoting=QUOTE_ALL).encode('utf-8-sig')
         checked(rt,user,j,key)
+        if special:access.authorize(rt,user,j,key,action,binding,True)
         return Response(data,media_type='text/csv',headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="result.csv"'})
     offset=max(0,int(b.get('offset',0)))
+    if binding.get('protected') and offset>=200:raise DomainError('在线预览限前 200 条',403)
+    if special:access.authorize(rt,user,j,key,action,binding,True)
     checked(rt,user,j,key)
-    return reply(json.loads(df.iloc[offset:offset+100].to_json(orient='split',index=False,date_format='iso')))
+    return reply(json.loads(df.iloc[offset:min(200,offset+100) if binding.get('protected') else offset+100].to_json(orient='split',index=False,date_format='iso')))
 

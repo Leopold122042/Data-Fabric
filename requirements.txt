@@ -6,6 +6,9 @@ tzdata>=2024.1
 # Desktop edition: cloud directory and virtual table dependencies
 -r requirements-external.txt
 
+# Encrypted sandbox results
+cryptography>=42
+
 # Analysis worker
 pandas>=2.2,<4
 scipy>=1.11,<2

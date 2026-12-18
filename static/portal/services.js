@@ -346,7 +346,7 @@ function switchView(next,updateUrl=true){
     const host=document.createElement('div');panel.replaceChildren(host);
     const target=view;
     const flows=document.createElement('div');panel.prepend(flows);
-    import('./composer.js?v=6').then(m=>m.history(flows)).catch(()=>{});
+    import('./composer.js?v=7').then(m=>m.history(flows)).catch(()=>{});
     import('./weave.js?v=6').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }

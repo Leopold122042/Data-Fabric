@@ -1,6 +1,6 @@
 import {init,$,esc,message} from './ui.js?v=0.1.28';
 $('#safety-center').onclick=async()=>{const {openSafety}=await import('/static/shared/safeguards.js?v=0.2.2');await openSafety()};
-$('#source-policy').onclick=async()=>{const {launch}=await import('/static/shared/resident.js?v=1');launch(true)};
+$('#source-policy').onclick=async()=>{const {launch}=await import('/static/shared/resident.js?v=2');launch(true)};
 const desk=$('#desk'), dialog=$('#grade-dialog');
 const tabs={home:'总览',resources:'资源授权',accounts:'账号授权',requests:'权限审批',templates:'权限模板',rules:'授权记录',audit:'操作审计'};
 import {removed,erase} from '/static/shared/history.js';

@@ -12,6 +12,7 @@ from platform_core.access import require_action
 from platform_core.residency import POLICY,RESTRICTED
 from platform_core.safeguards import resident
 from management.catalog.service import source_removed,hidden_tables
+from execution import protected
 from execution import analysis_ops as ops,weave
 from execution import resident as source
 
@@ -19,7 +20,7 @@ BUILTINS={'his','lis','pacs','iot','emr'}
 KIND='editable_workflow'
 CACHE={}
 LOCK=threading.RLock()
-CUSTOM={'read':'选择数据','join':'关联两表','filter':'筛选','select':'选择输出列','sort':'排序','math':'四则运算','first':'取前 N 行','future':'多步趋势预测'}
+CUSTOM={'distinct_count':'分组去重计数','read':'选择数据','join':'关联两表','filter':'筛选','select':'选择输出列','sort':'排序','math':'四则运算','first':'取前 N 行','future':'多步趋势预测'}
 METHODS={**CUSTOM,**{k:v[0] for k,v in ops.OPS.items() if k not in ('compare','image')},
          **{'product_'+k:v[0] for k,v in weave.RECIPES.items()},
          **{'local_'+k:v for k,v in source.OPS.items()}}
@@ -46,8 +47,12 @@ class Directory:
                 if 'discover' not in self.scope.rights(user,key):continue
                 if 'deny' in self.modes([key]):continue
                 obj=self.objects[key]
-                fields[obj['name']]=dict(id=key,label=labels.get(key) or obj['name'],access='明细' if 'view' in self.scope.rights(user,key) and not self.modes([key])&RESTRICTED else '源端' if 'compute' in self.scope.rights(user,key) else '需授权')
-            if fields:self.tables[tid]=dict(source=sid,name=t['structure'].get('physical_name') or t['name'],fields=fields)
+                fields[obj['name']]=dict(id=key,label=labels.get(key) or obj['name'],access='沙箱' if 'protected' in self.modes([key]) else '明细' if 'view' in self.scope.rights(user,key) and not self.modes([key])&RESTRICTED else '源端' if 'compute' in self.scope.rights(user,key) else '需授权')
+            if fields:
+                self.tables[tid]=dict(source=sid,name=t['structure'].get('physical_name') or t['name'],fields=fields)
+                rule=self.rules.get(tid,{})
+                if rule.get('subject') in fields and set(rule.get('dimensions',[]))<=fields.keys():
+                    self.tables[tid]['summary']=dict(subject=rule['subject'],dimensions=rule['dimensions'])
 
     def modes(self,keys):
         return {self.rules[x]['mode'] for k in keys for x in lineage(self.scope,k) if x in self.rules}
@@ -70,10 +75,11 @@ class Directory:
                 if not fs or not set(fs)<=table['fields'].keys():raise DomainError('请选择该表中的有效字段')
                 keys=[table['fields'][f]['id'] for f in fs]
                 if op=='read':
-                    masked=[k for k in keys if 'view' not in self.scope.rights(self.user,k)]
+                    guarded='protected' in self.modes(keys)
+                    masked=[] if guarded else [k for k in keys if 'view' not in self.scope.rights(self.user,k)]
                     if masked:self.scope.require(self.user,masked,'mask')
-                    if self.modes(keys)&RESTRICTED:raise DomainError('该来源仅支持源端操作，请选择库内统计',403)
-                    if self.sources[sid]['connector']=='doris':raise DomainError('此入口的 Doris 数据请使用源端操作')
+                    if self.modes(keys)&(RESTRICTED-{'protected'}):raise DomainError('该来源仅支持源端操作，请选择库内统计',403)
+                    if not guarded and self.sources[sid]['connector']=='doris':raise DomainError('此入口的 Doris 数据请使用源端操作')
                     plan=dict(source=sid,table=table['name'],fields=fs,op='dataset',masked=masked)
                     location='脱敏预览' if masked else '来源读取 → 工作台'
                 else:
@@ -92,7 +98,14 @@ class Directory:
             self.scope.require(self.user,keys,'compute')
             if op=='join':self.scope.require(self.user,keys,'join')
             if op in MODELS:self.scope.require(self.user,keys,'model')
-        terms=[resident(self.rt,p,self.user) for p in plans]
+        guarded='protected' in self.modes(keys)
+        def terms_for(plan):
+            if not guarded or plan.get('op')!='dataset' or 'location' in plan:
+                return resident(self.rt,plan,self.user)
+            from platform_core.safeguards import RULE,check_terms
+            rule=self.rt.execution.store.get(RULE,plan['source'])
+            return check_terms([rule] if rule else [],self.user['id'],'数据产品加工',{'compute','sandbox'})
+        terms=[terms_for(p) for p in plans]
         if op=='join' or op in MODELS:
             action='join' if op=='join' else 'model'
             if any(t and action not in t['actions'] for t in terms):raise DomainError('来源约定不允许本操作',403)
@@ -107,7 +120,7 @@ class Directory:
             if op!='read':raise DomainError('脱敏预览不直接参与运算，请使用源端统计或沙箱',403)
             visible=True
             download=False
-        if detail:
+        if detail and not guarded:
             from management.catalog.grading import decide,switches
             from management.catalog.products import assess
             policy={'origin':'catalog','columns':{k:{'classification':'public','source_fields':[{'id':k}]} for k in keys}}
@@ -117,7 +130,17 @@ class Directory:
             if not verdict['allowed'] and (not masked or grade['level']>=5):raise DomainError(verdict['message'],403)
             download=download and switches(self.scope.store,grade['level'])['download']
         dependencies={x for k in keys for x in lineage(self.scope,k)}
-        return dict(keys=keys,plans=plans,location=location,visible=visible,download=download,
+        extra={}
+        if guarded:
+            self.scope.require(self.user,keys,'compute')
+            self.scope.require(self.user,[k for k in keys if 'protected' in self.modes([k])],'sandbox')
+            extra=protected.bind(self,step,parents,keys,plans,dependencies,terms,rights)
+            location=extra.pop('location')
+            visible=extra.pop('visible')
+            download=visible and extra['download_policy'] and 'product' in rights and all(p['download'] for p in parents if not p.get('protected')) and not self.modes(keys)-{'open','protected'} and all(not t or 'download' in t['actions'] for t in terms)
+            try:require_action(self.user,'delivery.download')
+            except DomainError:download=False
+        return dict(**extra,keys=keys,plans=plans,location=location,visible=visible,download=download,
                     fields=[self.objects[k]['name'] for k in keys],
                     versions={x:self.objects[x]['version'] for x in dependencies if x in self.objects},
                     sources={p['source']:self.sources[p['source']]['version'] for p in plans},
@@ -141,6 +164,8 @@ def normalize(steps):
             if op=='filter' and (len(fields)!=1 or raw.get('method') not in ('=','!=','>','>=','<','<=','contains')):raise DomainError('请核对筛选字段与比较方式')
             if op=='join' and (len(fields)!=2 or raw.get('method','inner') not in ('left','inner','')):raise DomainError('请选择左右关联字段与关联方式')
             if op=='future' and len(fields)!=2:raise DomainError('请选择日期、数值两列')
+        if op=='distinct_count' and (not 2<=len(fields)<=5 or len(set(fields))!=len(fields)):
+            raise DomainError('请先选择分组字段，最后选择去重标识')
         if op in ops.OPS and op not in ('quality','report','dedup') and not ops.OPS[op][1]<=len(fields)<=ops.OPS[op][2]:raise DomainError(METHODS[op]+' · '+ops.OPS[op][3])
         if op in ROOTS and not isinstance(raw.get('table'),str):raise DomainError('请选择数据表')
         done.add(key)
@@ -191,6 +216,11 @@ def read_source(rt,user,s,b):
     t=store.require('object',s['table'])
     reg=store.get('source',sid) or dict(connector='builtin')
     fields=[store.require('object',key) for key in b['keys']]
+    if reg['connector']=='doris' and b.get('protected'):
+        db=catalog.doris.for_table(sid,t['name'],fields)
+        rows=db.read(t['name'],fields,[],[],None,1000001)
+        if len(rows)>1000000:raise DomainError('受控读取超过 100 万行，请改用源端汇总')
+        return pd.DataFrame(rows,columns=s['fields'])
     if reg['connector']=='managed_sql':
         from sqlalchemy import select
         db=catalog.connected.sql(reg,t['name'],fields)
@@ -219,6 +249,8 @@ def apply_step(s,frames):
     import numpy as np
     df=frames[0]
     op,fs,v,m=s['op'],s['fields'],s['value'],s['method']
+    if op=='distinct_count':
+        return df.groupby(fs[:-1],dropna=False,sort=False,observed=True)[fs[-1]].nunique().reset_index(name='去重数')
     if op=='dedup':return df.drop_duplicates(subset=fs or None)
     if op in ('quality','report') and fs:return ops.compute(df[fs],dict(s,fields=[]))
     if op=='select':return df[fs]

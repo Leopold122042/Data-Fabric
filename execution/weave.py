@@ -59,6 +59,7 @@ def resolve_product(rt,user,op,sid,params=None):
     chain={k for key in keys for k in lineage(scope,key)}
     rules={r['id']:r for r in s.list(POLICY) if r['id'] in chain}
     modes={r['mode'] for r in rules.values()}
+    if 'protected' in modes:raise DomainError('请使用受控加工步骤，当前模板没有分组交付证明',403)
     if 'deny' in modes:raise DomainError('输入来源禁止使用',403)
     if 'sandbox' in modes:scope.require(user,keys,'sandbox')
     if op in PRED and modes & {'database','compute','sandbox'}:raise DomainError('此预测需要平台分析每日汇总值，当前策略禁止。请选择已部署的源端预测。',403)

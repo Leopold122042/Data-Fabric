@@ -32,7 +32,7 @@ export function analysisSpace({api,esc,research}){
   const {removed}=await import('/static/shared/history.js');
   const hidden=await removed();
   items=(await call(api,'list')).items.filter(t=>!hidden.has('analysis:'+t.delivery));
-  const {savedResults}=await import('./composer.js?v=6');
+  const {savedResults}=await import('./composer.js?v=7');
   await savedResults(get('[data-saved-flows]'));
   draw();
   if(d.open&&items.some(running))timer=setTimeout(()=>safe(refresh),8000);

@@ -19,6 +19,9 @@ def catalog(runtime,user,admin=False):
     scope=Scope(runtime)
     store=scope.store
     sources={s['id']:s for s in store.list('source') if s.get('connector') in ('managed_sql','doris')}
+    if admin:
+        sources.update({s['id']:s for s in store.list('source') if s.get('connector')=='sqlite'})
+        sources.update({sid:dict(name=sid) for sid in ('his','lis','pacs','iot','emr')})
     rules={r['id']:r for r in store.list(POLICY)}
     objects={r['id']:r for r in store.list('object') if r.get('status')=='active'}
     labels={r['id']:r['label'] for r in store.list('field_definition') if r['status']=='confirmed'}
@@ -39,6 +42,8 @@ def catalog(runtime,user,admin=False):
             if r['kind']=='field':name+=' / '+labels.get(key,obj['name'])+' ('+obj['name']+')'
         result[key]=dict(name=name,kind=r['kind'],source=sid,parent=r['parent'],mode=rules.get(key,{}).get('mode','open'),
                          version=rules.get(key,{}).get('version',0),modes=modes)
+        if admin:
+            result[key].update(column=obj.get('name'),**{k:rules.get(key,{}).get(k) for k in ('dimensions','subject','minimum','review')})
     return result
 
 def resolve(runtime,user,op,key):
@@ -70,6 +75,7 @@ def resolve(runtime,user,op,key):
     rules={r['id']:r for r in store.list(POLICY)}
     chain=sorted(set(x for f in keys for x in lineage(scope,f)))
     modes={rules[x]['mode'] for x in chain if x in rules}
+    if 'protected' in modes:raise DomainError('请通过查询与加工方案使用沙箱数据',403)
     if 'deny' in modes:raise DomainError('来源禁止使用',403)
     if 'database' in modes and op=='forecast':raise DomainError('严格库内模式不允许在计算节点训练',403)
     if 'sandbox' in modes:scope.require(user,keys,'sandbox')

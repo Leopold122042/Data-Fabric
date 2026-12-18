@@ -620,6 +620,10 @@
     "mapping.update": [
       "platform"
     ],
+    "demand.sandbox": [
+      "platform",
+      "requester"
+    ],
     "demand.confirm": [
       "platform"
     ],
