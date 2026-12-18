@@ -80,7 +80,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   }
   wrap.append(grid);derived.append(wrap);
   if(page)add(derived,'上一页',()=>select(product,item,page-1));
-  if((page+1)*50<table.rows)add(derived,'下一页',()=>select(product,item,page+1));
+  if(page<3&&(page+1)*50<table.rows)add(derived,'下一页',()=>select(product,item,page+1));
  }
  const menu=title=>{
   const dialog=sheet(title),body=dialog.querySelector('section');body.className='process-menu';
@@ -122,7 +122,8 @@ export function arrangeTools(host,delivery,flow,ctx){
   return ctx.quality({product:activity.product,select,start});
  },true);
  if(available)add(bar,'进一步分析',()=>start());
- add(bar,'下载 ▾',()=>{
+ add(bar,'产品血缘',()=>showLineage(delivery,activity));
+ add(bar,'下载完整结果 ▾',()=>{
   const {dialog,body,proxy}=menu('下载结果');
   const {product,item}=activity;
   const note=document.createElement('p');
@@ -150,6 +151,32 @@ export function arrangeTools(host,delivery,flow,ctx){
     const result=await call('version-table',{product,export:true,report:true});
     save(JSON.stringify(result.report,null,2),'quality.json');
    });
+   for(const format of ['parquet','xlsx']){
+    if(format==='xlsx'&&!item&&!product&&delivery.total_rows<=200)continue;
+    const spec={product,run_id:item?.id||'',revision:item?.revision,format};
+    const request=action=>call('product-file',{...spec,action});
+    const title=format==='xlsx'?'Excel':'Parquet';
+    let timer;
+    const check=async()=>{
+     clearTimeout(timer);
+     const {status}=await request('status');
+     btn.dataset.status=status;
+     btn.textContent=({new:'后台生成 · ',running:'正在生成 · ',ready:'领取完整文件 · ',failed:'生成失败，重试 · '})[status]+title;
+     if(status==='running'&&dialog.open)timer=setTimeout(()=>check().catch(e=>note.textContent=e.message),1800);
+    };
+    const btn=add(body,'完整数据 · '+title,async()=>{
+     if(btn.dataset.status==='ready'){
+      const data=await request('pickup');
+      save(Uint8Array.from(atob(data.file),c=>c.charCodeAt(0)),format);
+     }else if(btn.dataset.status!=='running'){
+      await request('prepare');
+      note.textContent='已提交，可离开页面。15 分钟内重新打开此版本的下载菜单领取。';
+     }
+     await check();
+    });
+    check().catch(e=>note.textContent=e.message);
+    dialog.addEventListener('close',()=>clearTimeout(timer),{once:true});
+   }
    for(const ext of ['CSV','JSON'])add(body,'当前版本 · '+ext,async()=>{
     const {columns,rows,units}=await fetchTable('table');
     const cell=x=>{
@@ -266,6 +293,9 @@ export async function workspace(call,esc,provider,download,flow,context={}){
   main.innerHTML='<h3></h3><div class="analysis-actions"></div>';
   main.querySelector('h3').textContent=(product?'质量版本 · ':'')+'V'+number+' · '+(step?label(step):'输入数据')+' · '+table.rows+' 行';
   const actions=main.querySelector('div');
+  const meta=document.createElement('small');
+  meta.textContent=table.columns.length+' 个字段 · 基于当前版本全部记录分析，保留上游版本';
+  main.insertBefore(meta,actions);
   const goal=document.createElement('textarea');
   goal.rows=2;goal.maxLength=1200;goal.placeholder='描述分析目标，例如按月份统计各组均值并生成图表';
   main.insertBefore(goal,actions);
@@ -358,7 +388,7 @@ export async function workspace(call,esc,provider,download,flow,context={}){
    }
    main.insertAdjacentHTML('beforeend','<div class="analysis-table"><table><thead><tr>'+table.columns.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>'+table.preview.map(row=>'<tr>'+row.map(v=>'<td>'+esc(String(v??'—'))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');
    if(page)add(main,'上一页',()=>show(item,page-1));
-   if((page+1)*50<table.rows)add(main,'下一页',()=>show(item,page+1));
+   if(page<3&&(page+1)*50<table.rows)add(main,'下一页',()=>show(item,page+1));
   }else{
    if(!product){
     if(flow.request_text&&flow.query_mode!=='professional')add(actions,'按原始需求规划后续步骤',()=>edit({goal:flow.request_text}));
@@ -367,7 +397,8 @@ export async function workspace(call,esc,provider,download,flow,context={}){
     });
    }
    if(state.tips.length)main.insertAdjacentHTML('beforeend','<h4>依据当前数据推荐</h4>');
-   for(const [op,text,fields=[]] of state.tips)add(main,text.startsWith(state.operations[op][0])?text:text+' · '+state.operations[op][0],()=>edit({steps:[{op,fields,input:0}]}));
+   const choices=document.createElement('div');choices.className='pv-grid';main.append(choices);
+   for(const [op,text,fields=[]] of state.tips)if(state.operations[op])add(choices,text.startsWith(state.operations[op][0])?text:text+' · '+state.operations[op][0],()=>edit({steps:[{op,fields,input:0}]}));
    if(state.services.length){
     main.insertAdjacentHTML('beforeend','<h4>我的处理服务</h4>');
     for(const svc of state.services)add(main,svc.name,()=>edit({steps:svc.steps}));
@@ -390,8 +421,8 @@ export async function workspace(call,esc,provider,download,flow,context={}){
     if(!result.profile?.length&&!result.charts?.length)box.append('没有满足展示要求的分组。');
    });
   }
-  main.insertAdjacentHTML('beforeend','<h4>常用方法</h4>');
-  for(const op of ['dedup','drop_missing','group','chart','report'])add(main,state.operations[op][0],()=>edit(state.operations[op][2]?{op}:{steps:[{op,input:0,fields:[]}]}));
+  const common=document.createElement('details');common.innerHTML='<summary>常用方法</summary>';main.append(common);
+  for(const op of ['dedup','drop_missing','group','chart','report'])if(state.operations[op])add(common,state.operations[op][0],()=>edit(state.operations[op][2]?{op}:{steps:[{op,input:0,fields:[]}]}));
  }
  const trigger=document.querySelector('#open-analysis');
  if(context.history||trigger?.dataset.history){if(trigger)delete trigger.dataset.history;history();return}
@@ -402,4 +433,111 @@ export async function workspace(call,esc,provider,download,flow,context={}){
   if(context.steps)await edit({steps:context.steps});
   else if(context.cleaning)await edit({cleaning:true,goal:context.goal||''});
  }catch(e){dialog.close();throw e}
+}
+
+export function showLineage(delivery,activity={}){
+ const root=activity.container||sheet('产品血缘').querySelector('section'),info=delivery.grading?.lineage;
+ root.className='pv-lineage';
+ const put=(parent,tag,text)=>{const el=document.createElement(tag);el.textContent=text;parent.append(el);return el};
+ if(!info){put(root,'p','当前交付没有可查看的来源记录。');return}
+ put(root,'small','查询任务 · '+info.task+'  /  方案 V'+info.version);
+ const grid=put(root,'div','');grid.className='pv-grid';
+ for(const t of info.tables){
+  const card=put(grid,'details','');
+  put(card,'summary',t.source+'  /  '+t.table+' · '+t.fields.length+' 个字段');
+  for(const f of t.fields)put(card,'p',[(f.label||f.name),f.name!==f.label&&f.label?f.name:'',f.unit,info.pinned===false?'':'目录 V'+f.version].filter(Boolean).join(' · '));
+ }
+ if(!info.tables.length)put(root,'p','当前范围没有可展开的目录字段。');
+ lineageMap(root,info,activity,grid);
+ for(const grain of info.grains||[])put(root,'p','统计口径 · '+grain);
+ for(const link of info.links||[])put(root,'p','关联字段 · '+link);
+ const path=put(root,'ol','');
+ put(path,'li','原始查询  ·  '+(delivery.total_rows!=null?delivery.total_rows+' 条  ·  ':'')+({live:'实时读取',fallback:'历史快照',metadata_only:'仅元数据'}[info.mode]||'已授权交付'));
+ if(activity.product)put(path,'li','质量处理  ·  '+activity.product);
+ for(const name of activity.sandbox||[])put(path,'li',name);
+ const run=activity.item;
+ if(run)put(root,'small','加工版本 · '+run.id);
+ for(const [i,s] of (run?.steps||[]).entries()){
+  const source=s.input?'步骤 '+s.input:'输入表';
+  put(path,'li',source+' → '+(run.metrics?.[i]?.label||s.op)+'  ·  '+(s.fields?.join('、')||'整表')+'  ·  '+run.metrics[i].rows+' 条');
+ }
+ if(delivery.expires_at)put(root,'small','有效至 '+new Date(delivery.expires_at).toLocaleString('zh-CN'));
+}
+
+function lineageMap(root,info,activity,grid){
+ const nodes=[],edges=[],ns='http://www.w3.org/2000/svg';
+ const wrap=document.createElement('div'),toolbar=document.createElement('div');
+ wrap.className='lineage-map';toolbar.className='analysis-actions';
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('aria-label','来源与加工路径，拖动节点整理位置，点击查看来源字段');
+ wrap.append(svg);grid.before(toolbar,wrap);
+ const make=(tag,attrs,parent=svg)=>{
+  const el=document.createElementNS(ns,tag);
+  for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+  parent.append(el);return el;
+ };
+ const height=Math.max(170,info.tables.length*84+30);
+ const vertex=(name,caption,x,y,parents=[],detail=null)=>{
+  const group=make('g',{transform:'translate('+x+' '+y+')',tabindex:0,role:'button'});
+  const node={x,y,group,name};nodes.push(node);
+  make('rect',{width:174,height:64,rx:12,fill:parents.length?'#edebff':'#e4f5f2',stroke:'#c2cdde'},group);
+  for(const [n,t] of [name,caption].entries()){
+   make('text',{x:12,y:n?45:24,'font-size':n?12:14,fill:n?'#52607b':'#1d2641'},group).textContent=t.length>12?t.slice(0,11)+'…':t;
+  }
+  make('title',{},group).textContent=name+' · '+caption;
+  for(const parent of parents.filter(Boolean)){
+   const line=make('path',{stroke:'#9a9aca','stroke-width':2,fill:'none'});
+   svg.prepend(line);edges.push({parent,node,line});
+  }
+  let drag=null;
+  group.onpointerdown=e=>{group.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,node.x,node.y]};
+  group.onpointermove=e=>{
+   if(!drag)return;
+   node.x=Math.max(0,Math.min(width-174,drag[2]+(e.clientX-drag[0])/zoom));
+   node.y=Math.max(0,Math.min(height-64,drag[3]+(e.clientY-drag[1])/zoom));
+   group.setAttribute('transform','translate('+node.x+' '+node.y+')');draw();
+  };
+  group.onpointerup=e=>{
+   if(drag&&Math.hypot(e.clientX-drag[0],e.clientY-drag[1])<4)focus();
+   drag=null;
+  };
+  group.onpointercancel=()=>drag=null;
+  function focus(){
+   if(detail)detail.open=true;
+   const seen=new Set([node]);
+   for(const edge of [...edges].reverse())if(seen.has(edge.node))seen.add(edge.parent);
+   for(const n of nodes)n.group.style.opacity=seen.has(n)?1:.38;
+   for(const edge of edges)edge.line.setAttribute('stroke',seen.has(edge.node)?'#6756ce':'#ced5e2');
+  }
+  group.onkeydown=e=>{if(e.key==='Enter')focus()};
+  return node;
+ };
+ const inputs=info.tables.map((t,i)=>vertex(String(t.source),String(t.table),16,18+i*84,[],grid.children[i]));
+ const base=vertex('原始查询','V0 · '+(info.steps||[]).length+' 个执行节点',240,height/2-32,inputs);
+ let prev=base;
+ for(const title of [...(activity.product?['质量处理']:[]),...(activity.sandbox||[])]){
+  prev=vertex(title,'派生版本',prev.x+220,prev.y,[prev]);
+ }
+ const frames=[prev];
+ for(const [i,step] of (activity.item?.steps||[]).entries()){
+  const parents=[frames[step.input]];
+  if(step.op==='compare')parents.push(frames[step.right]);
+  prev=vertex('步骤 '+(i+1)+' · '+step.op,step.fields?.join('、')||'整表',prev.x+220,prev.y,parents);
+  frames.push(prev);
+ }
+ const width=prev.x+200;let zoom=1;
+ svg.setAttribute('viewBox','0 0 '+width+' '+height);
+ function draw(){
+  svg.setAttribute('width',width*zoom);svg.setAttribute('height',height*zoom);
+  for(const {parent:a,node:b,line} of edges){
+   const mid=(a.x+174+b.x)/2;
+   line.setAttribute('d','M '+(a.x+174)+' '+(a.y+32)+' C '+mid+' '+(a.y+32)+' '+mid+' '+(b.y+32)+' '+b.x+' '+(b.y+32));
+  }
+ }
+ for(const [name,delta] of [['缩小',-.15],['放大',.15],['显示全部',0]])add(toolbar,name,()=>{
+  zoom=delta?Math.min(2,Math.max(.4,zoom+delta)):Math.min(1,wrap.clientWidth/width);
+  for(const n of nodes)n.group.style.opacity=1;
+  draw();
+ });
+ draw();
 }

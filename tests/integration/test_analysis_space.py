@@ -19,7 +19,7 @@ class PersonalAnalysis(TestCase):
         self.assertTrue(item['expires'])
         self.assertNotIn('result',item)
         self.post(base+'remove',ref)
-        self.assertFalse(self.post(base+'list',{})['items'])
+        self.assertNotIn('name',self.post(base+'list',{})['items'][0])
         self.assertTrue(self.post(base+'draft',ref)['sql'])
         body = {'delivery_id':ref['delivery']}
         plan = self.post(path+'/analysis/plan',{**body,'goal':'整行去重','cleaning':True})

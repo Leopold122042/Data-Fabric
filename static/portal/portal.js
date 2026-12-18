@@ -1,9 +1,9 @@
 import {mountSuggestions} from './recommendations.js?v=0.2.1';
 import {insightHTML} from './insight.js?v=135';
-import {arrangeTools} from './processing.js?v=0.1.146';
-import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=137';
+import {arrangeTools} from './processing.js?v=0.2.5';
+import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=0.2.3';
 import {research} from '/static/portal/research.js?v=137';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.1.146';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=0.2.7';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -23,7 +23,7 @@ const states={metadata_completed:'目录核对已完成',awaiting_chain_confirma
 let catalog=[],catalogLoaded=false,flow=null,demand=null,delivery=null,canRecount=false,canEditQuery=false,poll=null,routeGeneration=0,busy=false,toastTimer=null;
 let voiceInput=null;
 let fieldChangeController=null;
-let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:false,sqlOverride:null};
+let builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:0,dataset:false,sqlOverride:null};
 const date=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.valueOf())?'—':new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(d);};
 function toast(text,error=false){const el=$('#toast');el.textContent=text;el.hidden=false;el.classList.toggle('error',error);clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
 async function api(path,body,signal){const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:headers({'Content-Type':'application/json'}),cache:'no-store',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});let result;try{result=await response.json();}catch{throw Error('连接异常，平台没有返回有效响应。请检查网络或重新登录后重试。');}if(!response.ok){
@@ -161,7 +161,7 @@ async function home(gen){
  $('#main').innerHTML=`
   <section class="hero" aria-labelledby="home-title">
    <div><div class="title-lockup"><h1 id="home-title">数据工作台</h1></div></div>
-   <div class="home-tools"><button class="button small" id="my-permissions">我的权限</button><button class="button small" id="home-grants">我的访问凭证</button><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></div>
+   <div class="home-tools"><button class="button small" id="my-permissions">我的权限</button><button class="button small" id="provider-terms">提供方许可</button><button class="button small" id="home-grants">我的访问凭证</button><span class="date-tag">${new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(new Date())}</span></div>
   </section>
   <div class="home-overview">
    <section class="entry-grid" aria-label="开始查询">
@@ -182,7 +182,8 @@ async function home(gen){
   </div>`;
  window.LingzhiQueryEntry.mount($('#main'));
  fieldChangeController = new AbortController();
- button('my-permissions',async()=> (await import('./permissions.js?v=0.1.146')).permissions());
+ button('my-permissions',async()=> (await import('./permissions.js?v=0.2.7')).permissions());
+ button('provider-terms',async()=>{const {openSafety}=await import('/static/shared/safeguards.js?v=0.2.2');await openSafety(true)});
  button('home-grants',()=>accessDialog({api,esc}));
  refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
 }
@@ -433,7 +434,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   };
  }).catch(error=>{if(generation!==routeGeneration)return;const status=$('#ai-provider-status');status.hidden=false;status.textContent=error.message||'读取 AI 接口失败';});
 }
-const calculationLabels={analysis:'组合统计',row_count:'记录数',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
+const calculationLabels={analysis:'组合统计',row_count:'记录数',distinct_count:'去重数量',tuple_count:'联合去重数量',person_count:'去重人数',diabetes_count:'去重人数',doris_people_count:'去重人数'};
 
 function cleaningPreview(f){
  const shape=f.professional_preview;
@@ -522,7 +523,15 @@ function operationSummary(f){
  if(calculation){
   const scope=['diabetes_count','doris_people_count'].includes(shape.calculation.kind)?cohortLabels[shape.filters[0]?.value]:conditions;
   const minimum=f.draft?.execution_constraints?.min_group_size ?? 0;
-  return path+`<div class="notice operation-summary"><strong>统计方式 · ${esc(calculation)}</strong><p>${esc(scope||'整张表')}</p><p>${minimum===0?'本次交付实际'+esc(calculation)+'。':`按有效样本统计，每组少于 ${minimum} 时隐藏具体数量。`}</p></div>`;
+  const key=shape.calculation.field;
+  const owner=catalog.find(t=>t.fields.some(x=>x.id===key));
+  const column=owner?.fields.find(x=>x.id===key);
+  const grain=shape.calculation.kind==='tuple_count'
+   ?'按 '+shape.calculation.keys.map(label).join('、')+' 联合去重，任一字段为空的组合不计。'
+   :['distinct_count','person_count'].includes(shape.calculation.kind)
+   ?'按 '+(column?owner.name+'.'+column.name+'（'+column.label+'）':label(key))+' 去重，空值不计。'
+   :links.length&&shape.calculation.kind==='row_count'?'每一条匹配行都计入，同一对象可能计入多次。':'';
+  return path+`<div class="notice operation-summary"><strong>统计方式 · ${esc(calculation)}</strong>${grain?'<p>'+esc(grain)+'</p>':''}<p>${esc(scope||'整张表')}</p><p>${minimum===0?'本次交付实际'+esc(calculation)+'。':`按有效样本统计，每组少于 ${minimum} 时隐藏具体数量。`}</p></div>`;
  }
  const order=shape.order_by?.map(x=>`${label(x.field)}${x.direction==='desc'?'降序':'升序'}`).join('、');
  const distinct=shape.distinct?'<p>按结果表的全部列比较，完全相同的行只保留一条。</p>':'';
@@ -753,7 +762,7 @@ function renderFlow(){
   button('edit-query-plan',async()=>{
    const dialog=$('#query-revision-dialog'),gen=routeGeneration;
    const [model,{openQueryRevision}]=await Promise.all([
-    queryAction(f.id,'revision'),import('/static/portal/query-revision.js?v=0.1.110'),
+    queryAction(f.id,'revision'),import('/static/portal/query-revision.js?v=0.2.5'),
    ]);
    if(!dialog.isConnected||gen!==routeGeneration)return;
    openQueryRevision({dialog,model,esc,submit:async payload=>{
@@ -925,7 +934,7 @@ async function advance(){let f=flow;
 }
 function reviseResult(sql){
  if(sql||flow.query_mode==='professional'){
-  builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:100,dataset:!sql&&!!flow.dataset,sqlOverride:sql||flow.query_draft||null};
+  builder={table:'',join:'',fields:[],filters:[],order:'',direction:'desc',limit:0,dataset:!sql&&!!flow.dataset,sqlOverride:sql||flow.query_draft||null};
   builder.previewRecovery=!!sql;
   go('query');
  }else reviseAsk(flow);
@@ -978,7 +987,7 @@ async function readResult(gen,expectedDelivery=null){
   $('#results').innerHTML=errorBox(error)+(canApply?'<button class="button primary" id="scope-apply">申请'+esc(needed)+'</button>':'')+
    '<button class="button" id="revise-result">修改原查询</button>'+
    '<button class="button" id="read-again">重新读取结果</button>';
-  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.1.146')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
+  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.2.7')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
   button('revise-result',()=>reviseResult());
   button('read-again',()=>readResult(gen,expectedDelivery));
  }
@@ -1195,20 +1204,24 @@ function renderJoinCoverage(coverage){
  return `<details class="details join-coverage"><summary>查看关联验收</summary>${details}</details>`;
 }
 
+function providerNotice(){
+ const t=delivery?.grading?.terms;
+ return t?'<p class="hint">许可用途 · '+esc(t.purpose)+'　最小分组 '+esc(String(t.minimum))+'　有效至 '+esc(new Date(t.expires).toLocaleString('zh-CN'))+'</p>':'';
+}
 function renderResult(){
  const view=delivery,activeFlow=flow;
  const saveAnalysis=async()=>{
-  if(await bookmark(api,{flow:activeFlow.id,delivery:view.delivery_id},activeFlow.request_text||''))toast('已保存到「我的分析」');
+  if(await bookmark(api,{flow:activeFlow.id,delivery:view.delivery_id},activeFlow.request_text||''))toast('已保存到「我的数据产品」');
  };
  const analyze=async(options={})=>{
   if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
    const source={flow:currentFlowId,delivery:currentDeliveryId};
    if(view.overview)return research({api,esc,analysis:true,source});
-   const {sandbox}=await import('./sandbox.js?v=0.1.144');
-   return sandbox({api,esc,source:{...source,product:options.product||''},goal:options.goal,cleaning:options.cleaning,
+   const {sandbox}=await import('./sandbox.js?v=0.2.3');
+   return sandbox({api,esc,source:{...source,product:options.product||''},delivery:view,goal:options.goal,cleaning:options.cleaning,
     analyze:()=>research({api,esc,analysis:true,source}),save:saveAnalysis});
   }
-  const {workspace}=await import('./processing.js?v=0.1.146');
+  const {workspace}=await import('./processing.js?v=0.2.5');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
   await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow,options);
@@ -1222,6 +1235,10 @@ function renderResult(){
  }
  if(view.overview){
   overview({host:$('#results'),delivery,flow,api,esc,research,analyze,save:saveAnalysis,resume,revise:reviseResult});
+  $("#results").insertAdjacentHTML("afterbegin",providerNotice());
+  const line=document.createElement('button');line.className='button small';line.textContent='产品血缘';
+  line.onclick=()=>import('./processing.js?v=0.2.5').then(m=>m.showLineage(view));
+  $("#results").prepend(line);
   if(replay)offerReplay({api,host:$('#results'),source:{flow:currentFlowId,delivery:currentDeliveryId},key:replay,view});
   return;
  }
@@ -1288,6 +1305,7 @@ function renderResult(){
  const previewSize=25,paginate=Boolean(dataset)&&!grouped;
  const displayValue=value=>service&&typeof value==='boolean'?(value?'是':'否'):value;
  function resultStatus(query){
+  if(delivery.total_rows>200)return '共 '+delivery.total_rows+' 条 · 预览前 200 条'+(query?' · 预览内匹配 '+filtered.length+' 条':'')+' · 处理基于完整结果';
   if(!original.length&&!result.suppressed&&!result.message)return restrictedGroups?'返回 0 个可交付分组':'返回 0 条';
   if(result.calculation==='analysis'){
    if(result.suppressed)return '结果受当前权限保护';
@@ -1324,14 +1342,14 @@ function renderResult(){
     <thead><tr>${summary.columns.map(c=>`<th>${esc(resultLabel(c))}</th>`).join('')}</tr></thead>
     <tbody>${summary.rows.map(row=>`<tr>${row.map(value=>`<td>${esc(value??'—')}</td>`).join('')}</tr>`).join('')}</tbody>
    </table></div></details>`:'<p class="empty">没有可交付的分组。</p>'}</section>`:'';
- $('#results').innerHTML=`<section class="panel result-panel">
+ $('#results').innerHTML=`<section class="panel result-panel">${providerNotice()}
   <div class="result-head"><div><h2>${completeDataset?'完整查询结果':'查询结果'} <span class="status ok">${completeDataset?'范围内完整':'已完成'}</span></h2><small id="result-count">${resultStatus('')}</small>${result.minimum_group?'<small>'+(delivery.sandbox_result?'沙箱统计 · ':'')+'每组至少 '+esc(result.minimum_group)+' 个有效样本，未达门槛的分组不显示。</small>':''}</div>
-   <div class="result-tools">${delivery.grading?`<span class="dg-tag dg-${delivery.grading.level}">来源 L${delivery.grading.level} · 产品 L${delivery.grading.decision?.product_level||delivery.grading.level}</span>`:''}${delivery.can_download&&delivery.grading?.channels.token?'<button id="read-token" class="button small">读取令牌</button>':''}${delivery.grading&&!delivery.is_aggregate?'<button id="apply-special" class="button small">申请专项使用</button>':''}<input type="search" id="result-search" placeholder="筛选当前结果…" aria-label="筛选当前结果">
+   <div class="result-tools">${delivery.grading?`<span class="dg-tag dg-${delivery.grading.level}">来源 L${delivery.grading.level} · 产品 L${delivery.grading.decision?.product_level||delivery.grading.level}</span>`:''}${delivery.can_download&&delivery.grading?.channels.token?'<button id="read-token" class="button small">读取令牌</button>':''}${delivery.grading&&!delivery.is_aggregate?'<button id="apply-special" class="button small">申请专项使用</button>':''}<input type="search" id="result-search" placeholder="筛选当前预览…" aria-label="筛选当前结果">
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存到我的分析</button>':''}
+    ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存到我的数据产品</button>':''}
     <button id="open-analysis" class="button small">复杂分析</button>
     <button id="open-result-cleaning"   type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
     <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
@@ -1548,14 +1566,14 @@ function renderResult(){
 const quote=value=>'"'+String(value).replaceAll('"','""')+'"';
 function builderTables(){return [catalog.find(t=>t.id===builder.table),catalog.find(t=>t.id===builder.join)].filter(Boolean);}
 function builderFields(){return builderTables().flatMap((t,i)=>t.fields.map(f=>({...f,table:t,alias:i?'j':'t'})));}
-function buildSQL(){if(builder.sqlOverride!==null)return builder.sqlOverride;const tables=builderTables(),fields=builderFields(),ref=id=>{const f=fields.find(f=>f.id===id);return f?`${f.alias}.${quote(f.name)}`:null;};if(!tables.length||!builder.fields.length)return '';const outputs=builder.fields.map(ref).filter(Boolean);let sql='SELECT '+(builder.distinct?'DISTINCT ':'')+outputs.join(', ')+'\nFROM '+quote(tables[0].name)+' t';if(tables[1])sql+='\nJOIN '+quote(tables[1].name)+' j ON t."patient_id" = j."patient_id"';const filters=builder.filters.filter(f=>ref(f.field)&&String(f.value).trim());if(filters.length)sql+='\nWHERE '+filters.map(f=>ref(f.field)+" = '"+String(f.value).replaceAll("'","''")+"'").join('\n  AND ');if(builder.order&&ref(builder.order))sql+='\nORDER BY '+ref(builder.order)+' '+builder.direction.toUpperCase();return builder.dataset?sql:sql+'\nLIMIT '+builder.limit;}
+function buildSQL(){if(builder.sqlOverride!==null)return builder.sqlOverride;const tables=builderTables(),fields=builderFields(),ref=id=>{const f=fields.find(f=>f.id===id);return f?`${f.alias}.${quote(f.name)}`:null;};if(!tables.length||!builder.fields.length)return '';const outputs=builder.fields.map(ref).filter(Boolean);let sql='SELECT '+(builder.distinct?'DISTINCT ':'')+outputs.join(', ')+'\nFROM '+quote(tables[0].name)+' t';if(tables[1])sql+='\nJOIN '+quote(tables[1].name)+' j ON t."patient_id" = j."patient_id"';const filters=builder.filters.filter(f=>ref(f.field)&&String(f.value).trim());if(filters.length)sql+='\nWHERE '+filters.map(f=>ref(f.field)+" = '"+String(f.value).replaceAll("'","''")+"'").join('\n  AND ');if(builder.order&&ref(builder.order))sql+='\nORDER BY '+ref(builder.order)+' '+builder.direction.toUpperCase();return builder.dataset||!builder.limit?sql:sql+'\nLIMIT '+builder.limit;}
 async function professional(gen) {
  catalogLoaded=false;await loadCatalog();
  if (gen !== routeGeneration) return;
  const requestedTable = new URLSearchParams(location.search).get('table');
  const selectedTable = catalog.find(table => table.id === requestedTable);
  if (selectedTable) {
-  builder = {table:selectedTable.id, join:'', fields:[], filters:[], order:'', direction:'desc', limit:100, dataset:false, sqlOverride:null};
+  builder = {table:selectedTable.id, join:'', fields:[], filters:[], order:'', direction:'desc', limit:0, dataset:false, sqlOverride:null};
  }
  const compact = matchMedia('(max-width: 760px)').matches;
  $('#main').innerHTML = heading('专业查询') + `
@@ -1574,7 +1592,7 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=0.1.146')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=0.2.7')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
  if(builder.previewRecovery){
@@ -1606,7 +1624,7 @@ function renderTableList() {
  list.querySelectorAll('[data-table]').forEach(button => {
   button.onclick = () => {
    if (builder.sqlOverride !== null && !confirm('切换数据表将重新生成 SQL，继续吗？')) return;
-   builder = {table:button.dataset.table, join:'', fields:[], filters:[], order:'', direction:'desc', limit:100, dataset:builder.dataset, sqlOverride:null};
+   builder = {table:button.dataset.table, join:'', fields:[], filters:[], order:'', direction:'desc', limit:0, dataset:builder.dataset, sqlOverride:null};
    const table = builderTables()[0];
    const field = table.fields.find(f => f.name === 'name') || table.fields.find(f => f.name === 'patient_id') || table.fields[0];
    if (field) builder.filters = [{field:field.id, value:''}];
@@ -1664,7 +1682,7 @@ function renderBuilder() {
    <div class="settings-row">
     <label>排序字段<select id="sort-field">${options(builder.order, true)}</select></label>
     <label>排序方向<select id="sort-direction"><option value="desc" ${builder.direction === 'desc' ? 'selected' : ''}>从大到小 / 从新到旧</option><option value="asc" ${builder.direction === 'asc' ? 'selected' : ''}>从小到大 / 从旧到新</option></select></label>
-    <label id="row-limit-setting" ${builder.dataset ? 'hidden' : ''}>最多返回<select id="row-limit">${[1,2,5,10,50,100,200].map(n => `<option ${n === builder.limit ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <label id="row-limit-setting" ${builder.dataset ? 'hidden' : ''}>返回范围<select id="row-limit"><option value="0">全部匹配 · 预览前 200 条</option>${[1,2,5,10,50,100,200].map(n => `<option ${n === builder.limit ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
    </div>
    <label class="mini-check"><input type="checkbox" id="professional-distinct" ${builder.distinct ? 'checked' : ''} ${builder.sqlOverride !== null ? 'disabled title="请在已编辑的 SQL 中使用 SELECT DISTINCT"' : ''}>按全部输出列去重</label>
    <label class="mini-check"><input type="checkbox" id="professional-dataset" ${builder.dataset ? 'checked' : ''}>返回完整结果</label>

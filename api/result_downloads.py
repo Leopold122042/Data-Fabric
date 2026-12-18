@@ -109,7 +109,11 @@ def create_router(runtime, identity):
                 delivery, result, labels = cleaned_download(runtime, flow_id, delivery, labels, principal, cleaning_id)
             if quality_id:
                 delivery,result,labels=quality_download(runtime,flow_id,delivery,labels,principal,quality_id)
-        return _response({**delivery, 'file_format':file_format}, result, labels, root)
+            response=_response({**delivery, 'file_format':file_format}, result, labels, root)
+            if runtime.execution.store.require('grant',delivery['grant_id']).get('protection'):
+                from platform_core.safeguards import audit
+                audit(runtime,principal['id'],'文件交付',delivery=delivery_id,flow=flow_id,format=file_format)
+            return response
 
     @router.post('/api/portal/queries/{flow_id}/download-link')
     async def create_link(flow_id: str, request: Request):

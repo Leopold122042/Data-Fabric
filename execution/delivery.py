@@ -97,6 +97,9 @@ class Delivery:
                     'automated_check':'完整率阈值 '+str(quality_policy.get('quality_min_complete',plan.get('quality_min_complete',1))),
                     'other_requirements_verified':not quality_unverified},
                  'assurance':'本地HMAC校验；非第三方存证或可信时间戳'}
+        if hasattr(self,'runtime') and plan.get('view_versions'):
+            from platform_core.safeguards import dependencies
+            _,receipt['catalog_versions']=dependencies(self.runtime,plan)
         if data_read:
             receipt['data_read']=data_read
         if comparison_delivery_id:
@@ -126,6 +129,9 @@ class Delivery:
             checked=enforce(d['result'],plan,max(minimum,grant['min_group_size']))
             if checked['rows']!=d['result']['rows']:
                 raise DomainError('该历史结果不符合当前分组保护策略，请重新查询。',409)
+        if grant.get('protection'):
+            from platform_core.safeguards import audit
+            audit(self.security.protection_runtime,actor,'读取交付',delivery=d['id'],grant=d['grant_id'])
         return d
     def destroy(self,oid,actor):
         d=self.store.require('delivery',oid)

@@ -99,6 +99,9 @@ def handle(runtime, principal, action, body, *, scoped_ref=None):
     ctx = context_for(runtime,ref['flow'],ref['delivery'],principal,sandbox=True)
     if ctx.flow.get('created_by') != owner:
         raise DomainError('只能使用本人创建的查询',403)
+    from platform_core.safeguards import channel
+    if body.get('method')=='regression':channel(runtime,ctx.plan,'model')
+    if action=='export':channel(runtime,ctx.plan,'download')
     result = ctx.result
     from management.catalog.products import assess,audit
     from management.catalog.grading import decide

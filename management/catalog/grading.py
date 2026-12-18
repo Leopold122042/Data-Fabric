@@ -352,6 +352,8 @@ def switches(store,level):
 
 def permit(runtime,plan,channel,user=None):
     from platform_core.resource_acl import plan_rights
+    from platform_core.safeguards import channel as guard_channel
+    guard_channel(runtime,plan,channel)
     if user:plan_rights(runtime,user,plan,channel)
     grade=decide(runtime,plan)
     if not switches(runtime.management.store,grade['level'])[channel]:

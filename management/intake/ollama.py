@@ -3,6 +3,8 @@ import json
 import os
 import re
 import socket
+import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -117,6 +119,13 @@ class ModelContextTooLong(DomainError):
         super().__init__('本次需求及目录候选超过本地模型的上下文容量。可以缩小查询主题，或精简已补充的条件描述。', 502)
 
 
+def _tls_closed_early(error):
+    reason = getattr(error, 'reason', error)
+    return isinstance(reason, ssl.SSLEOFError) or (
+        isinstance(reason, ssl.SSLError) and reason.reason == 'UNEXPECTED_EOF_WHILE_READING'
+    )
+
+
 class IntakeLLM:
     """Provider-aware JSON client for intake and semantic query parsing."""
     PROVIDER_NAMES={'qwen':'通义千问','deepseek':'DeepSeek','ollama':'Ollama'}
@@ -162,6 +171,7 @@ class IntakeLLM:
         self.provider_id=selected
         self.provider='ollama' if selected=='ollama' else 'openai_compatible'
         self.provider_name=self.PROVIDER_NAMES[selected]
+        self.direct = selected == 'deepseek' and os.getenv('MEDFABRIC_DEEPSEEK_DIRECT') == '1'
         if selected=='qwen':
             self.base_url=(base_url or os.getenv('MEDFABRIC_OPENAI_BASE_URL','')).rstrip('/')
             self.model=model or os.getenv('MEDFABRIC_OPENAI_MODEL','')
@@ -192,6 +202,21 @@ class IntakeLLM:
         if self.base_url.endswith('/v1'):
             return self.base_url+'/chat/completions'
         return self.base_url+'/v1/chat/completions'
+
+    def _read_response(self, request):
+        open_request = urllib.request.urlopen
+        if self.direct:
+            open_request = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+        attempts = 2 if self.provider_id == 'deepseek' else 1
+        for attempt in range(attempts):
+            try:
+                with open_request(request, timeout=self.timeout) as response:
+                    return json.loads(response.read())
+            except (urllib.error.URLError, ssl.SSLError) as exc:
+                if attempt + 1 == attempts or not _tls_closed_early(exc):
+                    raise
+                time.sleep(0.3)
 
     def complete_json(self, messages, schema=None, options=None):
         if not self.configured:
@@ -227,8 +252,7 @@ class IntakeLLM:
             headers={'Content-Type':'application/json'}
         request=urllib.request.Request(self._endpoint(),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
         try:
-            with urllib.request.urlopen(request,timeout=self.timeout) as response:
-                raw=json.loads(response.read())
+            raw = self._read_response(request)
         except urllib.error.HTTPError as exc:
             try:
                 body=json.loads(exc.read())
@@ -244,7 +268,9 @@ class IntakeLLM:
                     raise ModelContextTooLong() from exc
                 raise DomainError(f'Ollama 请求失败（HTTP {exc.code}）：{detail}',502)
             raise DomainError(f'{self.provider_name} 请求失败（HTTP {exc.code}）：{detail}',502)
-        except (urllib.error.URLError,TimeoutError,socket.timeout) as exc:
+        except (urllib.error.URLError,TimeoutError,socket.timeout,ssl.SSLError) as exc:
+            if self.provider_id == 'deepseek' and _tls_closed_early(exc):
+                raise DomainError('DeepSeek 的加密连接提前中断，自动重试仍未连通。请稍后重试。', 503) from exc
             reason=getattr(exc,'reason',exc)
             if isinstance(reason,(TimeoutError,socket.timeout)) or 'timed out' in str(reason).lower():
                 raise DomainError(f'模型仍在推理，超过等待时间 {self.timeout:g} 秒；请稍后重试，或延长对应服务商的超时配置。',504)

@@ -12,8 +12,8 @@ from platform_core.storage import DomainError
 from contracts.execution.filters import filter_values
 
 
-QUERY_MAX_ROWS = 200
-DATASET_MAX_ROWS = 1000
+QUERY_MAX_ROWS = 10000
+DATASET_MAX_ROWS = 10000
 COMPLETE_DATASET_NOTICE = '完整数据集'
 
 
@@ -82,6 +82,13 @@ def validate_analysis(value):
 
 def validate_calculation(value):
     expected = {'kind','table','field'}
+    if isinstance(value,dict) and value.get('kind')=='tuple_count':
+        expected.add('keys')
+        keys=value.get('keys')
+        if (not isinstance(keys,list) or not 2<=len(keys)<=10 or
+                not all(isinstance(k,str) and k for k in keys) or len(set(keys))!=len(keys)
+                or keys[0]!=value.get('field')):
+            raise DomainError('联合计数需要 2 到 10 个不同字段')
     if isinstance(value, dict) and value.get('kind') == 'analysis':
         expected |= {'groups', 'measures'}
     if (not isinstance(value,dict) or set(value)!=expected
@@ -90,12 +97,12 @@ def validate_calculation(value):
     kind,field=value['kind'],value['field']
     if kind == 'analysis':
         return validate_analysis(value)
-    if kind not in ('row_count','person_count','diabetes_count','doris_people_count'):
-        raise DomainError('当前支持记录数和患者去重人数统计')
+    if kind not in ('row_count','tuple_count','distinct_count','person_count','diabetes_count','doris_people_count'):
+        raise DomainError('未登记的统计方式')
     if kind=='row_count':
         if field is not None:raise DomainError('记录数无需指定统计字段')
     elif not isinstance(field,str) or not field:
-        raise DomainError('去重人数统计需要登记的统计字段')
+        raise DomainError('去重统计需要登记的统计字段')
     return dict(value)
 
 

@@ -40,7 +40,9 @@ def handle(runtime, user, action, body):
 
     flows = {f['delivery_id']: f for f in management.list('intake_flow')
              if f.get('created_by') == owner and f.get('delivery_id')}
-    tasks = {}
+    tasks = {did:dict(flow=f['id'],delivery=did,title=(f.get('request_text') or '原始查询')[:90],
+        page='query' if f.get('query_mode')=='professional' else 'ask',updated=f['updated_at'],versions=[],projects=[])
+        for did,f in flows.items() if f.get('state')=='query_completed'}
     for kind in (PIN, 'analysis_run', 'dataset_quality_product', 'sandbox_version',
                  'analysis_task', 'analysis_report', 'research_run', 'research_reference'):
         for entry in db.list(kind):

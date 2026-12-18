@@ -1,4 +1,4 @@
-import {accessDialog} from '/static/portal/data-access.js?v=0.1.135';
+import {accessDialog} from '/static/portal/data-access.js?v=0.2.7';
 export function research({api,esc,source,analysis=false,joint=false}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog';

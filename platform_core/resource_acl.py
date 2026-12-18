@@ -96,7 +96,7 @@ class Scope:
         if obj.get('id') in self.resources:return obj['id']
         return self.index.get((obj.get('source_id') or obj.get('source'),obj.get('table') or obj.get('name')))
 
-    def rights(self,user,key):
+    def rights(self,user,key,*,review_actions=()):
         from platform_core.access import level_for
         level=level_for(user)
         obj=self.resources.get(key)
@@ -128,6 +128,8 @@ class Scope:
         effective=base|grants
         if 'sandbox' in effective:
             effective |= USE
+        if review_actions and 'discover' in effective:
+            effective=effective|set(review_actions)
         rights=effective-denies
         if 'download' in denies:rights.discard('product')
         return rights if 'discover' in rights else set()

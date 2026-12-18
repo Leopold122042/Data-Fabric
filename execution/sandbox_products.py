@@ -81,6 +81,9 @@ def handle(runtime, user, action, body):
         if ctx.flow.get("created_by") != owner:
             raise DomainError("仅允许处理本人的交付", 403)
         rights = plan_rights(runtime, user, ctx.plan, "compute")
+        protection=runtime.execution.store.require("grant",ctx.delivery["grant_id"]).get("protection")
+        if protection and "model" not in protection["actions"]:
+            rights=set(rights)-{"model"}
         from management.catalog.products import assess
         grade=decide(runtime,ctx.plan)
         decision=assess(runtime,ctx.plan,grade,rights,user,sandbox=True)

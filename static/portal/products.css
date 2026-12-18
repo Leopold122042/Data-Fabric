@@ -1,0 +1,25 @@
+dialog.process-sheet,dialog.analysis-modal,dialog.personal-analysis{width:min(900px,94vw);max-height:88dvh;padding:0;border:1px solid #dce1ec;border-radius:20px;color:#1e2440;background:#fff;box-shadow:0 25px 90px #18204430;overflow:auto}
+dialog:is(.process-sheet,.analysis-modal,.personal-analysis)::backdrop{background:#15183665;backdrop-filter:blur(4px)}
+dialog:is(.process-sheet,.analysis-modal,.personal-analysis)>header{position:sticky;top:0;z-index:3;padding:16px 26px;display:flex;align-items:center;justify-content:space-between;background:#fff;border-bottom:1px solid #e3e5ef;font-size:18px}
+dialog:is(.process-sheet,.analysis-modal,.personal-analysis)>section{padding:clamp(16px,3vw,28px);display:grid;grid-template-columns:minmax(0,1fr);gap:16px;background:linear-gradient(#f6f6ff,#fff 260px)}
+dialog.process-sheet>section>h3{margin:0;font-size:16px;color:#49438f}
+dialog.process-sheet>section>textarea{box-sizing:border-box;width:100%;min-height:110px;padding:18px;line-height:1.65;font:inherit;background:white;border:1px solid #cbcce1;border-radius:14px;resize:vertical}
+dialog.process-sheet textarea:focus{outline:3px solid #dad7ff;border-color:#645dc2}
+dialog.process-sheet .analysis-actions,.pv-grid{display:flex;flex-wrap:wrap;gap:10px;align-items:start}
+dialog.process-sheet .button,dialog.analysis-modal .button{border-radius:10px;min-height:38px}
+dialog.process-sheet>section>details,.pv-grid details,dialog.personal-analysis article{border:1px solid #e0e4f0;border-radius:14px;background:white;padding:16px;margin:0;overflow-wrap:anywhere}
+.pv-grid details{flex:1 1 205px}
+.pv-lineage ol{list-style:none;padding:0 0 0 18px;border-left:2px solid #dcdafa;margin:0 8px}
+.pv-lineage li{position:relative;padding:12px;background:#f4f5fb;border-radius:10px;margin:10px 0;overflow-wrap:anywhere}
+.pv-lineage li:before{content:'';position:absolute;width:10px;height:10px;left:-24px;top:calc(50% - 5px);background:#6255bd;border-radius:100%}
+dialog.process-sheet .pv-grid>.button{flex:1 1 180px;min-height:78px;text-align:left;justify-content:start;padding:16px;border-radius:14px;background:white;border:1px solid #dddef1;white-space:normal}
+dialog.process-sheet .pv-grid>.button:hover{background:#efedff;color:#3e348b;border-color:#9189d1}
+dialog.process-sheet .analysis-table{overflow:auto;max-height:38vh}
+dialog.analysis-modal>details{margin:0 24px 24px;padding:16px}
+dialog:is(.process-sheet,.analysis-modal,.personal-analysis)>[role=alert]:not(:empty){padding:16px 24px}
+dialog.personal-analysis [data-items]{display:grid;gap:12px}
+.lineage-map{overflow:auto;max-height:44vh;background:radial-gradient(#d8dfec 1px,transparent 1px) 0 0/16px 16px,#f9fbff;border:1px solid #dfe3ef;border-radius:14px}
+.lineage-map svg{display:block;max-width:none}
+.lineage-map g{touch-action:none;cursor:grab;user-select:none}
+.lineage-map g:active{cursor:grabbing}
+.lineage-map g:focus rect{stroke:#5446c6;stroke-width:2px}

@@ -1,5 +1,5 @@
 import {insightHTML} from './insight.js?v=135';
-export function sandbox({api,esc,source,analyze,save,mode,permissions,cleaning,goal,onChange}){
+export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,cleaning,goal,onChange}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog analysis-modal';
  dialog.innerHTML='<header><strong>进一步分析</strong><button class="button small">关闭</button></header><section></section><details class="details"><summary>原查询的其他操作</summary><p>以下操作使用原查询结果，不包含后续版本的修改。</p><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-analysis>更多统计方法</button></div></details><p role="alert"></p>';
@@ -46,6 +46,17 @@ export function sandbox({api,esc,source,analyze,save,mode,permissions,cleaning,g
    <button class="button small" data-plan>生成处理方案</button>
    <p data-tip role="status"></p><label>继续处理<select data-method>${Object.entries(r.methods).map(([k,v])=>option(k,v)).join('')}</select></label>
    <div class="rs-fields"></div><button class="button primary" data-run>确认并生成产品</button></div>`;
+  if(delivery?.grading?.lineage){
+   const lineage=document.createElement('button');lineage.className='button small';lineage.textContent='产品血缘';
+   lineage.onclick=async()=>{
+    const {showLineage}=await import('./processing.js?v=0.2.5');
+    const steps=[],seen=new Set();
+    let v=r.versions.find(x=>x.id===parent);
+    while(v&&!seen.has(v.id)){seen.add(v.id);steps.unshift(v.label);v=r.versions.find(x=>x.id===v.parent)}
+    showLineage(delivery,{product:source.product,sandbox:steps});
+   };
+   main.prepend(lineage);
+  }
   const version=get('[data-version]'),method=get('[data-method]'),fields=get('.rs-fields');
   version.value=parent;
   onChange?.(parent?version.selectedOptions[0]?.textContent:'');

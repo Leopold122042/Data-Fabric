@@ -9,6 +9,10 @@ async function call(action,data={}){
 }
 const css=`<style>
 dialog.weave{width:min(920px,95vw);max-height:90vh;overflow:auto;border:none;border-radius:20px;margin:auto;padding:24px;color:#173b36}
+.weave .wp-event{padding:14px 18px;margin:10px 0;border:1px solid #dce3ed;border-radius:12px}
+.weave .wp-event summary{cursor:pointer;color:#343264}
+.weave .wp-event summary div{margin:4px 0 0 16px;color:#546675}
+.weave .wp-event[open]{background:#f7f8fc}
 dialog.weave::backdrop{background:#102e3366}
 .weave{line-height:1.65;font-size:14px;min-width:0;overflow-wrap:anywhere}
 .weave .wp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin:16px 0}
@@ -48,6 +52,49 @@ function report(j,c){
  const r=j.result;if(!r)return '';
  return `<p>${esc(j.plan.recipe)}</p>${r.note?'<p>'+esc(r.note)+'</p>':''}${r.forecast?'<h3>未来七天 · '+esc(r.validation[0].model)+'</h3>'+plot(r.forecast,c)+table(r.forecast,c)+'<details><summary>六种方法的两轮七天验证 · MAE 越小越好</summary>'+table(r.validation,c)+'</details><h3>最近 14 个观测日</h3>':''}${plot(r.summary,c)}${table(r.summary,c)}<small>模拟研究场景 · 不用于真实风险判断。相关性不代表因果。</small>`
 }
+function historyCard(item){
+ const t=item.trace, tables=t?.tables||[];
+ const names=tables.map(x=>x.source+' / '+x.table).join('、');
+ const row=document.createElement('details');
+ row.className='wp-event';
+ row.innerHTML=`<summary><strong>${esc(item.title)}</strong> · ${esc(date(item.at))}
+ <div>${esc(names||'暂无可展示的来源字段')} · 查看血缘图</div></summary>
+ <section></section>
+ ${tables.length&&!t.pinned?'<small>旧记录未保存目录版本，字段信息按现有目录解析。</small>':''}
+ <p>原始查询 · ${esc(item.delivery||"旧记录未保存查询编号")}${item.parent&&item.parent!==item.delivery?'<br>直接上游 · '+esc(item.parent):''}
+ ${item.kind!=='delivery'?'<br>本次加工 · '+esc(item.id):''}
+ </p>`;
+ row.ontoggle=async()=>{
+  if(!row.open||row.dataset.drawn)return;
+  const container=row.querySelector('section');
+  try{
+   const {showLineage}=await import('./processing.js?v=0.2.5');
+   container.replaceChildren();
+   showLineage({grading:{lineage:t}},{container,sandbox:item.path||[]});
+   row.dataset.drawn='1';
+  }catch(e){container.textContent='血缘图加载失败，请重新展开。'}
+ };
+ return row;
+}
+async function mountHistory(root){
+ root.insertAdjacentHTML('afterbegin',`<section><h3>我的查询与加工</h3><p>按执行时间倒序排列，点击记录查看血缘图。</p>
+ <div data-events></div><button type="button" class="button small">加载更多</button>
+ <p role="status"></p></section><h3>其他数据产品</h3>`);
+ const panel=root.firstElementChild,button=panel.querySelector('button'),msg=panel.querySelector('[role=status]');
+ let offset=0;
+ button.onclick=async()=>{
+  button.disabled=true;msg.textContent='正在读取血缘…';
+  try{
+   const response=await fetch('/api/portal/lineage-history?offset='+offset,{cache:'no-store'});
+   if(!response.ok)throw Error(response.status===403?'当前账号无权查看血缘':'血缘记录读取失败，请重试');
+   const {items,more}=await response.json();
+   panel.querySelector('[data-events]').append(...items.map(historyCard));
+   offset+=items.length;button.hidden=!more;msg.textContent=offset?'':'暂无已完成的查询或加工';
+  }catch(e){msg.textContent=e.message;button.textContent='重新加载'}finally{button.disabled=false}
+ };
+ await button.onclick();
+}
+
 export async function openProducts(goal='',mode='products',skill=''){
  const d=document.createElement('dialog');d.className='weave';document.body.append(d);d.onclose=()=>d.remove();d.showModal();
  await mount(d,mode,goal,true,skill)
@@ -56,6 +103,11 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
  root.classList.add('weave');
  root.innerHTML=css+(modal?'<button type="button" class="button small" style="float:right" data-close>关闭</button>':'')+`<h3>${mode==='tasks'?'我的加工任务':mode==='graph'?'产品血缘':'数据产品'}</h3><div role="status" class="wp-alert">正在核对目录与权限…</div><div data-content></div>`;
  if(modal)root.querySelector('[data-close]').onclick=()=>root.close();
+ if(mode==='graph'){
+  const history=document.createElement('div');
+  root.insertBefore(history,root.querySelector('[role=status]'));
+  void mountHistory(history);
+ }
  const box=root.querySelector('[data-content]'),status=root.querySelector('[role=status]'),q=s=>box.querySelector(s);
  let info,source,planned;
  async function busy(fn){
@@ -65,7 +117,7 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
  function card(j,i){
   if(j.status==='stale')return mode==='tasks'?'<article>来源结构、授权或策略已变更，请重新规划。<p>'+esc(j.id)+'</p></article>':'';
   const p=j.plan,ready=j.status==='ready',next=j.daily&&j.next?date(j.next*1000):'';
-  if(mode==='graph')return `<article><h3>${esc(p.algorithm)}</h3>${trace(p)}${j.result?.validation?'模型 → '+esc(j.result.validation[0].model):''}</article>`;
+  if(mode==='graph')return `<article><h3>${esc(p.algorithm)}</h3><small>v${esc(j.edition)} · ${esc(date(j.updated_at))}</small>${trace(p)}${j.result?.validation?'模型 → '+esc(j.result.validation[0].model):''}<details data-editions="${i}"><summary>查看历次加工</summary><div></div></details></article>`;
   return `<article><small>${esc(p.source)} · v${j.edition||'—'} · ${date(j.updated_at)}</small><h3>${j.favorite?'★ ':''}${esc(p.algorithm)}</h3>
   <span class="wp-tag">${ready?'已生成':j.status==='pending'?'待确认':'未通过验收'}</span> ${j.paused?'已暂停':next?'下次检查 '+next:''}
   ${j.warning?'<div class="wp-alert">'+(ready?'最新验收未通过，保留上次结果。':'')+esc(j.warning.join('；'))+'</div>':''}
@@ -85,6 +137,17 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   const jobs=info.jobs.map((j,i)=>({j,i})).filter(({j})=>mode==='tasks'||j.status==='ready').sort((a,b)=>Number(!!b.j.favorite)-Number(!!a.j.favorite));
   const opts=info.sources.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
   box.innerHTML=`<div data-planner></div><div data-out></div><div class="wp-grid">${jobs.map(({j,i})=>card(j,i)).join('')||'<p class="wp-empty">暂无记录</p>'}</div><div data-recipes></div>`;
+  if(mode==='graph')box.querySelectorAll('[data-editions]').forEach(el=>{
+   el.ontoggle=async()=>{
+    if(!el.open||el.dataset.loaded)return;
+    const area=el.querySelector('div');area.textContent='正在读取…';
+    try{
+     const r=await call('history',{...ref(info.jobs[el.dataset.editions]),lineage_only:true});
+     area.innerHTML=r.items.map(x=>`<details><summary>v${esc(x.edition)} · ${esc(date(x.updated_at))}</summary>${trace(x.plan)}</details>`).join('')||'暂无版本';
+     el.dataset.loaded='1';
+    }catch(e){area.textContent=e.message}
+   }
+  });
   if(mode!=='products')return;
   if(!opts){
    if(jobs.length)q('[data-planner]').textContent='当前没有符合模板结构和权限的 PostgreSQL 来源。';

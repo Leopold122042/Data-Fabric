@@ -136,7 +136,7 @@ class PortalTest(unittest.TestCase):
     def test_fewer_than_limit_returns_existing_rows(self):
         self.assertEqual(self.execute('B'),[[4.0]])
     def test_unsupported_sql_is_rejected_not_silently_changed(self):
-        for sql in ['SELECT value FROM observations',"SELECT value FROM observations WHERE cohort='A'; DELETE FROM observations", "SELECT DISTINCT ON (value) value FROM observations WHERE cohort='A'", "SELECT value FROM observations WHERE cohort='A' LIMIT 500", "SELECT value FROM observations WHERE cohort='A' OFFSET 1", "SELECT value FROM observations WHERE cohort='A' OR cohort='B'"]:
+        for sql in ['SELECT value FROM observations',"SELECT value FROM observations WHERE cohort='A'; DELETE FROM observations", "SELECT DISTINCT ON (value) value FROM observations WHERE cohort='A'", "SELECT value FROM observations WHERE cohort='A' LIMIT 10001", "SELECT value FROM observations WHERE cohort='A' OFFSET 1", "SELECT value FROM observations WHERE cohort='A' OR cohort='B'"]:
             with self.subTest(sql=sql):
                 response=self.client.post('/api/portal/professional/preview',json={'sql':sql})
                 self.assertGreaterEqual(response.status_code,400,response.text)

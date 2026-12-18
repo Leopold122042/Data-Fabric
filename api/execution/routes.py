@@ -113,7 +113,7 @@ def create_router(runtime,identity):
                 raise DomainError('方案期限无效，不能自动执行',409)
             if deadline.tzinfo is None:
                 raise DomainError('方案期限缺少时区，不能自动执行',409)
-            expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
+            expires_at=min(datetime.now(timezone.utc)+timedelta(days=7),deadline)
             if expires_at<=datetime.now(timezone.utc):
                 raise DomainError('方案已过期，请重新生成并确认',409)
             grant=e.security.grant_for_account_level({

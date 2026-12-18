@@ -213,7 +213,7 @@ class SQLSource:
             table = self.table(connection, physical, fields)
             if calculation['kind'] == 'row_count':
                 metric = func.count()
-            elif calculation['kind'] == 'person_count':
+            elif calculation['kind'] in ('person_count','distinct_count'):
                 field = by_id[calculation['field']]
                 column = table.c[field['name']]
                 if field_type(field) == 'string':

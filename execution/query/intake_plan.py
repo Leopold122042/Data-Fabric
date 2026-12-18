@@ -77,10 +77,10 @@ def query_shape(sql, catalog_store, approved_resource_ids=()):
         except (AttributeError, TypeError, ValueError):
             raise DomainError('SQL行数上限无效，不能生成受控方案', 409)
     else:
-        max_rows = 200
+        max_rows = 10000
     required = [output_field['id'], *(condition['field'] for condition in filters)]
     return {'table': table, 'output_field': output_field, 'filters': filters, 'filter_names': filter_names,
-            'fields': list(dict.fromkeys(required)), 'max_rows': min(max_rows, 200)}
+            'fields': list(dict.fromkeys(required)), 'max_rows': min(max_rows, 10000)}
 
 
 def create_plan(runtime, flow, specification, actor):
@@ -226,13 +226,13 @@ def field_query_shape(sql, catalog_store, approved_resource_ids=()):
     if limit:
         try:max_rows=int(limit.expression.this)
         except (AttributeError,TypeError,ValueError):raise DomainError('SQL行数上限无效',409)
-    else:max_rows=200
+    else:max_rows=10000
     filters=[{'field':filter_field['id'],'op':'=','value':right.this}]
     required=[*(field['id'] for field in output_fields),filter_field['id'],*(field_id for pair in joins_ids for field_id in pair)]
     return {'table':table,'tables':tables,'joins':joins_ids,'output_field':output_fields[0],
         'output_fields':output_fields,'filters':filters,
         'filter_names':[filter_field.get('name','')],'fields':list(dict.fromkeys(required)),
-        'max_rows':min(max_rows,200)}
+        'max_rows':min(max_rows,10000)}
 
 
 def create_field_plan(runtime,flow,specification,actor):

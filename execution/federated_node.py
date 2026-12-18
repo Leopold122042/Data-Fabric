@@ -10,8 +10,9 @@ import sqlite3
 import ssl
 import sys
 import time
+import threading
 from contextlib import closing
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MOD = 2**256
 SCALE = 1000
@@ -26,7 +27,7 @@ def validate(task, dataset):
         raise ValueError('invalid task')
 
 
-def calculate(db, task, site, secret):
+def calculate(db, task, site, secret, stopped=None):
     if site not in ('A','B') or len(secret)!=32:
         raise ValueError('invalid site')
     regression = task['method']=='regression'
@@ -34,10 +35,10 @@ def calculate(db, task, site, secret):
     deadline=time.monotonic()+8
     db.execute('PRAGMA trusted_schema=OFF')
     db.execute('PRAGMA query_only=ON')
-    db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+    db.set_progress_handler(lambda:int(time.monotonic()>deadline or bool(stopped and stopped.is_set())),1000)
     sql = 'SELECT x,y FROM research_input' if regression else 'SELECT x FROM research_input'
     for i,row in enumerate(db.execute(sql)):
-        if i>=LIMIT or time.monotonic()>deadline:
+        if i>=LIMIT or time.monotonic()>deadline or (stopped and stopped.is_set()):
             raise ValueError('source budget exceeded')
         if None in row:
             continue
@@ -70,6 +71,43 @@ def simulate(task, site, key):
         return calculate(db,task,site,bytes.fromhex(key))
 
 
+_lock=threading.Lock()
+_active={}
+
+
+def dispatch(cfg,key,task,cancel=False):
+    # A tombstone also prevents a delayed compute request overtaking cancellation.
+    nonce=task['nonce']
+    ident=(cfg['audit'],nonce)
+    with _lock:
+        with closing(sqlite3.connect(cfg['audit'])) as log,log:
+            log.execute('CREATE TABLE IF NOT EXISTS jobs(nonce TEXT PRIMARY KEY, issued INTEGER, method TEXT)')
+            if cancel:
+                log.execute('INSERT OR IGNORE INTO jobs VALUES (?,?,?)',(nonce,task['issued'],task['method']))
+            else:
+                log.execute('INSERT INTO jobs VALUES (?,?,?)',(nonce,task['issued'],task['method']))
+        if cancel:
+            active=_active.get(ident)
+            if active:
+                active[0].set()
+        else:
+            stopped,done=threading.Event(),threading.Event()
+            _active[ident]=(stopped,done)
+    if cancel:
+        confirmed=not active or active[1].wait(2)
+        return dict(site=cfg['site'],nonce=nonce,stopped=confirmed)
+    try:
+        with closing(sqlite3.connect(Path(cfg['source']).resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            result=calculate(db,task,cfg['site'],key,stopped)
+        if stopped.is_set():
+            raise ValueError('cancelled')
+        return result
+    finally:
+        with _lock:
+            _active.pop(ident,None)
+            done.set()
+
+
 def serve(cfg):
     key=bytes.fromhex(Path(cfg['pair_key']).read_text().strip())
     if len(key)!=32 or cfg['site'] not in ('A','B'):
@@ -85,18 +123,14 @@ def serve(cfg):
             try:
                 fingerprint=hashlib.sha256(self.connection.getpeercert(binary_form=True)).hexdigest()
                 length=int(self.headers.get('Content-Length',0))
-                if (not hmac.compare_digest(fingerprint,cfg['client_sha256']) or self.path!='/v1/compute'
+                if (not hmac.compare_digest(fingerprint,cfg['client_sha256']) or self.path not in ('/v1/compute','/v1/cancel')
                         or not 0<length<=2048):
                     raise ValueError()
                 task=json.loads(self.rfile.read(length))
                 validate(task,cfg['dataset'])
                 if task['method'] not in cfg['methods']:
                     raise ValueError()
-                with closing(sqlite3.connect(cfg['audit'])) as log, log:
-                    log.execute('CREATE TABLE IF NOT EXISTS jobs(nonce TEXT PRIMARY KEY, issued INTEGER, method TEXT)')
-                    log.execute('INSERT INTO jobs VALUES (?,?,?)',(task['nonce'],task['issued'],task['method']))
-                with closing(sqlite3.connect(Path(cfg['source']).resolve().as_uri()+'?mode=ro',uri=True)) as db:
-                    result=calculate(db,task,cfg['site'],key)
+                result=dispatch(cfg,key,task,self.path=='/v1/cancel')
                 data=json.dumps(result).encode()
             except Exception:
                 self.send_error(403,'Task rejected')
@@ -107,7 +141,7 @@ def serve(cfg):
             self.end_headers()
             self.wfile.write(data)
 
-    class Server(HTTPServer):
+    class Server(ThreadingHTTPServer):
         def get_request(self):
             conn,addr=super().get_request()
             conn.settimeout(12)

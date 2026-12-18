@@ -23,6 +23,9 @@ def enforce(store,objects):
 def guard_plan(runtime,plan,action=None):
     from platform_core.resource_acl import plan_keys
     store=runtime.management.store
+    if action:
+        from platform_core.safeguards import channel
+        channel(runtime,plan,action)
     controlled={r['id'] for r in store.list(POLICY) if r['mode']=='controlled'} if action in ('download','qr','token') else set()
     if not controlled and not rules(store):return
     keys=plan_keys(runtime,plan)
@@ -30,6 +33,10 @@ def guard_plan(runtime,plan,action=None):
         if node.get('operation')=='view':
             v=runtime.execution.store.get('view',node['view_id']) or {}
             keys.update(v.get('field_versions',{}))
+    if controlled:
+        # A logical table inherits the export rules of the fields it draws from.
+        from platform_core.safeguards import dependencies
+        keys.update(dependencies(runtime, plan)[1])
     objects=[store.get('object',key) for key in keys if isinstance(key,str)]
     enforce(store,objects)
     for obj in objects:

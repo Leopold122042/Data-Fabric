@@ -87,6 +87,20 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     return sql+' LIMIT '+str(limit)
 
 
+def tuple_count_sql(keys, fields, locations, tables, predicates, minimum):
+    # Keep native column boundaries; concatenating values can cause collisions.
+    columns=[]
+    conditions=list(predicates)
+    for key in keys:
+        expr=locations[key]
+        if field_type(fields[key])=='string':
+            expr=f"NULLIF(TRIM({expr}), '')"
+        columns.append(expr)
+        conditions.append(expr+' IS NOT NULL')
+    rows='SELECT DISTINCT '+','.join(columns)+' FROM '+tables+' WHERE '+' AND '.join(conditions)
+    return 'SELECT COUNT(*) AS count FROM ('+rows+') AS unique_keys HAVING COUNT(*) >= '+str(int(minimum))
+
+
 def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_budget, complete_dataset, fields_by_id,
                             calculation, cleaning):
     """Run an already-validated catalogue query inside a single read-only snapshot."""
@@ -118,7 +132,7 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
     tables=','.join(relations)
     if (calculation or {}).get('kind')=='analysis':
         sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,
-                         view.get('row_limit') or 201,cleaning,parameters)
+                         (row_budget+1 if view.get('row_limit')==QUERY_MAX_ROWS else view.get('row_limit') or QUERY_MAX_ROWS+1),cleaning,parameters)
     else:
         selected=view['group_by'] if mode=='aggregate' else view.get('output_fields',view['fields'])
         names=[fields_by_id[fid]['name'] for fid in selected]
@@ -128,7 +142,7 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
         outputs=[locations[fid] for fid in selected]
         projection=[expression+' AS '+quote(name) for expression,name in zip(outputs,names)]
         metric='COUNT(*)'
-        if calculation and calculation['kind']=='person_count':
+        if calculation and calculation['kind'] in ('person_count','distinct_count'):
             fid=calculation['field']
             column=locations[fid]
             if field_type(fields_by_id[fid])=='string':
@@ -144,6 +158,8 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
             projection.append(metric+' AS count')
             groups=' GROUP BY '+','.join(outputs) if outputs else ''
             sql='SELECT '+','.join(projection)+' FROM '+tables+where+groups+' HAVING '+metric+' >= '+str(int(min_group))
+            if calculation and calculation['kind']=='tuple_count':
+                sql=tuple_count_sql(calculation['keys'],fields_by_id,locations,tables,predicates,min_group)
         elif view.get('distinct') and order and any(item['field'] not in selected for item in ordering):
             hidden=[f'__native_order_{i}' for i in range(len(ordering))]
             selected_sort=[f'{locations[item["field"]]} AS {column}' for item,column in zip(ordering,hidden)]
@@ -155,7 +171,7 @@ def execute_sqlite_snapshot(view, sources, constraints, mode, min_group, row_bud
             sql='SELECT '+('DISTINCT ' if view.get('distinct') else '')+','.join(projection)+' FROM '+tables+where
         if order:
             sql+=' ORDER BY '+order
-        sql+=' LIMIT '+str(row_budget+1 if complete_dataset else view.get('row_limit') or QUERY_MAX_ROWS+1)
+        sql+=' LIMIT '+str(row_budget+1 if complete_dataset or view.get('row_limit')==QUERY_MAX_ROWS else view.get('row_limit') or QUERY_MAX_ROWS+1)
     deadline=time.monotonic()+6
     with closing(sqlite3.connect(sources[0][2].as_uri()+'?mode=ro',uri=True)) as connection:
         connection.execute('PRAGMA query_only=ON')
@@ -283,7 +299,7 @@ class Queries:
             analytic=calculation['kind']=='analysis'
             if (data['output_mode']!='aggregate' or data['group_by']!=calculation.get('groups',[]) or output_fields
                     or table.get('kind')!='table' or table.get('status')!='active'
-                    or (calculation['kind'] not in ('person_count','analysis') and
+                    or (calculation['kind'] not in ('person_count','distinct_count','tuple_count','row_count','analysis') and
                         (joins or any(f.get('parent_id')!=table['id'] for f in fields)))
                     or (joins and data.get('join_validation')!='catalog')):
                 raise DomainError('计数视图需要已登记的数据输入和关联口径')
@@ -304,6 +320,21 @@ class Queries:
                             or (item['op']!='count_distinct' and (field_type(field) not in ('integer','number')
                                 or field_classification(field)=='identifier'))):
                         raise DomainError('统计量必须使用基础表内适用的已分类字段')
+            if calculation['kind']=='row_count' and not any(f['parent_id']==table['id'] for f in fields):
+                raise DomainError('记录计数缺少基础表')
+            if calculation['kind']=='tuple_count':
+                from management.catalog.field_library import FieldLibrary
+                confirmed=FieldLibrary(self.management.store).confirmed()
+                if any(k not in confirmed or k not in by_id or by_id[k]['parent_id']!=table['id']
+                       or field_classification(by_id[k]) not in ('public','internal','health','identifier')
+                       for k in calculation['keys']):
+                    raise DomainError('联合计数需使用本表已确认、已分类的字段')
+            if calculation['kind']=='distinct_count':
+                from management.catalog.field_library import FieldLibrary
+                if (not measure or measure['parent_id']!=table['id']
+                        or measure['id'] not in FieldLibrary(self.management.store).confirmed()
+                        or field_classification(measure) not in ('public','internal','health','identifier')):
+                    raise DomainError('去重统计需要本表已确认、已分类的字段')
             if calculation['kind']=='person_count':
                 from management.catalog.field_library import FieldLibrary
 
@@ -521,7 +552,7 @@ class Queries:
         if complete_dataset and (mode!='object' or calculation or not constraints.get('filters')
                 or type(requested_limit) is not int or not 1<=requested_limit<=DATASET_MAX_ROWS):
             raise DomainError('完整数据集的筛选或交付预算无效',403)
-        if calculation and not analytic and len(sources)==1 and sources[0][0] != LOGICAL_SOURCE:
+        if calculation and calculation['kind']!='tuple_count' and not analytic and len(sources)==1 and sources[0][0] != LOGICAL_SOURCE:
             return self.calculate(view,sources,constraints,min_group)
         if not complete_dataset and requested_limit and requested_limit>max_rows:
             raise DomainError('查询条数超过当前授权上限',403)
@@ -785,7 +816,7 @@ class Queries:
                 bound.extend(derived_filters)
             projection=[expr+' AS '+quote(name) for expr,name in zip(output_expressions,names)]
             metric='COUNT(*)'
-            if calculation and calculation['kind']=='person_count':
+            if calculation and calculation['kind'] in ('person_count','distinct_count'):
                 field_id=calculation['field']
                 value=locations[field_id]
                 if field_type(fields_by_id[field_id])=='string':
@@ -799,6 +830,8 @@ class Queries:
                               and (cleaning_rules or any(item['field'] not in selected for item in order_by)))
             sql='SELECT '+('DISTINCT ' if view.get('distinct') and not ordered_distinct else '')+','.join(projection)+' FROM '+tables+(' WHERE '+' AND '.join(predicates) if predicates else '')
             if mode=='aggregate':sql+=(' GROUP BY '+','.join(str(i+1) for i in range(len(selected))) if selected else '')+' HAVING '+metric+' >= '+str(int(min_group))
+            if calculation and calculation['kind']=='tuple_count':
+                sql=tuple_count_sql(calculation['keys'],fields_by_id,locations,tables,predicates,min_group)
             if ordered_distinct:
                 # Compare only delivered columns. The first row in the requested
                 # order determines the rank of each distinct output row.
@@ -806,9 +839,9 @@ class Queries:
                 bound.extend(projection_values)
             if ordering:
                 sql+=' ORDER BY '+ordering
-            sql+=' LIMIT '+str(row_budget+1 if complete_dataset or logical_input else requested_limit or QUERY_MAX_ROWS+1)
+            sql+=' LIMIT '+str(row_budget+1 if complete_dataset or logical_input or requested_limit==QUERY_MAX_ROWS else requested_limit or QUERY_MAX_ROWS+1)
             if analytic:
-                sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,requested_limit or 201,
+                sql=analysis_sql(calculation,fields_by_id,locations,tables,predicates,min_group,(row_budget+1 if requested_limit==QUERY_MAX_ROWS else requested_limit or QUERY_MAX_ROWS+1),
                                  cleaning,bound,derived_filters)
             physical_plan=con.execute('EXPLAIN '+sql,bound).fetchall()[-1][-1]
             import threading

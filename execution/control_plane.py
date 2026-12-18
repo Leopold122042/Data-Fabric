@@ -21,11 +21,16 @@ class Execution:
         self.security=Security(self.store,catalog_store=self.management.store);self.delivery=Delivery(self.store,self.security);self.delivery.runtime=runtime;self.queries=Queries(self.management,self.store)
         self.lock=threading.RLock();self.security.lock=self.lock;self.stop=threading.Event();self.workers=[]
         self.security.plan_validator=self.current
+        self.security.protection_runtime=runtime
     def start(self):
         for job in self.store.list('job'):
             if job['state']=='running':self.update('job',job,{'state':'interrupted','error':'进程重启，需人工重试'})
         for i in range(2):
             t=threading.Thread(target=self.loop,daemon=True,name='execution-worker-'+str(i));self.workers.append(t);t.start()
+        from execution.federation import monitor_sites
+        sites=threading.Thread(target=monitor_sites,args=(self,),daemon=True,name='site-monitor')
+        self.workers.append(sites)
+        sites.start()
         monitor=threading.Thread(target=self.monitor,daemon=True,name='execution-control-monitor');self.workers.append(monitor);monitor.start()
     def close(self):
         self.stop.set()
@@ -284,11 +289,12 @@ class Execution:
             grade=decide(self.runtime,plan)
             from management.catalog.products import rules, enforce
             minimum=rules(self.runtime.management.store,grade['level'])['minimum'] if plan['output_mode']=='aggregate' else 0
+            minimum=max(minimum,grant.get('protection',{}).get('minimum',0)) if plan['output_mode']=='aggregate' else minimum
             grant={**grant,'min_group_size':max(minimum,grant['min_group_size'])}
             metadata_only=grade['level']==5 and (plan.get('output_policy') or {}).get('origin')=='catalog'
             if grade['level']==5 and not metadata_only:
                 raise DomainError('该服务依赖高度敏感字段，需专项审批或源端计算。未读取记录。',403)
-            live_key=None if metadata_only else fallback.version_key(self,plan,grant)
+            live_key=None if metadata_only or grant.get("protection") else fallback.version_key(self,plan,grant)
             failure=None
             if metadata_only:
                 data_read={'mode':'metadata_only','read_at':now()}
@@ -401,6 +407,13 @@ class Execution:
                     protect_difference(self.store,job['actor'],plan,grade,output,minimum)
                     delivery=self.delivery.create(output,plan,job['grant_id'],job['actor'],job['id'],
                                                   data_read=data_read,comparison_delivery_id=comparison)
+                    if grant.get('protection'):
+                        from platform_core.safeguards import audit
+                        audit(self.runtime,job['actor'],'delivery',grant=grant['id'],job=job['id'],
+                              delivery=delivery['id'],plan=plan['id'],grade=grade['level'],minimum=minimum,
+                              operations=[n.get('operation') for n in plan['nodes']],
+                              read_mode=(data_read or {}).get('mode'),
+                              digest=delivery['receipt']['result_digest'])
                     if live_key and not failure:
                         fallback.remember(self,live_key,delivery)
             state='success';timeline.append({'stage':'delivered','time':now(),'delivery_id':delivery['id']})
@@ -424,7 +437,12 @@ class Execution:
                 evidence['data_read']=data_read
         self.evidence.record(evidence)
         with self.lock:
-            active=self.store.require('job',job['id']);return self.update('job',active,{'state':state,'error':error,'error_kind':error_kind,'nodes':node_states,'timeline':timeline,'delivery_id':evidence['delivery_id']})
+            active=self.store.require('job',job['id'])
+            if active.get('cancel_requested') and not delivery:
+                active={**active,'stop_receipt':{'worker':threading.current_thread().name,'at':now(),
+                        'scope':'本地执行器已退出计算，不代表外部节点已停止'}}
+                state='cancelled'
+            return self.update('job',active,{'state':state,'error':error,'error_kind':error_kind,'nodes':node_states,'timeline':timeline,'delivery_id':evidence['delivery_id']})
     def get_view(self,plan,node):return self.store.require('view',node['view_id'],plan['view_versions'][node['view_id']])
     def loop(self):
         while not self.stop.wait(.25):
@@ -518,6 +536,7 @@ class Execution:
                     self.delivery.destroy(d['id'],'demo-platform')
 
     def monitor(self):
+        last_check=0
         while not self.stop.wait(.25):
             try:
                 with self.lock:
@@ -526,7 +545,13 @@ class Execution:
                             grant=self.store.get('grant',job['grant_id'])
                             if not grant or grant['status']!='active' or timestamp(grant['expires_at'])<=datetime.now(timezone.utc):
                                 self.update('job',job,{'cancel_requested':True,'cancel_reason':'授权已撤销或到期','blocked_observed_at':now()})
+                if time.monotonic()-last_check>=5:
+                    from platform_core.safeguards import reconcile
+                    last_check=time.monotonic()
+                    reconcile(self.runtime)
                 self.consume_events();self.tick_triggers();self.cleanup()
             except Exception:
+                import logging
+                logging.getLogger(__name__).exception("执行监控检查失败")
                 # No authorization decision falls back to allow. Guards recheck synchronously.
                 continue

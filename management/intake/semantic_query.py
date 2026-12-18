@@ -27,7 +27,8 @@ from execution.dataset_quality import SKILL_ID as DATASET_QUALITY_SKILL
 INTENT_SCHEMA = {'type':'object','additionalProperties':False,
     'required':['summary','guidance','entity','outputs','filters','order_by','limit','questions','selection'],
     'properties':{
-        'selection':{'type':'string','enum':['records','latest','earliest','count','count_people','analysis']},
+        'selection':{'type':'string','enum':['records','latest','earliest','count','count_people','count_distinct','joined_rows','analysis']},
+        'count_field':{'anyOf':[{'type':'string'},{'type':'array','minItems':2,'maxItems':10,'items':{'type':'string'}}]},
         'summary':{'type':'string'}, 'guidance':{'type':'string'}, 'entity':{'type':'string'},
         'outputs':{'type':'array','maxItems':10,'items':{'type':'string'}},
         'filters':{'type':'array','items':{'type':'object','additionalProperties':False,
@@ -76,16 +77,16 @@ def interpret(text, catalog, correction=None, client=None, permission_context=No
 日期条件属于相应字段，不能当执行期限；1995年之前表示 < 1995-01-01；不要擅自增加近30天条件。
 查询患者列表且没指定输出时，默认返回 patient_id，并说明此默认选择。检验项目、诊断、科室等条件出现在筛选中时，只有用户也明确要求返回这些值，才把相应字段同时放进 outputs。例如「查做过某检验的患者编号、性别和科室」的数值字段不在 outputs。
 confirmed_links 是平台已登记可执行的关系。输出、过滤和排序字段可来自不同逻辑表，平台会搜索并补齐中间表。优先保留用户所需字段和筛选。不要仅因为字段分散在多表而询问用户关联字段或要求提供患者 ID。
-明细支持AND条件（= != < <= > >=）、目录中的已登记关联、排序和1至200条限制。单值计数将outputs和order_by设为空数组，limit=1。问“有多少条记录”用selection=count，问“有多少人”用selection=count_people。患者或作者标识可以通过已登记的关系关联；由平台搜索实际路径并按人员标识去重。字典条目、设备、论文及业务事件没有人员口径时请明确原因并列出可选方向。无法统计人数时不要自动改成记录数或明细。
-按分组统计、按字段去重或求平均值/合计/最值时，使用 selection="analysis"，outputs 和 order_by 留空，填写 analysis={"groups":["表.维度字段"],"measures":[{"op":"avg","field":"表.数值字段"}]}。groups 可为空以计算全体；measures 为空表示只输出每组基础表记录数。去重人数用 count_distinct 和已登记人员标识。所有 measures 必须来自 entity 基础表。组字段和条件可来自其他逻辑表，平台自动寻找关联。按每个分组内的基础表记录去掉关联产生的重复，保留计数列。基础表选择应对应用户要求的统计单位。
-“按某字段分组”只填 analysis.groups，与 filters 无关。filters 只填写用户明确指定了筛选值的条件；缺少值的条件用 questions 澄清，不得填空字符串、null、默认值、占位符。示例「从 2025-03-04 起按科室统计就诊费用平均值」：analysis.groups=["visit.department"]，analysis.measures=[{"op":"avg","field":"visit.cost"}]，filters=[{"field":"visit.admitted_at","op":">=","value":"2025-03-04"}]，outputs=[]，limit=200，questions=[]。
+明细支持AND条件（= != < <= > >=）、目录中的已登记关联、排序和1至10000条限制。单值计数将outputs和order_by设为空数组，limit=1。先确定用户要计数的对象和一行代表的含义。单表行数用selection=count，人员数量用count_people。其他独立对象、事件或不同取值用selection=count_distinct，entity为目标对象所在表，count_field必须是目录中能代表该对象的表名.字段名。跨表过滤仍按目标标识去重，不用关联键替代目标标识。primary_key 表示行标识，只有行粒度符合目标时才能使用。联合主键不可取单列代替；联合去重时count_field使用同表字段引用数组。无法确定统计字段时用count_distinct并省略count_field，由平台提供选择。仅明确要求全部关联匹配行数时用joined_rows。不要把记录数和实体数互换。
+按分组统计或求平均值/合计/最值时，使用 selection="analysis"，outputs 和 order_by 留空，填写 analysis={"groups":["表.维度字段"],"measures":[{"op":"avg","field":"表.数值字段"}]}。groups 可为空以计算全体；measures 为空表示只输出每组基础表记录数。去重人数用 count_distinct 和已登记人员标识。所有 measures 必须来自 entity 基础表。组字段和条件可来自其他逻辑表，平台自动寻找关联。按每个分组内的基础表记录去掉关联产生的重复，保留计数列。基础表选择应对应用户要求的统计单位。
+“按某字段分组”只填 analysis.groups，与 filters 无关。filters 只填写用户明确指定了筛选值的条件；缺少值的条件用 questions 澄清，不得填空字符串、null、默认值、占位符。示例「从 2025-03-04 起按科室统计就诊费用平均值」：analysis.groups=["visit.department"]，analysis.measures=[{"op":"avg","field":"visit.cost"}]，filters=[{"field":"visit.admitted_at","op":">=","value":"2025-03-04"}]，outputs=[]，limit=10000，questions=[]。
 组合统计使用已登记的内连接。要求保留未匹配对象、按对象自定义相对时间窗、计算覆盖率等口径时，只有可用服务确实能落实才选该服务；否则给出具体缺口，保留原始要求。清楚区分按已有记录统计与按一生首次事件统计。
 summary_scopes 是目录登记的汇总口径。使用这种表统计人数时，只支持用 cohort_field 等于一个登记值筛选。口径未确定时，filters 留空，唯一问题使用 question_keys=["filter.summary_scope"]。如果用户还要求此表无法应用的其他条件，保留这些条件并明确说明限制；不要用固定汇总代替有额外条件的统计。
 筛选具体诊断时使用目录登记的诊断编码或名称字段。diagnosis_scopes 是术语参考范围，只有用户意图与口径一致时才能使用。编码或诊断名称有歧义时提供不同范围的可点选选项。找不到可靠编码时可询问是否按原诊断名称查找。去重患者人数需要实际诊断条件与已登记的人员关联，不能用其他诊断汇总或全库人数代替。
 集合使用op=in和数组，例如["E10","E11"]。闭区间使用op=between和两个端点。编码前缀使用op=prefix和前缀文字，value里不写通配符。保留用户指定的上下界及是否包含端点。
 用户要年龄时优先选择目录中由出生日期计算的age_years，age_basis说明是否估算。明细去重比较所有输出列，整行完全相同时合并。保留用户要求的所有输出字段。用于筛选、关联或排序的隐藏字段不参与整行比较。
 应用户要求清洗时用 cleaning，每项有 op 和明确目录字段 field。支持 trim（去首尾空白）、date_iso（统一年月日格式）、missing_report（检查空值）、flag_outliers（按用户确认的 min 和 max 检查范围）、drop_missing、fill_missing（需 value）、scale（需 factor）。只作用于用户返回的明细字段，或组合统计的分组及计算字段。缺失和异常检查在明细结果展示。清洗不改源库。用户笼统要求清洗时先检查缺失和按全部输出列去重；删除、填补、换算和异常判定参数需要有明确依据，未给出时提供选项或问缺失参数。保留原有筛选和关联，清洗后的值参与去重与统计。
-没有指定条数默认200并说明；最近N条必须找到记录自身的时间字段，降序且limit=N；不足N条返回实际记录。
+没有指定条数填10000，说明预览前200条；最近N条必须找到记录自身的时间字段，降序且limit=N；不足N条返回实际记录。
 “最近”必须按具有时间语义的字段排序，绝不能按patient_id等标识符代替时间排序。没有文书时间或就诊关联不能借用其他记录时间排序；询问用户，不能任意选N条。用户明确允许全量无序时移除排序条件。
 性别等枚举值遵循字段定义；没有映射时保留用户原值，不编造编码。
 区分需要返回的列与仅用于筛选/排序的列；不要遗漏或改写用户的任何条件。
@@ -100,7 +101,7 @@ questions非空时，要明确当前还没有可执行查询、没有读取数�
 目录匹配到的表若connected为false，要说明数据源未连接或不可用；不得说成没有查询结果。
 只有服务端已作出权限拒绝时才能说无权/没有权限；意图解析阶段不得自行判定权限拒绝。
 形成有效查询时，说明已匹配的表或字段、用户仍需核对；明确查询尚未执行。
-返回完整结构：{"selection":"records", "summary":"简洁准确的理解及默认选择", "guidance":"基于本次目录与权限事实的用户提示", "entity":"查询对象的表名", "outputs":["table.field"], "filters":[{"field":"table.field","op":"=","value":"具体值"}], "order_by":[{"field":"table.field","direction":"desc"}], "limit":200, "questions":[]}。
+返回完整结构：{"selection":"records", "summary":"简洁准确的理解及默认选择", "guidance":"基于本次目录与权限事实的用户提示", "entity":"查询对象的表名", "outputs":["table.field"], "filters":[{"field":"table.field","op":"=","value":"具体值"}], "order_by":[{"field":"table.field","direction":"desc"}], "limit":10000, "questions":[]}。
 questions为字符串数组。choices与questions按顺序对应，每项包含供用户点选的选项。问题只有一个、选项选中后即可形成完整查询时，返回 {"label":"选项文字","intent":完整查询意图}，其中intent.questions为空并保留请求的其他筛选。还缺其他条件时使用字符串选项。最匹配的选项放第一项。确实需要用户提供未知值时才用空数组，不得编造编码或字段。
 request为原始问题，clarifications为按时间顺序记录的已确认问答。使用用户的answer作为已确认的口径，不能把question的备选描述当成用户选择。不得再问已回答的问题。新问题必须描述尚未解决的不同条件。question_keys 与 questions 逐项对应，使用稳定的短英文标识区分查询口径，例如 metric.output 或 filter.diagnosis_scope。同一个口径换种问法也应沿用原有标识。
 '''
@@ -115,6 +116,7 @@ request为原始问题，clarifications为按时间顺序记录的已确认问�
                              else {'role_hint':'日期或时间'} if temporal_field(f, f.get('label',''),f.get('type','')) else {}),
                           'ref':name+'.'+f['name']} for f in table['fields']
                          if not tools or f.get('status','confirmed')=='confirmed'],
+               **({'primary_key':table['primary_key']} if table.get('primary_key') else {}),
                'confirmed_links':table.get('confirmed_links',[])}
         scopes=registered_summary_scopes(table)
         if scopes:
@@ -236,6 +238,10 @@ def includes_workbook_summary(skill):
     )
 
 
+class CountChoice(DomainError):
+    pass
+
+
 class JoinPathChoice(DomainError):
     def __init__(self, paths):
         super().__init__('有多个可用关联路径，请选择本次口径。',409)
@@ -280,7 +286,7 @@ def intent_cleaning_rules(intent):
 def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False):
     from sqlglot import exp
     if 'limit' in intent and intent['limit'] is None:
-        intent={**intent,'limit':200}
+        intent={**intent,'limit':200 if complete_dataset else 10000}
     if 'analysis' in intent:
         from management.intake.analysis import normalize_analysis_intent
         intent=normalize_analysis_intent(intent)
@@ -313,8 +319,8 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
         return exp.column(f['name'], table=t.get('table') or t['name'], quoted=True)
     selection=intent.get('selection') or ('latest' if re.search('最近|最新',intent['summary']) else 'records')
     analytical=selection=='analysis'
-    aggregate=selection in ('count','count_people','analysis')
-    if complete_dataset and (aggregate or selection != 'records' or intent['limit'] != 200):
+    aggregate=selection in ('count','count_people','count_distinct','joined_rows','analysis')
+    if complete_dataset and (aggregate or selection != 'records' or intent['limit'] not in (200,10000)):
         raise DomainError('科研数据集需要明确范围内的完整明细。请指定时间或业务条件；指定前几条或汇总请使用普通查询。')
     if 'analysis' in intent and not analytical:
         raise DomainError('包含分组或计算量的意图需要使用组合统计')
@@ -357,8 +363,8 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
         if not isinstance(item,dict) or set(item)!={'field','direction'} or item['direction'] not in ('asc','desc'):
             raise DomainError('排序需要明确字段与方向')
         ordering.append(exp.Ordered(this=column(item['field']),desc=item['direction']=='desc',nulls_first=False))
-    if type(intent['limit']) is not int or not 1<=intent['limit']<=200:
-        raise DomainError('返回条数必须在1至200之间')
+    if type(intent['limit']) is not int or not 1<=intent['limit']<=10000:
+        raise DomainError('返回条数必须在1至10000之间')
     entity=[t for t in tables if str(t.get('table') or t['name']).casefold()==str(intent['entity']).casefold()]
     if len(entity)!=1:raise DomainError('查询对象没有唯一匹配目录表')
     if selection in ('latest','earliest'):
@@ -391,7 +397,20 @@ def compile_intent(intent, store, visible_tables=None, *, complete_dataset=False
                 raise DomainError('请为统计量选择已登记字段及计算方式')
             outputs.append(measure_sql(item['op'],column(item['field'])).as_(f'metric_{index}'))
     elif aggregate:
-        if selection=='count':
+        if selection=='count_distinct' or (selection=='count' and intent.get('count_field')):
+            if not intent.get('count_field'):
+                raise CountChoice('请确认统计对象的去重字段')
+            key=intent['count_field']
+            if isinstance(key,list):
+                if not 2<=len(key)<=10:
+                    raise DomainError('请选择 2 到 10 个联合去重字段')
+                target=exp.Tuple(expressions=[column(k) for k in key])
+            else:
+                target=column(key)
+            metric=exp.Count(this=exp.Distinct(expressions=[target]))
+        elif selection in ('count','joined_rows'):
+            if selection=='count' and (len(used)>1 or intent.get('join_path')):
+                raise CountChoice('关联后可能产生重复记录，请选择统计口径')
             metric=exp.Count(this=exp.Star())
         elif main_name in SUMMARY_TABLES:
             metric=exp.Max(this=column(f'{main_name}.patient_count'))
@@ -679,7 +698,7 @@ def diabetes_details_question(text,catalog,clarifications):
             'outputs':['patient.patient_id','patient.age_years','patient.age_basis'],'distinct':True,
             'filters':[{'field':'visit.diagnosis_code','op':'>=','value':start},
                        {'field':'visit.diagnosis_code','op':'<','value':end}],
-            'order_by':[{'field':'patient.patient_id','direction':'asc'}],'limit':200,'questions':[]}})
+            'order_by':[{'field':'patient.patient_id','direction':'asc'}],'limit':10000,'questions':[]}})
     question='已保留你选的诊断范围。是否使用模拟 HIS 查询年龄和编号明细？' if scope else '请选择模拟 HIS 的 ICD‑10 诊断范围。'
     return {'summary':'糖尿病患者年龄和编号明细','questions':[question],
             'guidance':'模拟 HIS 支持逐人交付年龄和患者编号。Doris 的已发布年龄服务提供统计汇总。'},options
@@ -777,7 +796,7 @@ def try_link_resolution(intent, store, visible_tables):
         shape=compile_intent(candidate,store,visible_tables)
         if shape and shape.get('joins'):
             return candidate,shape
-    except (FieldReferenceChoice,JoinPathChoice):
+    except (FieldReferenceChoice,JoinPathChoice,CountChoice):
         raise
     except DomainError:
         pass
@@ -795,7 +814,7 @@ def requested_distinct(text, clarifications):
 
 def with_result_distinct(intent, text, clarifications, preserve_grain):
     """Apply the output grain consistently to model plans and confirmed choices."""
-    if intent.get('selection') in ('count','count_people','analysis') or 'analysis' in intent:
+    if intent.get('selection') in ('count','count_people','count_distinct','joined_rows','analysis') or 'analysis' in intent:
         return intent
     explicit=requested_distinct(text,clarifications)
     return {**intent,'distinct':explicit if explicit is not None else not preserve_grain or 'clean' in requested_steps(text)}
@@ -859,6 +878,28 @@ def clarification_options(intent, index, store, catalog):
 
 
 def plan_choices(error, intent, catalog):
+    if isinstance(error,CountChoice):
+        table=next((t for t in catalog if (t.get('table') or t.get('name')).casefold()==intent['entity'].casefold()),{})
+        options=[]
+        fields=[f for f in table.get('fields',[]) if f.get('status','confirmed')=='confirmed'
+                and f.get('classification') in ('public','internal','health','identifier')]
+        primary=table.get('primary_key',[])
+        if 2<=len(primary)<=10 and set(primary)<={f['name'] for f in fields}:
+            refs=[intent['entity']+'.'+key for key in primary]
+            label='按联合主键去重（'+'、'.join(primary)+'）'
+            options.append(dict(id='grain-key',label=label,recommended=True,
+                intent=dict(intent,selection='count_distinct',count_field=refs,questions=[],summary=label)))
+        for f in sorted(fields,key=lambda x:table.get('primary_key')!=[x['name']]):
+            ref=intent['entity']+'.'+f['name']
+            label='按 '+(f.get('label') or f['name'])+' 去重（'+ref+'）'
+            options.append(dict(id='grain-'+str(len(options)),label=label,recommended=table.get('primary_key')==[f['name']],
+                intent=dict(intent,selection='count_distinct',count_field=ref,questions=[],summary=label)))
+        if intent['selection']=='count':
+            options.append(dict(id='joined-rows',label='统计关联后的每一行（含重复匹配）',recommended=False,
+                intent=dict(intent,selection='joined_rows',questions=[],summary='按关联后的全部匹配行计数')))
+        if not options:
+            raise DomainError('当前表没有可用于去重统计的已确认字段，请调整查询对象或核对字段定义')
+        return {**intent,'questions':[str(error)]},options
     if isinstance(error,FieldReferenceChoice):
         return field_choices(error,intent,catalog)
     options=[{'id':f'route-{i}','recommended':i==0,
@@ -925,6 +966,12 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
     selected=provider if provider is not None else (existing or {}).get('ai_provider')
     client=IntakeLLM(provider=selected)
     catalog=[dict(t,confirmed_links=[]) for t in catalog]
+    # Structural hints are scoped to the same fields as the prompt.
+    keys={o['id'] for o in store.list('object') if o.get('kind')=='field'
+          and (o.get('structure') or {}).get('primary_key')}
+    for table in catalog:
+        table['primary_key']=[f['name'] for f in table['fields'] if f['id'] in keys
+                              and f.get('status','confirmed')=='confirmed']
     by_id={t['id']:t for t in catalog}
     _,link_fields,edges=executable_links(store,set(by_id))
     for left,right in edges:
@@ -984,7 +1031,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             shape=compile_intent(intent,store,set(by_id),complete_dataset=complete_dataset)
             if not shape or not {t['id'] for t in shape['tables']}<=set(by_id):
                 raise DomainError('当前目录无法按已选择的口径生成查询，请重新选择。',409)
-        except (FieldReferenceChoice,JoinPathChoice) as exc:
+        except (FieldReferenceChoice,JoinPathChoice,CountChoice) as exc:
             intent,options=plan_choices(exc,intent,catalog)
             shape=None
     elif preset:
@@ -1097,7 +1144,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
                         stop_reason='已保存你确认的口径，模型暂未生成可执行的查询。可以保留这些答案重新理解，或修改需求。'
                 complete_dataset=planned_complete
                 break
-            except (FieldReferenceChoice,JoinPathChoice) as exc:
+            except (FieldReferenceChoice,JoinPathChoice,CountChoice) as exc:
                 intent,options=plan_choices(exc,intent,option_catalog)
                 shape=None
                 break
@@ -1131,7 +1178,7 @@ def prepare(runtime, text, actor, catalog, existing=None, provider=None, permiss
             shape=None
     if shape and shape.get('joins') and 'join_path' not in intent:
         intent={**intent,'join_path':shape['joins']}
-    if shape and shape.get('joins') and (shape.get('calculation') or {}).get('kind')=='person_count':
+    if shape and shape.get('joins') and intent.get('selection')=='count_people' and (shape.get('calculation') or {}).get('kind')=='person_count':
         intent={**intent,'count_field':shape['calculation']['field']}
     questions=intent.get('questions',[])
     permission_context=permission_context or {}

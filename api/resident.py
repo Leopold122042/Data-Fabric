@@ -42,6 +42,9 @@ def check(runtime,user,job):
     if not user or user.get('must_change_password') or user['id']!=job['owner']:raise DomainError('无权访问此计划',403)
     require_action(user,'delivery.read')
     plan=job['plan']
+    from platform_core.safeguards import resident
+    if resident(runtime,plan,user)!=job.get('protection',{}):
+        raise DomainError('来源许可版本变化，请重新规划数据产品',403)
     args=(weave.resolve_product(runtime,user,plan['op'],plan['key'],plan['params'])
           if plan['op'] in weave.RECIPES else resolve(runtime,user,plan['op'],plan['key']))
     if args[0]!=plan:raise DomainError('来源结构或使用策略已变化，请重新确认计划',409)
@@ -169,7 +172,8 @@ def router(runtime,identity):
                 choices={k:v for k,v in catalog(runtime,who).items() if v['source']==body.get('source') and v['kind']!='source'}
                 op,key=propose(body.get('goal'),choices)
             plan=resolve(runtime,who,op,key)[0]
-            return reply(store.save(JOB,new_id('SRCJOB'),dict(owner=uid,plan=plan,status='pending',daily=body.get('daily') is True),
+            from platform_core.safeguards import resident
+            return reply(store.save(JOB,new_id('SRCJOB'),dict(owner=uid,plan=plan,protection=resident(runtime,plan,who),status='pending',daily=body.get('daily') is True),
                 0,uid,'规划源端计算，等待确认'))
         j=store.require(JOB,body.get('id',''))
         if j['owner']!=uid or j['version']!=body.get('version'):raise DomainError('任务已变化或不可访问',409)
@@ -181,6 +185,9 @@ def router(runtime,identity):
             versions=[v for v in store.history(JOB,j['id']) if v['status']=='ready']
             if j['plan']['op'] in weave.RECIPES:
                 versions=list({v['edition']:v for v in versions}.values())
+            if body.get('lineage_only') is True:
+                return reply({'items':[dict(edition=v.get('edition'),updated_at=v['updated_at'],
+                                            plan=v['plan']) for v in versions]})
             return reply({'items':versions[:30]})
         raise DomainError('请先确认执行计划')
     return routes

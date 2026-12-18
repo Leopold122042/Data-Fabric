@@ -100,7 +100,8 @@ def editor(flow, catalog):
         'fields': list(fields.values()), 'filters': filters,
         'outputs': [field['id'] for field in shape['output_fields']],
         'groups': calculation.get('groups', []), 'measures': calculation.get('measures', []),
-        'count_field': calculation.get('field') if kind == 'person_count' else None,
+        'count_keys': calculation.get('keys',[]),
+        'count_field': calculation.get('field') if kind in ('person_count','distinct_count') else None,
         'identifier_field':next((field['id'] for field in (name_owner or {}).get('fields',[])
                                  if field['name']=='patient_id' and field['id'] in fields),None),
         'measure_options': ANALYSIS_MEASURES,
@@ -211,7 +212,13 @@ def revised_intent(flow, catalog, body):
     intent['order_by'] = [{
         'field': reference(checked_field(fields,item['field'])), 'direction':item['direction'],
     } for item in shape['order_by']]
-    if kind=='person_count':
+    if kind=='tuple_count':
+        if groups or measures:
+            raise DomainError('联合去重暂不支持追加分组或指标，请保留联合口径或重新选择统计方式')
+        intent['count_field']=[reference(checked_field(fields,k)) for k in calculation['keys']]
+    elif kind=='distinct_count' or original.get('selection')=='count_distinct':
+        intent['count_field']=reference(checked_field(fields,calculation['field']))
+    elif kind=='person_count':
         intent['count_field']=calculation['field']
     selection = original.get('selection') or (
         'latest' if re.search('最近|最新',original['summary']) else 'records')
@@ -221,7 +228,7 @@ def revised_intent(flow, catalog, body):
         if selection=='analysis':
             intent['analysis']={'groups':[reference(field) for field in groups],'measures':measures}
             if groups and not calculation.get('groups'):
-                intent['limit']=200
+                intent['limit']=10000
     old_fields = {item['field'] for item in shape['filters']} | {item['id'] for item in shape['output_fields']}
     old_fields.update(calculation.get('groups',[]))
     old_fields.update(item['field'] for item in calculation.get('measures',[]))

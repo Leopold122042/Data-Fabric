@@ -10,7 +10,7 @@ from fastapi import APIRouter,Request
 from fastapi.responses import JSONResponse
 
 from execution import research
-from execution.result_downloads import read_active_delivery, download_permissions, read_download
+from execution.result_downloads import read_active_delivery, download_permissions, file_output_allowed, read_download
 from execution.security.control import timestamp
 from management.catalog import products, grading
 from platform_core.access import level_for,require_action,project_result
@@ -56,6 +56,9 @@ def issue(runtime,who,b):
     else:
         raise DomainError('无效的令牌类型')
     plan,d,grade=current(runtime,who,flow,delivery)
+    if mode=='model':
+        from platform_core.safeguards import channel
+        channel(runtime,plan,'model')
     if ('qr' if mode=='qr' else 'token') not in grade['rights']:raise DomainError('请申请对应的交付权限',403)
     grading.permit(runtime,plan,'qr' if mode=='qr' else 'token',who)
     from platform_core.resource_acl import verified_admin
@@ -75,6 +78,8 @@ def issue(runtime,who,b):
     obj=store.save(TOKEN,oid,{'owner':who['id'],'account_level':level_for(who),'mode':mode,
         'expires':end.isoformat(),'remaining':calls,'revoked':False,'level':grade['level'],
         'flow':flow,'delivery':delivery,'project':project,'digest':d['receipt']['result_digest']},0,who['id'],'签发受控访问凭证')
+    from platform_core.safeguards import audit
+    audit(runtime,who['id'],'签发凭证',delivery=delivery,mode=mode)
     return {**metadata(obj),**({'token':secret} if mode!='qr' else {})}
 
 
@@ -104,6 +109,8 @@ def use(runtime,oid,body,viewer=None):
         if r['mode'] in ('model','compute') and ((method=='regression')!=(r['mode']=='model')):
             raise DomainError('令牌用途不匹配',403)
         store.save(TOKEN,oid,{**r,'remaining':r['remaining']-1},r['version'],who['id'],'核销访问次数')
+        from platform_core.safeguards import audit
+        audit(runtime,who['id'],'核销凭证',delivery=r['delivery'],mode=r['mode'])
         if viewer:
             read_download(runtime,r['flow'],r['delivery'],who,account_qr=True)
             return {'flow':r['flow'],'delivery':r['delivery']}
@@ -116,7 +123,22 @@ def use(runtime,oid,body,viewer=None):
         return result
 
 
-SERVICES={'view':'字段查看','sandbox':'科研沙箱','compute':'指定计算','token':'API 令牌','dataset':'数据集交付'}
+SPECIAL_DOWNLOAD = 'special_download'
+SERVICES={SPECIAL_DOWNLOAD:'专项下载（JSON 文件）','preview':'专项在线查看（最多 200 行，不含下载）','view':'字段查看','sandbox':'科研沙箱','compute':'指定计算','token':'API 令牌','dataset':'数据集交付'}
+
+
+def require_special_download(runtime, who, plan, delivery, scope, keys):
+    require_action(who, 'delivery.download')
+    from platform_core.residency import guard_plan
+    guard_plan(runtime, plan, 'download')
+    summary = plan['output_mode'] == 'aggregate'
+    actions = {'summary', 'product', 'download'} if summary else {'view', 'download'}
+    if not keys or any(not actions <= scope.rights(who, key, review_actions=actions) for key in keys):
+        raise DomainError('当前资源的访问规则禁止本次专项下载。', 403)
+    grant = runtime.execution.store.require('grant', delivery['grant_id'])
+    if grant.get('contract_id') and (
+            plan.get('circulation_mode') != 'download' or not file_output_allowed(plan)):
+        raise DomainError('本次合约的交付范围不允许文件下载。', 403)
 
 
 def scope_options(runtime,who,ref):
@@ -126,6 +148,31 @@ def scope_options(runtime,who,ref):
     result=d['result']
     choices={}
     methods={}
+    download_reason = ''
+    catalog_result = (result.get('columns') and len(plan.get('nodes', [])) == 1
+                      and plan['nodes'][0]['operation'] == 'view')
+    if level >= 4 and catalog_result:
+        from platform_core.resource_acl import current as acl, plan_keys
+        from platform_core.safeguards import channel
+        scope = acl(runtime)
+        keys = plan_keys(runtime, plan)
+        if plan['output_mode'] == 'object' and keys and all(
+                'view' in scope.rights(who, key, review_actions=('view',)) for key in keys):
+            try:
+                channel(runtime, plan, 'detail')
+            except DomainError:
+                pass
+            else:
+                choices['preview'] = SERVICES['preview']
+        if level == 5:
+            try:
+                require_special_download(runtime, who, plan, d, scope, keys)
+            except DomainError as exc:
+                download_reason = str(exc)
+            else:
+                choices[SPECIAL_DOWNLOAD] = SERVICES[SPECIAL_DOWNLOAD]
+    elif level == 5:
+        download_reason = '当前交付类型没有可供专项下载的查询结果。'
     if level<3:
         grant=runtime.execution.store.require('grant',d['grant_id'])
         result=project_result(result,who,grant['min_group_size'],authorized=True,
@@ -149,7 +196,7 @@ def scope_options(runtime,who,ref):
     if flags['token'] and ('dataset' in choices or methods):
         choices['token']=SERVICES['token']
     return {'choices':choices,'columns':result['columns'],'methods':methods,'level':level,
-            'expires':d['receipt']['expires_at']},d,g,result
+            'expires':d['receipt']['expires_at'],'download_reason':download_reason},d,g,result
 
 
 def reference(ref,d):
@@ -210,6 +257,13 @@ def execute_scope(runtime,who,r,b,*,bearer=False):
         raise DomainError('审批账户已失效',403)
     opt,d,result=check_scope(runtime,who,r)
     kind=r['kind']
+    from platform_core.safeguards import channel
+    plan=runtime.execution.get(d['plan_id'],d['plan_version'])
+    channel(runtime,plan,kind)
+    if kind=='dataset' or (kind=='token' and r.get('method')=='read'):
+        channel(runtime,plan,'download')
+    if kind=='compute' or (kind=='token' and r.get('method')!='read'):
+        channel(runtime,plan,'sandbox')
     fields=r['selected']
     if kind=='token' and not bearer:
         if r.get('issued'):
@@ -233,9 +287,35 @@ def execute_scope(runtime,who,r,b,*,bearer=False):
         method,fields=args['method'],args['selected']
     else:
         method=r['method']
+    if kind in ('preview', SPECIAL_DOWNLOAD):
+        channel(runtime, plan, 'detail' if plan['output_mode'] == 'object' else 'compute')
+        grant = store.require('grant', d['grant_id'])
+        if kind == SPECIAL_DOWNLOAD and plan['output_mode'] == 'aggregate':
+            minimum = products.rules(runtime.management.store, r['level'])['minimum']
+            grant = {**grant, 'min_group_size': max(grant['min_group_size'], minimum)}
+        if (d['receipt'].get('data_read') or {}).get('mode') == 'metadata_only':
+            from execution.constraints import compile_node
+            from execution.query.fallback import read_view
+            node = plan['nodes'][0]
+            view = runtime.execution.get_view(plan, node)
+            constraints = compile_node(plan['execution_policy'], node, view)
+            if constraints != node.get('query_constraints'):
+                raise DomainError('原查询范围已变化，请重新申请', 409)
+            result, _ = read_view(runtime.execution, view, plan, grant, constraints, fresh=True)
+            if result['columns'] != opt['columns']:
+                raise DomainError('结果字段已变化，请重新申请', 409)
+        if kind == SPECIAL_DOWNLOAD:
+            protected = products.enforce(result, plan, grant['min_group_size'])
+            # Enforced results can include UI-only status and explanation fields.
+            result = {k: v for k, v in protected.items() if k not in ('suppressed', 'message')}
+            runtime.execution.delivery.require_checks(result, plan, grant)
+            if len(result['rows']) > grant['max_rows']:
+                raise DomainError('交付行数超出授权', 403)
     if kind=='dataset' or method=='read':
         _,result,_=read_download(runtime,r['flow'],r['delivery'],who)
-    if kind in ('dataset','view') or method=='read':
+    if kind in ('dataset','view','preview',SPECIAL_DOWNLOAD) or method=='read':
+        if kind=='preview':
+            result={**result,'rows':result['rows'][:200]}
         ix=[result['columns'].index(k) for k in fields]
         hidden=kind=='view' and r['mask']=='hidden'
         out={'columns':fields,'rows':[[('—' if row[i] is None else '•••') if hidden else row[i]
@@ -244,8 +324,12 @@ def execute_scope(runtime,who,r,b,*,bearer=False):
         out=research.handle(runtime,who,'run',{'method':method,'x':fields[0],
               'y':fields[1] if len(fields)>1 else None},scoped_ref=reference(r,d))
     check_scope(runtime,who,r)
-    store.save(REQUEST,r['id'],{**r,'remaining':r['remaining']-1,
-        'status':'已用完' if r['remaining']==1 else '已批准'},r['version'],who['id'],'专项使用 '+r['service'])
+    with store.atomic():
+        if kind == SPECIAL_DOWNLOAD and plan['output_mode'] == 'aggregate':
+            products.protect_difference(store, who['id'], plan, grading.decide(runtime, plan),
+                                        result, grant['min_group_size'])
+        store.save(REQUEST,r['id'],{**r,'remaining':r['remaining']-1,
+            'status':'已用完' if r['remaining']==1 else '已批准'},r['version'],who['id'],'专项使用 '+r['service'])
     return out
 
 
@@ -316,9 +400,20 @@ def create_router(runtime,identity):
         if action=='options':
             with runtime.execution.lock,store.lock:
                 return reply(scope_options(runtime,who,body)[0])
-        if action=='exercise' and isinstance(oid,str):
-            with runtime.execution.lock,store.lock:
-                return reply(execute_scope(runtime,who,external.require(REQUEST,oid),body))
+        if action in ('exercise', 'special-download') and isinstance(oid, str):
+            with runtime.execution.lock, store.lock:
+                item = external.require(REQUEST, oid)
+                download = action == 'special-download'
+                if download != (item.get('kind') == SPECIAL_DOWNLOAD):
+                    raise DomainError('请从该申请对应的操作入口使用授权', 403)
+                result = execute_scope(runtime, who, item, body)
+                if download:
+                    return JSONResponse(result, headers={
+                        'Cache-Control': 'no-store',
+                        'Referrer-Policy': 'no-referrer',
+                        'Content-Disposition': f'attachment; filename="{item["id"]}.json"',
+                    })
+                return reply(result)
         if action=='request':
             plan,d,grade=current(runtime,who,body.get('flow'),body.get('delivery'))
             reason=body.get('reason')

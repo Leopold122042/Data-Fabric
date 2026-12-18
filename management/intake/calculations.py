@@ -24,6 +24,8 @@ CALCULATION_LABELS = {
     'analysis': '组合统计',
     'row_count': '记录数',
     'person_count': '去重人数',
+    'distinct_count': '去重数量',
+    'tuple_count': '联合去重数量',
     'diabetes_count': '去重人数',
     'doris_people_count': '去重人数',
 }

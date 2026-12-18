@@ -104,8 +104,9 @@ function catalogEditor(host, model, esc) {
    ${filters.map(condition).join('')}
    ${fixed?'':'<button type="button" class="button small" data-pick="filters">添加条件</button>'}</section>
    ${detailed?selection('outputs','返回字段'):fixed?`<section><h3>返回结果</h3><p>按已登记的统计范围返回汇总值。</p></section>`:
+     model.kind==='tuple_count'?`<section><h3>联合去重数量</h3><p>按 ${esc(model.count_keys.map(k=>fields.get(k)?.label||fields.get(k)?.name||'已确认字段').join('、'))} 联合去重。可修改筛选条件，暂不支持追加分组或指标。</p></section>`:
      selection('groups','分组字段')+selection('measures','统计指标')+
-     `<p class="query-revision-hint">${model.kind==='person_count'&&!groups.length&&!measures.length?'返回原口径的去重人数。':'组合统计包含各组的基础记录数。'}</p>`}
+     `<p class="query-revision-hint">${model.count_field&&!groups.length&&!measures.length?'按 '+esc(fields.get(model.count_field)?.name||'原统计字段')+' 去重计数。':'组合统计包含各组的基础记录数。'}</p>`}
    ${picker?`<section class="query-revision-picker" aria-label="选择${labels[picker.key]}">
      <div class="query-revision-picker-head"><h3>选择${labels[picker.key]}</h3><button type="button" class="button small" data-picker-close>关闭选择</button></div>
      <label>搜索字段<input class="field-input" id="revision-field-search" type="search" placeholder="输入字段名、逻辑表或业务含义"></label>
@@ -127,7 +128,7 @@ function catalogEditor(host, model, esc) {
   } else {
    if(items.some((value,position)=>value===id&&position!==index))return false;
    items[index]=id;
-   if(key==='groups'&&model.kind==='person_count'&&model.count_field&&!measures.length)
+   if(key==='groups'&&['person_count','distinct_count'].includes(model.kind)&&model.count_field&&!measures.length)
     measures.push({field:model.count_field,op:'count_distinct'});
   }
   return true;

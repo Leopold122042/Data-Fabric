@@ -1,5 +1,5 @@
 import {init,$,esc,message} from './ui.js?v=0.1.28';
-let data,tab='fields',level=0;
+let data,tab=location.hash==='#requests'?'requests':'fields',level=0;
 const tabs={fields:'字段分级',review:'待复核',tables:'逻辑表',policy:'交付策略',tokens:'令牌管理',requests:'专项申请',audit:'审计记录'};
 const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false});
 const btn=(a,text)=>`<button class="mf-button" data-a="${a}">${text}</button>`;
@@ -14,7 +14,7 @@ async function load(){
 function paint(){
  const q=$('#search').value.trim().toLowerCase(),all=data.fields;
  const pending=all.filter(r=>r.review);
- $('#subtabs').innerHTML=Object.entries(tabs).map(([k,v])=>`<button class="mf-button ${tab===k?'mf-button-primary':''}" data-tab="${k}">${v}${k==='review'?' '+pending.length:''}</button>`).join('');
+ $('#subtabs').innerHTML=Object.entries(tabs).map(([k,v])=>`<button class="mf-button ${tab===k?'mf-button-primary':''}" data-tab="${k}">${v}${k==='review'?' '+pending.length:k==='requests'?' '+data.requests.filter(r=>r.status==='待复核'&&Date.parse(r.expires)>Date.now()).length:''}</button>`).join('');
  const entries=tab==='review'?pending:tab==='policy'?[1,2,3,4,5].map(level=>({level})):data[tab];
  const rows=entries.filter(r=>(!level||r.level===level)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));
  const heads={tables:['来源','逻辑表','最高等级','最低分级（不降低字段本身等级）'],policy:['等级','默认交付','权限边界','允许使用的方式'],requests:['申请人','交付','研究用途','处理状态','操作'],tokens:['编号','账号','类型','分级','剩余次数','有效至','操作'],audit:['时间','账号','对象','事件']};

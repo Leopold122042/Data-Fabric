@@ -50,6 +50,9 @@ def context_for(runtime, flow_id, delivery_id, principal, *, sandbox=False, proc
     if not can_read_management(runtime,'demand',store.require('demand',flow['demand_id']),principal):
         raise DomainError('当前账户无权读取此结果',403)
     plan,delivery,grant=read_active_delivery(runtime,flow,delivery_id,principal,controlled=sandbox or processing)
+    if processing or sandbox:
+        from platform_core.safeguards import channel
+        channel(runtime,plan,'sandbox')
     if processing:
         from management.catalog.grading import decide,direct,grouped_product
         from platform_core.resource_acl import plan_rights

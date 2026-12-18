@@ -86,6 +86,7 @@ def professional_shape(sql, store, *, complete_dataset=False):
     calculation = None
     analysis_columns = None
     measure_field = None
+    keys = []
     expression = tree.expressions[0] if len(tree.expressions) == 1 else None
     aggregate = expression.this if isinstance(expression, exp.Alias) else expression
     if tree.args.get('group') or any(isinstance(item, exp.Alias) and item.alias.startswith('metric_')
@@ -109,22 +110,34 @@ def professional_shape(sql, store, *, complete_dataset=False):
         elif (isinstance(aggregate, exp.Count) and isinstance(aggregate.this, exp.Distinct)
                 and len(aggregate.this.expressions) == 1
                 and not any(value for key,value in aggregate.this.args.items() if key!='expressions')):
-            measure_field = resolve(aggregate.this.expressions[0])
+            argument=aggregate.this.expressions[0]
+            parts=argument.expressions if isinstance(argument,exp.Tuple) else [argument]
+            if not 1<=len(parts)<=10:
+                raise DomainError('请选择 1 到 10 个去重字段')
+            measures=[resolve(part) for part in parts]
+            measure_field=measures[0]
+            if len(parts)>1:
+                keys=[f['id'] for f in measures]
+                if len(set(keys))!=len(keys) or len({f['parent_id'] for f in measures})!=1:
+                    raise DomainError('联合计数需使用同一表内的不同字段')
+
             measure_table=next(table for table in tables if table['id']==measure_field['parent_id'])
-            if not person_identifier(measure_table,measure_field,definitions.get(measure_field['id'])):
-                raise DomainError('去重人数需要已确认的人员标识；可另选统计记录数')
-            kind = 'person_count'
+            if any(field_classification(f) not in ('public','internal','health','identifier') for f in measures):
+                raise DomainError('去重字段尚未完成分类')
+            kind = ('tuple_count' if keys else 'person_count' if person_identifier(measure_table,measure_field,
+                    definitions.get(measure_field['id'])) else 'distinct_count')
         elif isinstance(aggregate, exp.Max):
             measure_field = resolve(aggregate.this)
             kind=summary_count_kind(tables[0],measure_field)
             if not kind:
                 raise DomainError('当前支持记录数、人员去重人数及已登记的汇总口径')
         else:
-            raise DomainError('请使用 COUNT(*) 或 COUNT(DISTINCT 患者标识)')
-        if len(tables)!=1 and kind!='person_count':
-            raise DomainError('跨表统计需明确人员标识，以避免重复计入多条关联记录')
+            raise DomainError('请使用 COUNT(*) 或 COUNT(DISTINCT 统计字段)')
+        if len(tables)!=1 and kind not in ('person_count','distinct_count','tuple_count','row_count'):
+            raise DomainError('已汇总的专用指标不能直接跨表累计')
         calculation = {'kind':kind,'table':measure_field['parent_id'] if measure_field else tables[0]['id'],
                        'field':measure_field['id'] if measure_field else None}
+        if keys: calculation['keys']=keys
         if distinct:
             raise DomainError('单值汇总已经定义统计口径')
         tree.set('expressions',[exp.alias_(aggregate.copy(),'count',quoted=True)])
@@ -238,7 +251,7 @@ def professional_shape(sql, store, *, complete_dataset=False):
         tree = tree.limit(count)
     required = list(dict.fromkeys([x['id'] for x in outputs] + [x['field'] for x in filters]
                     + [x['field'] for x in ordering] + [x for pair in joins for x in pair]
-                    + ([measure_field['id']] if measure_field else [])
+                    + (keys or ([measure_field['id']] if measure_field else []))
                     + ((calculation or {}).get('groups') or [])
                     + [item['field'] for item in (calculation or {}).get('measures',[])]))
     if calculation and not required:

@@ -92,7 +92,7 @@ const topbar=document.querySelector('.topbar-right');
 if(topbar&&!document.querySelector('#research-projects')){
  const link=document.createElement('a');
  link.className='button small';link.href='/user?page=ask&analysis=1';
- link.textContent='我的分析';topbar.append(link);
+ link.textContent='我的数据产品';topbar.append(link);
 }
 if(topbar){const badge=document.createElement('button');badge.type='button';badge.className='permission-pill';badge.id='permission-pill';badge.textContent='核对账户权限…';topbar.prepend(badge);}
 
@@ -116,7 +116,7 @@ document.querySelector('#logout-button')?.addEventListener('click',async()=>{
 
 const permissionEntry=document.querySelector('#permission-pill')||document.querySelector('.profile');
 if(permissionEntry){
- const open=async(ctx={})=>(await import('./permissions.js?v=0.1.146')).permissions(ctx);
+ const open=async(ctx={})=>(await import('./permissions.js?v=0.2.7')).permissions(ctx);
  permissionEntry.style.cursor='pointer';
  permissionEntry.onclick=()=>open();
  const refresh=async()=>{

@@ -1,8 +1,9 @@
 import json
+import ssl
 import unittest
 from io import BytesIO
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from management.intake.ollama import IntakeLLM
 from management.intake.semantic_query import interpret
@@ -70,3 +71,30 @@ class QwenPromptContextTest(unittest.TestCase):
         self.assertEqual(payloads[0]['chat_template_kwargs'], {'enable_thinking':False})
         self.assertEqual(payloads[0]['max_tokens'], 1500)
         self.assertNotIn('chat_template_kwargs', payloads[1])
+
+
+class DeepSeekTransportTest(unittest.TestCase):
+    def test_retry_after_tls_eof(self):
+        with patch.dict('os.environ', {'MEDFABRIC_DEEPSEEK_API_KEY': 'fixture',
+                                       'MEDFABRIC_DEEPSEEK_DIRECT': '0'}):
+            client = IntakeLLM(provider='deepseek', base_url='https://example.test', model='fixture')
+            disconnected = URLError(ssl.SSLEOFError(8, 'UNEXPECTED_EOF_WHILE_READING'))
+            reply = BytesIO(b'{"choices":[{"message":{"content":"{}"}}]}')
+            with patch('urllib.request.urlopen', side_effect=[disconnected, reply]) as send:
+                self.assertEqual(client.complete_json([]), {})
+                self.assertEqual(send.call_count, 2)
+                self.assertIs(send.call_args_list[0].args[0], send.call_args_list[1].args[0])
+
+    def test_direct_request_keeps_http_errors_and_uses_no_system_proxy(self):
+        with patch.dict('os.environ', {'MEDFABRIC_DEEPSEEK_API_KEY': 'fixture',
+                                       'MEDFABRIC_DEEPSEEK_DIRECT': '1'}):
+            client = IntakeLLM(provider='deepseek', base_url='https://example.test', model='fixture')
+            rejected = HTTPError('https://example.test', 401, 'Unauthorized', {}, BytesIO(b'{}'))
+            with patch('urllib.request.build_opener') as build:
+                opener = build.return_value
+                opener.open.side_effect = rejected
+                from management.store import DomainError
+                with self.assertRaisesRegex(DomainError, 'HTTP 401'):
+                    client.complete_json([])
+                self.assertEqual(build.call_args.args[0].proxies, {})
+                opener.open.assert_called_once()

@@ -97,7 +97,7 @@ def handle_product(rt,user,action,b,reply):
             except DomainError:
                 jobs.append(dict(id=j['id'],status='stale',updated_at=j['updated_at']))
                 continue
-            jobs.append(dict(j,export=w.exportable(rt,user,args)))
+            jobs.append(dict(j,export=w.exportable(rt,user,args) and 'download' in j.get('protection',{}).get('actions',['download'])))
         return reply(dict(sources=options(rt,user),jobs=jobs,columns=w.COLUMNS,skills=w.SKILLS))
     if action=='plan':
         sid=b.get('source')
@@ -121,7 +121,8 @@ def handle_product(rt,user,action,b,reply):
                 or parent['plan']['source']!=sid or b.get('edition')!=parent.get('edition')):raise DomainError('上游版本已变化',409)
             check(rt,user,parent)
             origin={'id':parent['id'],'edition':parent['edition']}
-        return reply(s.save(JOB,new_id('PRODUCT'),dict(owner=uid,status='pending',plan=plan,origin=origin,daily=bool(params.get('period'))),0,uid,'待确认加工方案'))
+        from platform_core.safeguards import resident
+        return reply(s.save(JOB,new_id('PRODUCT'),dict(owner=uid,protection=resident(rt,plan,user),status='pending',plan=plan,origin=origin,daily=bool(params.get('period'))),0,uid,'待确认加工方案'))
     j=s.require(JOB,b.get('id',''))
     if j['owner']!=uid or j['plan']['op'] not in w.RECIPES or j['version']!=b.get('version'):raise DomainError('产品已变化或不可访问',409)
     args=check(rt,user,j)
@@ -129,6 +130,8 @@ def handle_product(rt,user,action,b,reply):
     if action=='favorite':
         return reply(s.save(JOB,j['id'],dict(j,favorite=not j.get('favorite')),j['version'],uid,'收藏状态变更'))
     if action=='export' and j['status']=='ready':
+        if 'download' not in j.get('protection',{}).get('actions',['download']):
+            raise DomainError('提供方禁止下载此产品',403)
         if not w.exportable(rt,user,args):raise DomainError('当前仅允许受控查看',403)
         detail=None
         if j['plan']['op']=='fusion' and b.get('format')!='docx':

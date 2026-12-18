@@ -1075,7 +1075,7 @@ def create_router(runtime,identity):
         try:deadline=datetime.fromisoformat(str(policy.get('deadline_at','')).replace('Z','+00:00'))
         except (TypeError,ValueError):raise DomainError('固定方案交付时限无效，不能批准授权',409)
         if deadline.tzinfo is None:raise DomainError('固定方案交付时限缺少时区，不能批准授权',409)
-        expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
+        expires_at=min(datetime.now(timezone.utc)+timedelta(days=7),deadline)
         if expires_at<=datetime.now(timezone.utc):raise DomainError('固定方案已超过交付时限，请先修订规格和方案',409)
         consent=({'decision':'approved','approver_role':user['role'],'approver_id':user['id'],
                   'requester_id':requester_id,'request_id':request_record['id'],'plan_id':plan['id'],
@@ -1197,6 +1197,9 @@ def create_router(runtime,identity):
             flow=m.store.require('intake_flow',flow_id)
             own('demand',flow['demand_id'],user)
             plan,delivery,grant=read_active_delivery(runtime,flow,body.get('delivery_id'),user,controlled=True)
+            if body.get('columns') is not None:
+                from platform_core.safeguards import channel
+                channel(runtime,plan,'download')
             result=options(runtime,user,flow,plan,delivery,grant,body)
             if body.get('columns') is not None:
                 from platform_core.storage import new_id
@@ -1227,7 +1230,14 @@ def create_router(runtime,identity):
         grade=decide(runtime,plan)
         from platform_core.resource_acl import plan_rights
         rights=plan_rights(runtime,user,plan)
+        from execution.product_view import lineage as product_lineage
+        grade['lineage']=product_lineage(runtime,user,plan,delivery)
         flags=grade['channels']={k:v and k in rights for k,v in switches(m.store,grade['level']).items()}
+        if grant.get('protection'):
+            terms=grant['protection']
+            grade['terms']={k:terms[k] for k in ('purpose','expires','actions','minimum')}
+            for key in ('download','qr','token','sandbox','model'):
+                if key not in terms['actions']:flags[key]=False
         from management.catalog.products import assess,audit
         decision=grade['decision']=assess(runtime,plan,grade,rights,user)
         grade['restricted']=not decision['allowed']
@@ -1365,7 +1375,8 @@ def create_router(runtime,identity):
                 'can_build_dataset':quality_reason is None,
                 'dataset_quality_reason':quality_reason,
                 'join_coverage':coverage,
-                'result':result,
+                'total_rows':len(result['rows']),
+                'result':{**result,'rows':result['rows'][:200]},
                 'data_read':delivery['receipt'].get('data_read'),
                 'can_compare_previous':bool(delivery['receipt'].get('comparison_delivery_id')),
                 **({'skill_summary':summary} if summary is not None else {}),
@@ -1431,6 +1442,26 @@ def create_router(runtime,identity):
     @router.get('/events')
     def events(request:Request,after:int=0):
         user=who(request);require_resource(user,'event');return {'items':m.store.events(after)}
+
+    @query_actions.get('/safeguards')
+    def safeguards(request:Request,response:Response):
+        from platform_core.safeguards import overview
+        response.headers['Cache-Control']='no-store'
+        return overview(runtime,who(request))
+
+    @query_actions.post('/safeguards')
+    def safeguard_change(request:Request,response:Response,body:dict):
+        from platform_core.safeguards import change
+        response.headers['Cache-Control']='no-store'
+        return change(runtime,who(request),body)
+
+    @query_actions.post('/safeguards/exercise')
+    def safeguard_demo(request:Request,response:Response,body:dict):
+        from execution.protection_case import exercise
+        principal=who(request)
+        if level_for(principal)!=5:raise DomainError('仅管理员可运行合成案例',403)
+        response.headers['Cache-Control']='no-store'
+        return exercise(runtime,principal['id'],body)
 
     routes=APIRouter()
     routes.include_router(router)

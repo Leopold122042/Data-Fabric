@@ -312,7 +312,7 @@ function renderCards(){
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
-      const {permissions}=await import('./permissions.js?v=0.1.146');
+      const {permissions}=await import('./permissions.js?v=0.2.7');
       await permissions({apply:true,candidate:{id:item.id,version:item.version},...item.permission_request});
     });
     return;

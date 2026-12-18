@@ -57,6 +57,11 @@ def assess(runtime, plan, grade, rights, user, *, sandbox=False, grouped=False):
     elif reduced and (grade.get("filtered") or len(grade.get("sources", [])) > 1):
         product = max(product, min(level, 3))
     minimum = policy["minimum"]
+    from platform_core.safeguards import RULE, dependencies
+    terms=runtime.execution.store.list(RULE) if hasattr(runtime,"execution") else []
+    if terms:
+        sources,_=dependencies(runtime,plan)
+        minimum=max([minimum]+[r['minimum'] for r in terms if r['id'] in sources])
     base = dict(
         source_level=level,
         product_level=product,

@@ -63,6 +63,12 @@ def plan_preview(shape, plan):
 def create_router(runtime, identity):
     router=APIRouter(prefix='/api/portal',tags=['用户工作台'])
     store=runtime.management.store
+    @router.get('/lineage-history')
+    def lineage_history(request: Request, offset: int = 0):
+        from execution.lineage_history import history
+        return JSONResponse(history(runtime, user(request, 'delivery.read'), max(offset, 0)),
+                            headers={'Cache-Control':'private, no-store'})
+
     intake=IntakeFlow(runtime)
     dataset_card_note='dataset_card_description'
     def user(request, action=None):
@@ -782,6 +788,14 @@ def create_router(runtime, identity):
         result=handle(runtime,user(request,'delivery.read'),action,body)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
+    from execution.product_view import FileQueue
+    files=FileQueue()
+
+    @router.post('/queries/{flow_id}/product-file')
+    def product_file(flow_id:str,body:dict,request:Request,tasks:BackgroundTasks):
+        result=files.request(runtime,user(request,'delivery.read'),flow_id,body,tasks)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @router.post('/queries/{flow_id}/version-table')
     def version_table(flow_id:str, body:dict, request:Request):
         from execution.result_downloads import read_download,quality_download
@@ -797,13 +811,16 @@ def create_router(runtime, identity):
                 if product:
                     pack,result,_=quality_download(runtime,flow_id,delivery,labels,principal,product)
                 runtime.execution.store.save('table_export',new_id('EXPORT'),dict(delivery=delivery_id,product=product),0,principal['id'],'导出已授权结果表')
+                if body.get('parquet') is True:
+                    from execution.product_view import parquet
+                    return JSONResponse(parquet(result),headers={'Cache-Control':'no-store'})
                 if product and body.get('report') is True:
                     report=pack['dataset_quality_report']
                     return JSONResponse({'report':{k:report[k] for k in ('before','after','scope','recommendations')}},
                                         headers={'Cache-Control':'no-store'})
             else:
                 page=body.get('page',0)
-                if type(page)!=int or page<0 or not product:raise DomainError('请选择版本和页码')
+                if type(page)!=int or not 0<=page<4 or not product:raise DomainError('请选择版本和页码')
                 ctx=context_for(runtime,flow_id,delivery_id,principal)
                 _,table,_=read_product(ctx,product)
                 result=dict(columns=table['columns'],units=table.get('units',{}),rows=len(table['rows']),preview=table['rows'][page*50:page*50+50])
@@ -846,6 +863,9 @@ def create_router(runtime, identity):
             result={k:job[k] for k in ('status','message','run_id') if k in job}
         else:
             result=handle(runtime,principal,flow_id,'run' if action=='submit' else action,body)
+            if action=='export' and body.get('parquet') is True and body.get('format')=='table':
+                from execution.product_view import parquet
+                result=parquet(result)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
     @router.post('/my-analysis/{action}')
@@ -1931,7 +1951,7 @@ def create_router(runtime, identity):
         except (TypeError,ValueError):
             raise DomainError('查询方案期限无效，不能执行',409)
         if deadline.tzinfo is None:raise DomainError('查询方案期限缺少时区，不能执行',409)
-        expires_at=min(datetime.now(timezone.utc)+timedelta(hours=1),deadline)
+        expires_at=min(datetime.now(timezone.utc)+timedelta(days=7),deadline)
         if expires_at<=datetime.now(timezone.utc):raise DomainError('查询方案已过期，请重新描述需求',409)
         reusable_states=('queued','running') if live else ('queued','running','success')
         existing_job=None

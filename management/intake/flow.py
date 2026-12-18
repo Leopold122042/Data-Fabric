@@ -56,10 +56,10 @@ def validate_query_draft(sql, catalog):
     if limit:
         value=limit.expression
         try:
-            if int(value.this)>200:return {'status':'rejected','errors':['查询行数上限为200。'],'normalized_sql':None}
-        except (AttributeError,TypeError,ValueError):return {'status':'rejected','errors':['LIMIT必须为不超过200的整数。'],'normalized_sql':None}
+            if int(value.this)>10000:return {'status':'rejected','errors':['查询行数上限为10000。'],'normalized_sql':None}
+        except (AttributeError,TypeError,ValueError):return {'status':'rejected','errors':['LIMIT必须为不超过10000的整数。'],'normalized_sql':None}
     else:
-        tree=tree.limit(200)
+        tree=tree.limit(10000)
     return {'status':'valid_pending_human_confirmation','errors':[],
             'normalized_sql':tree.sql(dialect='duckdb')}
 
@@ -513,7 +513,7 @@ class IntakeFlow:
                            and str(row.get('name','')).casefold()=='patient_id'),None)
             if not name_field or not id_field:continue
             safe_name=person_name.replace("'","''")
-            sql=f"SELECT patient_id FROM {table.get('table') or table['name']} WHERE name = '{safe_name}' LIMIT 200"
+            sql=f"SELECT patient_id FROM {table.get('table') or table['name']} WHERE name = '{safe_name}' LIMIT 10000"
             reason='目录规则匹配到同时含 name 和 patient_id 的表，可按姓名精确查找并返回患者ID。'
             return {'name':person_name,'table':table,'name_field':name_field,'id_field':id_field,
                     'sql':sql,'reason':reason,'kind':'pseudonymized_id'}
@@ -768,10 +768,10 @@ class IntakeFlow:
             sql=(f"SELECT {', '.join(projections)} "
                  f"FROM {quote(join_table.get('table') or join_table.get('name'))} p "
                  f"JOIN {quote(table_name)} t ON p.{quote(name_key.get('name'))} = t.{quote(join_key.get('name'))} "
-                 f"WHERE p.{quote(name_field.get('name'))} = '{safe_name}' LIMIT 200")
+                 f"WHERE p.{quote(name_field.get('name'))} = '{safe_name}' LIMIT 10000")
         else:
             sql=(f"SELECT {', '.join(quote(field.get('name')) for field in selected_fields)} "
-                 f"FROM {quote(table_name)} WHERE {quote(name_field.get('name'))} = '{safe_name}' LIMIT 200")
+                 f"FROM {quote(table_name)} WHERE {quote(name_field.get('name'))} = '{safe_name}' LIMIT 10000")
 
         output_labels=[]
         for target,_,candidates in requested:
@@ -1020,10 +1020,10 @@ class IntakeFlow:
                 projections.append(alias+'.'+quote(output_field.get('name')))
             sql=(f"SELECT {', '.join(projections)} FROM {quote(join_table.get('table') or join_table.get('name'))} p "
                  f"JOIN {quote(table.get('table') or table.get('name'))} t ON p.{quote(right.get('name'))} = t.{quote(left.get('name'))} "
-                 f"WHERE p.{quote(name_field.get('name'))} = '{safe_name}' LIMIT 200")
+                 f"WHERE p.{quote(name_field.get('name'))} = '{safe_name}' LIMIT 10000")
         else:
             projections=', '.join(quote(item.get('name')) for item in output_fields)
-            sql=f"SELECT {projections} FROM {quote(table.get('table') or table.get('name'))} WHERE {quote(name_field.get('name'))} = '{safe_name}' LIMIT 200"
+            sql=f"SELECT {projections} FROM {quote(table.get('table') or table.get('name'))} WHERE {quote(name_field.get('name'))} = '{safe_name}' LIMIT 10000"
         normalized_phrase=self._semantic_text(phrase)
         matching_fields=[]
         for candidate in fields:
@@ -1074,7 +1074,7 @@ class IntakeFlow:
         safe_name=person_name.replace("'","''")
         sql=(f"SELECT v.admission_time FROM {visit.get('table') or visit['name']} AS v "
              f"JOIN {patient.get('table') or patient['name']} AS p ON v.patient_id = p.patient_id "
-             f"WHERE p.name = '{safe_name}' AND v.vtype = '住院' LIMIT 200")
+             f"WHERE p.name = '{safe_name}' AND v.vtype = '住院' LIMIT 10000")
         return {'name':person_name,'patient_table':patient,'visit_table':visit,'name_field':name_field,
                 'patient_key':patient_key,'visit_key':visit_key,'admission_field':admission_field,
                 'visit_type_field':visit_type,'sql':sql}
@@ -1101,7 +1101,7 @@ class IntakeFlow:
             {'field':lookup['visit_type_field']['id'],'op':'=','value':'住院'}], 'all_rows':False},
             'time_field':lookup['admission_field']['id'],'output_mode':'object',
             'circulation_modes':['controlled_compute'],'quality_min_complete':1,
-            'max_rows':200,'min_group_size':0}
+            'max_rows':10000,'min_group_size':0}
         object_scope=(f"按患者姓名精确匹配 {lookup['name']}，关联患者与就诊记录，筛选住院记录并返回入院时间；"
                       '姓名、患者ID仅用于匹配和关联，不作为交付字段。')
         proposal={**demand,'expected_version':demand['version'],'object_scope':object_scope,
@@ -1266,7 +1266,7 @@ class IntakeFlow:
             draft['execution_constraints']={'scope':{'kind':'lookup','filters':[
                 {'field':name_field['id'],'op':'=','value':lookup['name']}]},
                 'time_field':None,'output_mode':'object','identifier_output':'pseudonymized',
-                'circulation_modes':['controlled_compute'],'quality_min_complete':1,'max_rows':200,'min_group_size':0}
+                'circulation_modes':['controlled_compute'],'quality_min_complete':1,'max_rows':10000,'min_group_size':0}
             draft['resource_recommendations']=[{'id':table['id'],'reason':lookup['reason']}]
             draft['uncertain_fields']=[item for item in draft.get('uncertain_fields',[])
                                        if not re.search(r'(?:具体.*id|患者标识字段)',str(item),re.I)]
@@ -1305,7 +1305,7 @@ class IntakeFlow:
                 {'field':name_field['id'],'op':'=','value':lookup['name']}]},
                 'time_field':None,'output_mode':'object',**output_binding,
                 'circulation_modes':['controlled_compute'],'quality_min_complete':1,
-                'max_rows':200,'min_group_size':0}
+                'max_rows':10000,'min_group_size':0}
             recommendations=lookup.get('resources') or []
             if not recommendations:
                 for item,reason in ((table,lookup['reason']),(field,lookup['reason']),
@@ -1891,7 +1891,7 @@ class IntakeFlow:
                 output_mode='object' if draft['delivery']=='对象级' else 'aggregate'
                 draft['execution_constraints']={'scope':{'kind':'rows','filters':[],'all_rows':True},
                     'time_field':time_field['id'],'output_mode':output_mode,'circulation_modes':['controlled_compute'],
-                    'quality_min_complete':1,'max_rows':200,'min_group_size':0}
+                    'quality_min_complete':1,'max_rows':10000,'min_group_size':0}
                 assumptions.append('执行范围默认使用匹配表的全部记录并受时间窗限制；可在确认前修改')
                 draft['uncertain_fields']=list(dict.fromkeys(draft.get('uncertain_fields',[])+[assumptions[-1]]))
         # Store model interpretation into the demand draft so its fields are prefilled,
@@ -2150,7 +2150,7 @@ class IntakeFlow:
         constraints=dict(spec['specification'].get('execution_constraints') or {})
         constraints.update(scope={'kind':'lookup','filters':shape['filters']},time_field=None,
                            output_mode='object',identifier_output='pseudonymized',
-                           max_rows=min(int(constraints.get('max_rows',200)),shape['max_rows']))
+                           max_rows=min(int(constraints.get('max_rows',10000)),shape['max_rows']))
         proposal={**demand,'expected_version':demand['version'],'object_scope':
             '在人工确认的数据表中按姓名字段精确匹配；不按出生日期或住院时间筛选；只返回患者伪名ID。',
             'delivery':'对象级','time_end':demand.get('deadline') or demand.get('time_end'),

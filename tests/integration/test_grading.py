@@ -197,6 +197,92 @@ class GradeTest(unittest.TestCase):
         self.assertEqual(self.client.post(self.base+'policy',json={'level':5,'flags':flags,'version':0},
                         headers={'X-Demo-Role':'platform'}).status_code,422)
 
+    def test_special_online_preview(self):
+        row=next(r for r in self.post(self.base+'center',{})['fields'] if r['meta']['field']=='value')
+        self.post(self.base+'change',{'id':row['id'],'level':5,'version':row['version'],'note':'privacy'})
+        _,d,b=self.sample()
+        req=self.post(self.base+'request',{**b,'kind':'preview','selected':['value'],'reason':'核对原记录'})
+        review={**req,'approve':True,'message':'仅核对一列'}
+        owner={'id':d['flow']['created_by'],'role':'platform','level':5}
+        admin={**owner,'id':'second'}
+        for action,body in [('review',review),('exercise',req)]:
+            self.assertEqual(self.client.post(self.base+action,json=body,headers={'X-Demo-Role':'platform'}).status_code,403)
+        with patch.object(self.runtime.account_store,'account',side_effect=lambda k:admin if k=='second' else owner):
+            with patch.object(self.app.state.identity,'principal',return_value=admin):
+                self.post(self.base+'review',review)
+            result=self.post(self.base+'exercise',req)
+            self.assertEqual(result['columns'],['value'])
+            self.assertTrue(result['rows'])
+            self.assertEqual(self.client.post(self.base+'exercise',json=req,headers={'X-Demo-Role':'platform'}).status_code,403)
+
+    def test_l5_download_requires_separate_approval_and_respects_scope(self):
+        row = next(r for r in self.post(self.base+'center', {})['fields'] if r['meta']['field']=='value')
+        self.post(self.base+'change', {'id': row['id'], 'level': 5, 'version': row['version'], 'note': 'privacy'})
+        path, d, reference = self.sample()
+        owner_headers = {'X-Demo-Role': 'platform'}
+
+        def download(request):
+            return self.client.post(self.base+'special-download', headers=owner_headers, json=request)
+
+        self.assertFalse(d['can_download'])
+        self.assertIn('special_download', self.post(self.base+'options', reference)['choices'])
+        request = self.post(self.base+'request', {
+            **reference, 'kind': 'special_download', 'selected': ['value'], 'reason': '核对样例', 'calls': 1,
+        })
+        preview = self.post(self.base+'request', {
+            **reference, 'kind': 'preview', 'selected': ['value'], 'reason': '在线核对',
+        })
+        approval = {**request, 'approve': True, 'message': '仅允许一次下载选定列'}
+        owner = {'id': d['flow']['created_by'], 'role': 'platform', 'level': 5}
+        reviewer = {**owner, 'id': 'second'}
+        self.assertEqual(download(request).status_code, 403)
+        self.assertEqual(self.client.post(self.base+'review', headers=owner_headers, json=approval).status_code, 403)
+        with patch.object(self.runtime.account_store, 'account', side_effect=lambda key: reviewer if key=='second' else owner):
+            with patch.object(self.app.state.identity, 'principal', return_value=reviewer):
+                self.post(self.base+'review', approval)
+                self.post(self.base+'review', {**approval, **preview})
+                self.assertEqual(download(request).status_code, 403)
+            self.assertEqual(download(preview).status_code, 403)
+            self.assertEqual(self.client.post(self.base+'exercise', headers=owner_headers, json=request).status_code, 403)
+            from platform_core.residency import POLICY
+
+            data = dict(source='his', mode='controlled')
+            rule = self.m.store.save(POLICY, 'source:his', data, 0, 'test', '限制下载')
+            self.assertNotIn('special_download', self.post(self.base+'options', reference)['choices'])
+            self.assertEqual(download(request).status_code, 403)
+            self.m.store.save(POLICY, rule['id'], {**data, 'mode':'open'}, rule['version'], 'test', '允许下载')
+            response = download({**request, 'selected': ['cohort', 'value']})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn('attachment;', response.headers['content-disposition'])
+            self.assertEqual(response.headers['cache-control'], 'no-store')
+            self.assertEqual(response.json()['columns'], ['value'])
+            self.assertTrue(response.json()['rows'])
+            self.assertEqual(download(request).status_code, 403)
+
+    def test_l5_special_download_preserves_group_protection(self):
+        import sqlite3
+        from contextlib import closing
+        for _ in range(12):
+            self.more_rows()
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.execute("INSERT INTO observations VALUES ('C', 1, '2026-01-05')")
+        field = next(r for r in self.post(self.base+'center', {})['fields'] if r['meta']['field']=='value')
+        self.post(self.base+'change', {'id': field['id'], 'level': 5, 'version': field['version'], 'note': 'privacy'})
+        path, delivery = self.query("SELECT cohort, COUNT(*) AS count FROM observations WHERE value >= 0 GROUP BY cohort")
+        request = self.post(self.base+'request', {
+            'flow': path.split('/')[-1], 'delivery': delivery['delivery_id'],
+            'kind': 'special_download', 'selected': ['cohort', 'count'], 'reason': '下载合规统计',
+        })
+        owner = {'id': delivery['flow']['created_by'], 'role': 'platform', 'level': 5}
+        reviewer = {**owner, 'id': 'second'}
+        with patch.object(self.runtime.account_store, 'account', side_effect=lambda key: reviewer if key=='second' else owner):
+            with patch.object(self.app.state.identity, 'principal', return_value=reviewer):
+                self.post(self.base+'review', {**request, 'approve': True, 'message': '批准统计下载'})
+            result = self.post(self.base+'special-download', request)
+        self.assertEqual(result['columns'], ['cohort', 'count'])
+        self.assertEqual([r[0] for r in result['rows']], ['A'])
+        self.assertGreaterEqual(result['rows'][0][1], 20)
+
     def test_metadata_only_skips_source(self):
         center=self.post(self.base+'center',{})
         row=next(f for f in center['fields'] if f['meta']['field']=='value')

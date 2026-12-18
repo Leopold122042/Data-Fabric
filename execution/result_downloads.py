@@ -179,7 +179,7 @@ def release(runtime, plan, user, *, grant=None, sandbox=False, grouped=False, fl
     result['can_qr_download']=qr
     if not qr and not sandbox:
         result['qr_reason']='本次未开放扫码，请使用文件下载。' if 'qr' in rights else '当前账户缺少二维码权限，可直接下载文件。'
-    result['can_share']=bool(qr and source==target==1 and flow and not flow.get('dataset_service')
+    result['can_share']=bool(not (grant or {}).get('protection') and qr and source==target==1 and flow and not flow.get('dataset_service')
                              and not has_skill_workbook(flow) and (_anonymous_allowed(plan)
                              or (policy_for(plan) or {}).get('origin')=='catalog'))
     return result
@@ -195,6 +195,9 @@ def read_download(runtime, flow_id, delivery_id, principal, *, anonymous=False, 
     if flow.get('state') != 'query_completed' or flow.get('delivery_id') != delivery_id:
         raise DomainError('这份查询结果已变化或不可用，请重新预览', 410)
     plan = external.get(flow['execution_plan_id'], flow['execution_plan_version'])
+    from platform_core.safeguards import channel
+    channel(runtime,plan,'download')
+    if account_qr or anonymous:channel(runtime,plan,'qr')
     from platform_core.grant_scope import bind
     bind(runtime,flow=flow)
     permissions=release(runtime,plan,principal,flow=flow,
@@ -263,6 +266,8 @@ def new_download_link(runtime, flow_id, delivery_id, principal, *, requires_logi
         raise DomainError('请使用有效的平台账号生成扫码下载链接', 403)
     with external.lock, runtime.management.store.lock:
         flow = runtime.management.store.require('intake_flow', flow_id)
+        from platform_core.safeguards import channel
+        channel(runtime,external.get(flow['execution_plan_id'],flow['execution_plan_version']),'qr')
         requires_login = bool(requires_login or analysis_id or cleaning_id or quality_id or file_format == 'html' or has_skill_workbook(flow))
         delivery, _, labels = read_download(runtime, flow_id, delivery_id, principal,
                                        anonymous=not requires_login, account_qr=requires_login)
@@ -300,7 +305,7 @@ def redeem_download_link(runtime, token, viewer=None):
     external = runtime.execution
     with external.lock, runtime.management.store.lock:
         link = external.store.get('query_file_link', _token_digest(token))
-        if not link or timestamp(link['expires_at']) <= datetime.now(timezone.utc):
+        if not link or link.get('revoked') or timestamp(link['expires_at']) <= datetime.now(timezone.utc):
             raise invalid
         flow = runtime.management.store.get('intake_flow', link['flow_id'])
         if not flow:

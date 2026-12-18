@@ -110,6 +110,81 @@ class SemanticQueryTest(PortalTest):
         result=self.run_analysis(self.ask(no_matches,'求不存在的组别的数值平均值和最大值'))
         self.assertEqual(result['rows'],[[0,None,None]])
 
+    def test_tuple_count_excludes_incomplete_keys_without_concatenation(self):
+        from execution.query.engine import tuple_count_sql
+        fields={k:dict(structure=dict(type='TEXT')) for k in ['a','b']}
+        sql=tuple_count_sql(['a','b'],fields,{'a':'a','b':'b'},'pairs',[],0)
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE pairs(a TEXT,b TEXT)')
+            db.executemany('INSERT INTO pairs VALUES (?,?)',
+                [('a','bc'),('ab','c'),('a','bc'),('a','c'),('a',None),(' ','b')])
+            self.assertEqual(db.execute(sql).fetchone(),(3,))
+
+    def test_count_works_once_across_institutions(self):
+        works=[dict(id=f'https://openalex.org/W{i}',display_name='Test',publication_year=2026,
+                    publication_date='2026-01-01',cited_by_count=0,
+                    authorships=[dict(author=dict(id=f'https://openalex.org/A{i}'),
+                        institutions=[dict(id=f'https://openalex.org/I{j}',country_code='CN')
+                                      for j in (1,2)])]) for i in range(8)]
+        with patch.object(self.runtime.openalex,'_request_page',return_value={'results':works}):
+            self.runtime.openalex.refresh()
+        intent=self.intent(entity='openalex_works',outputs=[],selection='count_distinct',
+            count_field='openalex_works.work_id',summary='按文献编号去重',
+            filters=[dict(field='openalex_works.publication_year',op='>',value=2025),
+                     dict(field='openalex_institutions.country_code',op='=',value='CN')],
+            order_by=[],limit=1)
+        flow=self.ask(intent,'机构所在国家或地区代码为中国，发表时间晚于2025年的文献数量')
+        self.assertEqual(flow.get('query_error') or '', '')
+        self.assertEqual(self.run_analysis(flow)['rows'],[[8]])
+        items=self.client.get('/api/portal/lineage-history',headers={'X-Demo-Role':'platform'}).json()['items']
+        self.assertIn('openalex_works.work_id',str(items[0]['trace']['grains']))
+
+    def test_distinct_event_count_across_two_links(self):
+        with closing(sqlite3.connect(self.data/'his.db')) as db, db:
+            db.executescript("""
+            CREATE TABLE case_events(event_id TEXT PRIMARY KEY, patient_id TEXT, cost REAL);
+            CREATE TABLE case_assays(assay_id TEXT PRIMARY KEY,event_key TEXT REFERENCES case_events(event_id));
+            CREATE TABLE case_tags(tag_key TEXT PRIMARY KEY,assay_key TEXT REFERENCES case_assays(assay_id), kind TEXT);
+            INSERT INTO case_events VALUES ('a','P1',10),('b','P1',30),('c','P2',8),('d','P3',20);
+            INSERT INTO case_assays VALUES ('x','a'),('y','a'),('z','b'),('w','c');
+            INSERT INTO case_tags VALUES ('t1','x','A'),('t2','y','A'),('t3','z','A'),('t4','w','B');
+            """)
+            for n in range(4):
+                key='extra'+str(n)
+                db.execute('INSERT INTO case_events VALUES (?, ?, 1)',(key,key))
+                db.execute('INSERT INTO case_assays VALUES (?, ?)',(key,key))
+                db.execute("INSERT INTO case_tags VALUES (?, ?, 'A')",(key,key))
+        self.m.catalog.ingest('his',SQLiteSource(self.data/'his.db').snapshot())
+        library=FieldLibrary(self.m.store)
+        for field in library.items():
+            if field['status']=='confirmed':
+                continue
+            obj=self.m.store.require('object',field['id'])
+            self.m.catalog.annotate(field['id'],{'expected_version':obj['version'],
+                'classification':'identifier' if field['name']=='patient_id' else 'public'},'demo-platform')
+            saved=library.save(field['id'],{'expected_version':field['version'],'label':field['name'],
+                'definition':'组合查询测试字段','basis':'Fixture'},'demo-platform')
+            library.save(field['id'],{'expected_version':saved['version'],'confirmation_note':'已核对'},'demo-platform',confirm=True)
+        intent=self.intent(selection='count_distinct',entity='case_events',outputs=[],
+            filters=[dict(field='case_tags.kind',op='=',value='A')],order_by=[],limit=1,
+            count_field='case_events.event_id',summary='按事件编号去重')
+        flow=self.ask(intent,'标签为A的事件数量')
+        self.assertEqual(self.run_analysis(flow)['rows'],[[6]])
+        intent['count_field']=['case_events.event_id','case_events.cost']
+        self.assertEqual(self.run_analysis(self.ask(intent,'按编号和费用组合去重计数'))['rows'],[[6]])
+        intent.pop('count_field')
+        intent['selection']='joined_rows'
+        self.assertEqual(self.run_analysis(self.ask(intent,'统计标签为A的全部关联行数'))['rows'],[[7]])
+        intent['selection']='count'
+        flow=self.ask(intent,'标签为A的数量')
+        self.assertIn('请选择统计口径',str(flow['semantic_intent']))
+        binding=flow['field_bindings'][0]
+        option=next(x for x in binding['options'] if 'event_id' in x['label'])
+        confirmed=self.post('/api/portal/queries/'+flow['id']+'/clarify',
+            {'expected_version':flow['version'],'answers':[{'intent_id':binding['intent_id'],
+            'option_id':option['id']}]})['flow']
+        self.assertEqual(self.run_analysis(confirmed)['rows'],[[6]])
+
     def test_composed_join_counts_each_base_row_once_per_group(self):
         with closing(sqlite3.connect(self.data/'his.db')) as db, db:
             db.executescript("""

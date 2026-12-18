@@ -18,6 +18,9 @@ class FieldReferenceChoice(DomainError):
 def map_field_references(intent, transform):
     """Transform field references without changing filters, operators or values."""
     updated = dict(intent)
+    if intent.get('count_field') and intent.get('selection')!='count_people':
+        key=intent['count_field']
+        updated['count_field'] = [transform(f) for f in key] if isinstance(key,list) else transform(key)
     if isinstance(updated.get('outputs'),list):
         updated['outputs'] = [transform(ref) for ref in updated['outputs']]
     for key in ('filters','order_by','cleaning'):
@@ -106,7 +109,7 @@ def model_person_fields(intent, text, catalog):
     if corrected:
         intent={**intent,'filters':updated,'guidance':''}
     outputs=intent.get('outputs')
-    if (intent.get('selection') in ('count','count_people','analysis') or not isinstance(outputs,list)
+    if (intent.get('selection') in ('count','count_people','count_distinct','joined_rows','analysis') or not isinstance(outputs,list)
             or not 1<=len(outputs)<10
             or any(isinstance(ref,str) and ref.rsplit('.',1)[-1].casefold() in ('patient_id','person_id') for ref in outputs)):
         return intent
@@ -124,7 +127,7 @@ def named_projection(intent, text, catalog):
     """Enforce a fully named output list against confirmed labels and aliases."""
     outputs=intent.get('outputs')
     if (not isinstance(outputs,list) or not outputs or intent.get('analysis')
-            or intent.get('selection') in ('count','count_people','analysis')):
+            or intent.get('selection') in ('count','count_people','count_distinct','joined_rows','analysis')):
         return intent
     request=text.strip().rstrip('。！？?!；;，,').strip()
     request=_DEDUP_SUFFIX.sub('',request).strip()

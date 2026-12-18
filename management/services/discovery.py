@@ -377,7 +377,9 @@ def _proposal_shape(proposal,snapshot,scope,tools,*,labels=None):
     column_labels.update(labels or {})
     method=[store.require('object',rule['field'])['name']+' · '+OPERATIONS[rule['op']][0]
             for rule in shape.get('cleaning',[])]
-    if calculation and calculation['kind']=='person_count':
+    if calculation and calculation['kind']=='tuple_count':
+        method.append('联合去重计数 · '+'、'.join(store.require('object',k)['name'] for k in calculation['keys']))
+    elif calculation and calculation['kind'] in ('person_count','distinct_count'):
         person=store.require('object',calculation['field'])
         method.append('按 '+person['table']+'.'+person['name']+' 去重计数')
     elif shape.get('distinct'):

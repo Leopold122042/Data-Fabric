@@ -86,6 +86,14 @@ class Security:
         if data['contract_id']:
             contract=self.store.require('contract',data['contract_id'])
             if (contract['plan_id'],contract['plan_version'])!=(data['plan_id'],data['plan_version']):raise DomainError('合约与方案版本不匹配')
+        if hasattr(self,'protection_runtime'):
+            from platform_core.safeguards import bind
+            terms=bind(self.protection_runtime,plan,body['subject'],body['purpose'])
+            if terms:
+                data['protection']=terms
+                data['min_group_size']=max(min_group,terms['minimum'])
+                if timestamp(terms['expires'])<timestamp(data['expires_at']):
+                    data['expires_at']=terms['expires']
         note=('账户等级策略批准范围内字段使用并登记本地授权；结果按账户等级投影；绑定方案版本与用途'
               if account_level in (1,2,3,4,5) and (consent or identifier_consent) else
               '平台方批准需求方指定健康信息字段申请并登记本地授权；绑定方案版本与用途'
@@ -188,6 +196,10 @@ class Security:
             from platform_core.residency import guard_plan
             guard_plan(self.resident_runtime,plan)
         grant,reason=self.assess(gid,plan,actor,purpose)
+        if not reason and hasattr(self,'protection_runtime'):
+            from platform_core.safeguards import verify
+            try:verify(self.protection_runtime,plan,grant,stage,actor)
+            except DomainError as error:reason=str(error)
         decision=self.store.save('decision',new_id('DEC'),{'grant_id':gid,'plan_id':plan['id'],'plan_version':plan['version'],'actor':actor,'purpose':purpose,'stage':stage,'allowed':reason is None,'reason':reason or '本地授权核验通过','scope':'local-demo'},0,actor,'执行点授权核验')
         if reason:raise DomainError(reason,403)
         return grant,decision

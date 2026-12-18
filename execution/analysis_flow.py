@@ -86,6 +86,9 @@ def authorize(runtime, principal, flow_id, delivery_id):
         raise DomainError("仅能处理自己的查询结果", 403)
     grade = permit(runtime, ctx.plan, "sandbox", principal)["level"]
     rights = plan_rights(runtime, principal, ctx.plan, "compute")
+    terms=runtime.execution.store.require('grant',ctx.delivery['grant_id']).get('protection')
+    if terms and 'model' not in terms['actions']:
+        rights=set(rights)-{'model'}
     # context_for has already required direct access and verified the projected columns.
     # Only the delivered aggregate is in scope; a restricted detail still needs the sandbox.
     if grade >= 3 and ctx.plan.get("output_mode") != "aggregate":
@@ -458,7 +461,7 @@ def handle(runtime, principal, flow_id, action, body):
         )
         return {"id": item["id"]}
     page = body.get("page", 0) if action == "page" else None
-    require(action != "page" or type(page) is int and 0 <= page <= 400, "页码无效")
+    require(action != "page" or type(page) is int and 0 <= page < 4, "仅可预览前 200 条，完整版本请下载")
     if action == "impact":
         require(
             binding == body.get("revision") and all(s["op"] in CLEAN for s in steps[len(prior) :]),

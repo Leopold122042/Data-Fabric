@@ -41,7 +41,21 @@ export async function permissions(context={}){
   if(tab==='requests'){
    const area=get('[data-special-list]');
    call('/api/portal/data-access/list').then(({requests})=>{
-    area.innerHTML=requests.reverse().map(r=>'<article><b>'+esc(['待复核','已批准','已批准单次计数'].includes(r.status)&&Date.parse(r.expires)<=Date.now()?'已过期':r.status)+'</b> · '+esc(r.service||'专项使用')+'<small>'+esc(r.reason)+' · '+esc(r.reply||date(r.expires))+'</small></article>').join('')||'暂无专项申请';
+    area.innerHTML=requests.reverse().map(r=>{
+     const expired=Date.parse(r.expires)<=Date.now();
+     const status=expired&&['待复核','已批准','已批准单次计数'].includes(r.status)?'已过期':r.status;
+     const label={preview:'查看获批结果',special_download:'下载获批文件'}[r.kind];
+     const canUse=label&&r.status==='已批准'&&!expired&&r.remaining>0;
+     const scope=r.kind?[r.selected?.join('、'), '剩余 '+r.remaining+' 次', date(r.expires)+' 到期']:[];
+     return '<article><b>'+esc(status)+'</b> · '+esc(r.service||'专项使用')+
+      '<small>'+esc([r.reason,r.reply,...scope].filter(Boolean).join(' · '))+'</small>'+
+      (canUse?'<button data-approved="'+esc(r.id)+'">'+label+'</button>':'')+'</article>';
+    }).join('')||'暂无专项申请';
+    area.querySelectorAll('[data-approved]').forEach(btn=>btn.onclick=async()=>{
+     const {accessDialog}=await import('./data-access.js?v=0.2.7');
+     accessDialog({esc,api:call,mode:'approved',source:requests.find(r=>r.id===btn.dataset.approved),
+                   onUsed:()=>{if(tab==='requests')list()}});
+    });
    }).catch(e=>area.textContent=e.message);
   }
   main.onclick=async e=>{
@@ -49,7 +63,7 @@ export async function permissions(context={}){
    msg.textContent='';
    if(b.tab){tab=b.tab;list();return}
    if(b.grants!==undefined||b.special!==undefined){
-    const {accessDialog}=await import('./data-access.js?v=0.1.146');
+    const {accessDialog}=await import('./data-access.js?v=0.2.7');
     return accessDialog({esc,api:call,mode:b.grants!==undefined?'credentials':'specials'});
    }
    if(b.withdraw!==undefined){

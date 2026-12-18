@@ -11,10 +11,10 @@ export async function bookmark(api,source,title=''){
 export function analysisSpace({api,esc,research}){
  const d=document.createElement('dialog');
  d.className='research-dialog personal-analysis';
- d.setAttribute('aria-label','我的分析');
- d.innerHTML=`<header><strong>我的分析</strong><button class="button small">关闭</button></header>
+ d.setAttribute('aria-label','我的数据产品');
+ d.innerHTML=`<header><strong>我的数据产品</strong><button class="button small">关闭</button></header>
  <section><div class="actions"><button class="button small" data-tab="all">最近分析</button>
- <button class="button small" data-tab="saved">已保存</button><button class="button small" data-tab="jobs">进行中</button>
+ <button class="button small" data-tab="raw">原始查询</button><button class="button small" data-tab="derived">加工产品</button><button class="button small" data-tab="soon">即将过期</button><button class="button small" data-tab="saved">已保存</button><button class="button small" data-tab="jobs">进行中</button>
  <button class="button small" data-refresh>刷新</button></div>
  <p>打开历史版本会复核当前权限。重新取数需确认查询条件。</p>
  <div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
@@ -45,7 +45,9 @@ export function analysisSpace({api,esc,research}){
   area.innerHTML=items.map((t,i)=>{
    if(tab==='saved'&&!t.name&&!t.projects.length||tab==='jobs'&&!running(t))return '';
    const expired=Date.parse(t.expires)<=Date.now()||t.state&&t.state!=='available';
-   const label=expired?'历史交付已失效':jobActive(t)&&!running(t)?'超过 10 分钟未更新，请刷新或重试':({queued:'排队中',running:'分析中',failed:'分析失败'})[t.status]||'可回看';
+   const soon=!expired&&Date.parse(t.expires)-Date.now()<86400000;
+   if(tab==='soon'&&!soon||tab==='raw'&&t.versions.length||tab==='derived'&&!t.versions.length)return '';
+   const label=soon?'24 小时内到期':expired?'历史交付已失效':jobActive(t)&&!running(t)?'超过 10 分钟未更新，请刷新或重试':({queued:'排队中',running:'分析中',failed:'分析失败'})[t.status]||'可回看';
    const ids=new Map(t.versions.map((v,j)=>[v.id,j+1]));
    const choices=t.versions.map((v,j)=>{
     const parent=v.parent?(ids.get(v.parent)?'V'+ids.get(v.parent):'上游版本'):'原查询';
@@ -62,7 +64,7 @@ export function analysisSpace({api,esc,research}){
     <button class="button small" data-rerun>用最新数据重跑</button>
     <button class="button small" data-pin>${t.name?'重命名':'保存分析'}</button>
     ${t.name?'<button class="button small" data-remove>取消保存</button>':''}</div></div></article>`;
-  }).join('')||'<p>'+(tab==='jobs'?'没有进行中的分析。':tab==='saved'?'暂无保存的分析。':'查询完成后选择「进一步分析」，处理记录会出现在这里。')+'</p>';
+  }).join('')||'<p>'+(tab==='jobs'?'没有进行中的分析。':tab==='saved'?'暂无保存的分析。':'暂无符合条件的查询或产品。')+'</p>';
   area.querySelectorAll('article').forEach(card=>{
    const t=items[card.dataset.index],source={flow:t.flow,delivery:t.delivery};
    const pick=card.querySelector('select'),hint=card.querySelector('[data-hint]');
@@ -125,7 +127,7 @@ export function offerReplay({api,host,source,key,tools,view}){
   button.disabled=true;
   try{
    const ref=JSON.parse(sessionStorage.getItem('mf-replay:'+key));
-   if(!ref)throw Error('找不到上次的步骤，请从「我的分析」重新选择。');
+   if(!ref)throw Error('找不到上次的步骤，请从「我的数据产品」重新选择。');
    const recipe=await call(api,'recipe',{...ref,target:source.flow,target_delivery:source.delivery});
    const path='/api/portal/queries/'+encodeURIComponent(source.flow)+'/';
    const names=recipe.controlled.map(s=>s.label);
@@ -152,7 +154,7 @@ export function offerReplay({api,host,source,key,tools,view}){
    if(recipe.steps.length)await tools.start({product,item:null,steps:recipe.steps});
    status.textContent=recipe.steps.length?'方案已带入，请核对步骤后确认运行。':'已按本次结果生成新版本。';
    button.remove();
-  }catch(e){status.textContent=(completed?'已完成 '+completed+' 步，可从「我的分析」继续。':'')+e.message}
+  }catch(e){status.textContent=(completed?'已完成 '+completed+' 步，可从「我的数据产品」继续。':'')+e.message}
   finally{button.disabled=false}
  };
 }
