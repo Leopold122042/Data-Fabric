@@ -2,6 +2,7 @@ import {enterPage,currentAccess,readable,allowed} from '/static/shared/access.js
 import {$,api,element,link,button,table,status} from '/static/platform/common.js?v=0.1.28';
 import {label,modeNames,attention,filterOrders,recordUrl,orderedTimeline,messagePayload} from './work-order-model.js';
 
+import {removed,erase} from '/static/shared/history.js';
 const base='/api/management/work-orders';
 let orders=[],selected=null,detail=null,activeTab='timeline',requestVersion=0,serviceFilter=new URLSearchParams(location.search).get('service')||'';
 const drafts=new Map();
@@ -25,6 +26,10 @@ function renderList(){
   card.append(element('span',row.id+' · '+time(row.updated_at),'wo-card-id'));
   if(attention(row)&&row.status!=='attention')card.append(element('span','有待关注事项','wo-card-id'));
   card.onclick=()=>selectOrder(row.id).catch(error=>status(error.message,true));host.append(card);
+  if(['delivered','closed','done','failed'].includes(row.status)){
+   const del=element('button','删除记录','mf-button');del.type='button';
+   del.onclick=async()=>{if(await erase('order:'+row.id))await refresh()};host.append(del);
+  }
  }
  if(!rows.length)empty(host,'没有符合当前筛选条件的工单。');
  // Keep a detail only while its card remains in the currently visible collection.
@@ -38,7 +43,7 @@ function renderStats(counts){const host=$('#work-order-stats');host.replaceChild
 async function refresh(){
  const button=$('#order-refresh');button.disabled=true;status('正在更新工单进度…');
  try{
-  const data=await api(base);orders=data.items;renderStats(data.counts);
+  const data=await api(base);const hidden=await removed();orders=data.items.filter(o=>!hidden.has('order:'+o.id));renderStats(data.counts);
   if(serviceFilter){const filter=$('#service-filter');filter.hidden=false;filter.className='wo-filter-note';filter.replaceChildren(element('span','按服务筛选：'+serviceFilter+' '),link('查看全部工单','/static/management/work-orders.html'));}
   const previous=selected||new URLSearchParams(location.search).get('selected'),rows=renderList();
   const target=rows.find(x=>x.id===previous)||(!previous?rows[0]:null);

@@ -63,6 +63,30 @@ def plan_preview(shape, plan):
 def create_router(runtime, identity):
     router=APIRouter(prefix='/api/portal',tags=['用户工作台'])
     store=runtime.management.store
+    def removed(uid):
+        rec=store.get('personal_history_filter',sha256(uid.encode()).hexdigest())
+        return rec.get('items',[]) if rec else []
+
+    @router.get('/maintenance/history-filter')
+    @router.get('/history-filter')
+    def personal_history(request:Request):
+        return JSONResponse(dict(items=removed(user(request)['id'])),headers={'Cache-Control':'no-store'})
+
+    @router.post('/maintenance/history-filter')
+    @router.post('/history-filter')
+    def delete_history(request:Request,body:dict):
+        uid=user(request)['id']
+        key=body.get('key')
+        if not isinstance(key,str) or not re.fullmatch(r'[a-z_]+:.{1,300}',key):
+            raise DomainError('请选择要删除的记录')
+        oid=sha256(uid.encode()).hexdigest()
+        with store.atomic():
+            rec=store.get('personal_history_filter',oid) or {}
+            keys=rec.get('items',[])
+            if key not in keys:
+                store.save('personal_history_filter',oid,dict(items=keys+[key]),rec.get('version',0),uid,'从个人列表删除记录')
+        return {'deleted':True}
+
     @router.get('/lineage-history')
     def lineage_history(request: Request, offset: int = 0):
         from execution.lineage_history import history
@@ -555,6 +579,13 @@ def create_router(runtime, identity):
         for flow in sorted(visible(principal),key=lambda f:f.get('updated_at','')):
             latest[flow['demand_id']]=flow
         rows=sorted(latest.values(),key=lambda f:f.get('updated_at',''),reverse=True)
+        hidden=set(removed(principal['id']))
+        rows=[f for f in rows if 'recent:'+f['id'] not in hidden]
+        for j in store.list('editable_workflow'):
+            if j['owner']!=principal['id'] or 'recent:'+j['id'] in hidden:continue
+            rows.append(dict(id=j['id'],request_text=j['goal'],query_mode='composer',updated_at=j['updated_at'],
+                             state={'done':'query_completed','pending':'待确认','partial':'部分完成','running':'执行中'}.get(j['status'],j['status'])))
+        rows.sort(key=lambda r:r['updated_at'],reverse=True)
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date()
         trend=[]
         for offset in range(6,-1,-1):

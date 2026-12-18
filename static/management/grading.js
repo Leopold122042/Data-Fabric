@@ -1,4 +1,5 @@
 import {init,$,esc,message} from './ui.js?v=0.1.28';
+import {removed,erase} from '/static/shared/history.js';
 let data,tab=location.hash==='#requests'?'requests':'fields',level=0;
 const tabs={fields:'字段分级',review:'待复核',tables:'逻辑表',policy:'交付策略',tokens:'令牌管理',requests:'专项申请',audit:'审计记录'};
 const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false});
@@ -9,7 +10,9 @@ async function call(action,body={}){
  const v=await r.json();if(!r.ok)throw Error(v.error||'操作失败');return v;
 }
 async function load(){
- try{data=await call('center');paint()}catch(e){message(e.message,true)}
+ try{data=await call('center');const hidden=await removed();
+ for(const k of ['requests','tokens'])data[k]=data[k].filter(r=>!hidden.has('admin_'+k+':'+r.id));
+ paint()}catch(e){message(e.message,true)}
 }
 function paint(){
  const q=$('#search').value.trim().toLowerCase(),all=data.fields;
@@ -26,8 +29,8 @@ function paint(){
   if(tab==='policy')return g+td(data.routes[r.level])+td(['','按来源许可分享，匿名下载仅限已开放服务','登录核验，下载遵循交付授权','掩码预览、沙箱及计算令牌','明细需单独授权，汇总按产品权限交付','只展示资源说明，需专项复核'][r.level])+
    '<td>'+[['minimum','最小分组'],['total','总量等级'],['grouped','分组等级']].map(([k,title])=>'<label style="display:inline-block;margin:4px">'+title+' <input type="number" style="width:6em" data-product="'+k+'" min="'+(k==='minimum'?[0,0,0,5,10,20][r.level]:k==='total'?[0,1,2,2,2,3][r.level]:[0,1,2,3,3,4][r.level])+'" max="'+(k==='minimum'?100000:5)+'" value="'+data.policies[r.level].products[k]+'"></label>').join('')+'<br>'+Object.entries(data.policies[r.level].flags).map(([k,v])=>`<label><input type="checkbox" data-switch="${k}" ${v?'checked':''} ${r.level===5?'disabled':''}>${({qr:'扫码',download:'明细下载',product:'汇总产品下载',token:'令牌',sandbox:'沙箱'})[k]}</label> `).join('')+btn('policy','保存')+'</td>';
   if(tab==='audit')return [date(r.time),r.actor,r.id,r.reason].map(td).join('');
-  if(tab==='requests')return [r.owner,r.delivery,(r.service|| (r.count_requested?'单次计数':'咨询'))+' · '+r.reason,(Date.parse(r.expires)<=Date.now()&&['待复核','已批准','已批准单次计数'].includes(r.status)?'已过期':r.status)+' '+(r.reply||'')+(r.kind?' · '+r.selected.join('、')+' · 剩余 '+r.remaining+' 次 · '+date(r.expires)+' 到期':'')].map(td).join('')+'<td>'+(Date.parse(r.expires)<=Date.now()?'':r.status==='待复核'?btn('reply',r.kind||r.count_requested?'审批':'回复'):['已批准','已批准单次计数'].includes(r.status)?btn('withdraw','撤销'):'')+btn('log','记录')+'</td>';
-  if(tab==='tokens')return td(r.id.slice(0,10))+td(r.owner)+td(({special:'专项',qr:'扫码',read:'读取',compute:'统计',model:'模型'})[r.mode])+g+td(r.remaining)+td(date(r.expires))+'<td>'+btn('history','记录')+(r.revoked?'已撤销':btn('revoke','撤销'))+'</td>';
+  if(tab==='requests')return [r.owner,r.delivery,(r.service|| (r.count_requested?'单次计数':'咨询'))+' · '+r.reason,(Date.parse(r.expires)<=Date.now()&&['待复核','已批准','已批准单次计数'].includes(r.status)?'已过期':r.status)+' '+(r.reply||'')+(r.kind?' · '+r.selected.join('、')+' · 剩余 '+r.remaining+' 次 · '+date(r.expires)+' 到期':'')].map(td).join('')+'<td>'+(Date.parse(r.expires)<=Date.now()?'':r.status==='待复核'?btn('reply',r.kind||r.count_requested?'审批':'回复'):['已批准','已批准单次计数'].includes(r.status)?btn('withdraw','撤销'):'')+btn('log','记录')+(r.status!=='待复核'||Date.parse(r.expires)<=Date.now()?btn('erase','删除记录'):'')+'</td>';
+  if(tab==='tokens')return td(r.id.slice(0,10))+td(r.owner)+td(({special:'专项',qr:'扫码',read:'读取',compute:'统计',model:'模型'})[r.mode])+g+td(r.remaining)+td(date(r.expires))+'<td>'+btn('history','记录')+(r.revoked||Date.parse(r.expires)<=Date.now()||r.remaining===0?btn('erase','删除记录'):btn('revoke','撤销'))+'</td>';
   return td(r.meta.source+' / '+r.meta.table)+td(r.meta.label+' · '+r.meta.field)+td(r.reason+' · L'+r.base)+td(r.model?'L'+r.model+(r.evidence?' · '+r.evidence:' · 缺少依据'):r.manual?'人工复核':'等待本机模型')+g+'<td>'+btn('grade','调整')+btn('history','记录')+'</td>';
  }
  $('#desk').innerHTML=`<div class="grade-summary">${[1,2,3,4,5].map(n=>`<button data-grade="${n}" aria-pressed="${n===level}">${grade(n)} <strong>${all.filter(r=>r.level===n).length}</strong> 字段</button>`).join('')}</div>
@@ -38,9 +41,11 @@ function paint(){
   if(b.dataset.grade){level=level===+b.dataset.grade?0:+b.dataset.grade;paint();return}
   const r=rows[+b.closest('tr').dataset.i],a=b.dataset.a,d=$('#grade-dialog');
   try{
+   if(a==='erase'){if(await erase('admin_'+tab+':'+r.id))await load();return}
    if(a==='sourceFloor'||a==='tableFloor'){
     const level=Number(b.closest('tr').querySelector('[data-floor="'+a+'"]').value);
-    if(a==='sourceFloor'&&!confirm('此设置作用于 '+r.source+' 的所有逻辑表。确认调整为最低 L'+level+'？'))return;
+    if(a==='erase'){if(await erase('admin_'+tab+':'+r.id))await load();return}
+   if(a==='sourceFloor'&&!confirm('此设置作用于 '+r.source+' 的所有逻辑表。确认调整为最低 L'+level+'？'))return;
     await call('floor',{source:r.source,table:a==='tableFloor'?r.table:'',version:r[a].version,level});await load();return;
    }
    if(a==='policy'){

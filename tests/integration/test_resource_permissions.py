@@ -26,6 +26,17 @@ class PermissionsTest(unittest.TestCase):
         self.addCleanup(client.close)
         return client,user
 
+    def test_personal_record_removal(self):
+        member,_=self.login(1)
+        admin,_=self.login(5)
+        path='/api/portal/history-filter'
+        manage='/api/portal/maintenance/history-filter'
+        key='admin_permission:demo'
+        self.assertEqual(member.get(manage).status_code,401)
+        self.assertEqual(admin.post(manage,json={'key':key}).status_code,200)
+        self.assertEqual(admin.get(manage).json()['items'],[key])
+        self.assertEqual(member.get(path).json()['items'],[])
+
     def test_withdraw_my_request(self):
         user,_=self.login(1)
         other,_=self.login(2)

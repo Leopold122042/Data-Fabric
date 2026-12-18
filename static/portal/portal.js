@@ -1,9 +1,9 @@
 import {mountSuggestions} from './recommendations.js?v=0.2.1';
 import {insightHTML} from './insight.js?v=135';
 import {arrangeTools} from './processing.js?v=0.2.5';
-import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=0.2.3';
+import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=6';
 import {research} from '/static/portal/research.js?v=137';
-import {accessDialog,overview} from '/static/portal/data-access.js?v=0.2.7';
+import {accessDialog,overview} from '/static/portal/data-access.js?v=6';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
 import {mountVoiceInput} from '/static/portal/voice-input.js?v=0.1.90';
@@ -38,7 +38,7 @@ const isNaturalQuery=f=>f.query_mode==='semantic'||isAssistantService(f);
 function badge(state, showPendingIcon = false) {
  const style = ['query_completed','metadata_completed'].includes(state)?'ok':state==='query_failed'||state==='authorization_declined'?'error':['query_queued','query_running'].includes(state)?'running':'pending';
  const mark = style === 'ok' ? '<span aria-hidden="true">✓</span> ' : showPendingIcon && style === 'pending' ? icon('clock') : '';
- return `<span class="status ${style}">${mark}${esc(states[state] || '处理中')}</span>`;
+ return `<span class="status ${style}">${mark}${esc(states[state] || (['待确认','部分完成','执行中'].includes(state)?state:'处理中'))}</span>`;
 }
 function heading(title, subtitle = '', action = '') {
  return `<header class="section-heading"><div class="section-heading-copy">
@@ -81,12 +81,12 @@ function recentTable(rows) {
  if (!rows.length) return '<div class="empty">还没有查询记录。从上方选择一种方式，开始第一次查询。</div>';
  const records = rows.map(row => {
   const professional = row.query_mode === 'professional';
-  const href = `?page=${professional ? 'query' : 'ask'}&amp;flow=${encodeURIComponent(row.id)}`;
+  const href = row.query_mode==='composer'?'?page=ask&amp;workflow='+encodeURIComponent(row.id):`?page=${professional ? 'query' : 'ask'}&amp;flow=${encodeURIComponent(row.id)}`;
   const title = esc((row.request_text || '未命名查询').split('\n')[0]);
   return `<tr>
    <td><a class="query-title" href="${href}"><span>${icon(professional ? 'sliders' : 'spark')}</span><span>${title}</span></a></td>
    <td>${professional ? '专业查询' : '自然语言'}</td><td>${badge(row.state, true)}</td><td>${esc(date(row.updated_at))}</td>
-   <td><a aria-label="打开查询：${title}" href="${href}">↗</a></td>
+   <td><a aria-label="打开查询：${title}" href="${href}">↗</a> <button class="button small" data-remove-recent="${esc(row.id)}">删除</button></td>
   </tr>`;
  });
  return `<div class="table-scroll"><table aria-labelledby="recent-title"><thead><tr><th>查询内容</th><th>查询方式</th><th>状态</th><th>更新时间</th><th aria-label="打开查询"></th></tr></thead><tbody>${records.join('')}</tbody></table></div>`;
@@ -180,9 +180,13 @@ async function home(gen){
    <section class="panel recent" aria-labelledby="recent-title"><div class="panel-head"><div><h2 id="recent-title">最近查询</h2></div><span class="text-link">最近 ${data.recent.length} 条</span></div>${recentTable(data.recent)}</section>
    ${fieldChanges}
   </div>`;
+ document.querySelectorAll('[data-remove-recent]').forEach(b=>b.onclick=async()=>{
+  const {erase}=await import('/static/shared/history.js');
+  if(await erase('recent:'+b.dataset.removeRecent))await home(gen);
+ });
  window.LingzhiQueryEntry.mount($('#main'));
  fieldChangeController = new AbortController();
- button('my-permissions',async()=> (await import('./permissions.js?v=0.2.7')).permissions());
+ button('my-permissions',async()=> (await import('./permissions.js?v=6')).permissions());
  button('provider-terms',async()=>{const {openSafety}=await import('/static/shared/safeguards.js?v=0.2.2');await openSafety(true)});
  button('home-grants',()=>accessDialog({api,esc}));
  refreshFieldChanges(data, fieldChanges, fieldChangeController.signal);
@@ -247,7 +251,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
    <div class="composer-foot">${enabled?'':'<small>当前身份不能新建查询，可返回总览查看已有记录。</small>'}
-    <div class="composer-actions">${voiceControls}<button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
+    <div class="composer-actions">${voiceControls}<button type="button" class="button small" id="compose-flow">编辑操作</button><button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
    <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
@@ -377,6 +381,9 @@ function ask(initial='',initialService='',datasetDraft={}){
  }
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
+ const savedFlow=new URLSearchParams(location.search).get('workflow');
+ if(savedFlow)import('./composer.js?v=6').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
+ $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=6');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
@@ -397,20 +404,16 @@ function ask(initial='',initialService='',datasetDraft={}){
    return;
   }
   task($('#ask-submit'),async()=>{
-   const dataset=useFullResult();
-   const datasetParameters=fixed?Object.fromEntries([...parameterFields.querySelectorAll('input')]
-    .map(input=>[input.name,input.value.trim()]).filter(([,value])=>value!=='')):{};
-   $('#ask-error').innerHTML=loading(candidate&&!editedCandidate?'正在核对查询条件…':fixed?'正在准备查询方案…':'正在理解问题并安排步骤…');
+   $('#ask-error').innerHTML=loading('正在理解问题并安排步骤…');
    try{
-    const parameters=fixed?{dataset_parameters:datasetParameters}:{provider,
-     ...(!candidate&&editor.isCurrent()?{template_parameters:editor.parameters()}:{})};
-    const response=await api('/api/portal/queries',{text,...parameters,
-     ...(candidate?{candidate:{id:candidate.id,version:candidate.version,
-      options:editor.isCurrent()?editor.parameters():candidateDraft||{},manual:editedCandidate}}:{}),
-     skill:skill?.id||'none',...(skillTrial?{skill_trial:true}:{}),
-     ...(dataset?{dataset:true}:{}),...(selectedService?{service_id:selectedService}:{})});
-    if(generation!==routeGeneration){toast('可在总览的最近查询中打开本次请求');return;}
-    go('ask',response.flow.id);
+    const m=await import('./composer.js?v=6');
+    if(generation!==routeGeneration)return;
+    const extra=[candidate?.name,currentTool()?.name,skill?.name,
+      useFullResult()?'交付完整数据集':'',
+      fixed?JSON.stringify(Object.fromEntries([...parameterFields.querySelectorAll('input')].map(input=>[input.name,input.value.trim()]))):'',
+      editor.isCurrent()?JSON.stringify(editor.parameters()):''].filter(x=>x&&x!=='{}');
+    await m.openFlow([text,...extra].join('\n'),'',true,provider||'ollama');
+    $('#ask-error').replaceChildren();
    }catch(error){
     if(generation===routeGeneration)$('#ask-error').innerHTML=errorBox(error);
     throw error;
@@ -858,6 +861,11 @@ function renderFlow(){
  if(f.state==='awaiting_query_submission'||f.state==='query_failed'){
   const retrying=f.state==='query_failed',principal=currentAccess().principal;
   const authorization=f.authorization_request;
+  if(retrying&&f.request_text){
+   host.innerHTML=errorBox(f.query_error||'上次查询未完成')+'<button class="button primary" id="compose-again">用原需求重新规划</button>';
+   button('compose-again',async()=>{const m=await import('./composer.js?v=6');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
+   return;
+  }
   if(retrying&&f.candidate_query){
    host.innerHTML=errorBox(f.query_error||'查询执行失败。')+'<div class="actions">'+
     (f.candidate_query.fixed?'<a class="button primary" href="/user/services">返回可用服务</a>'
@@ -987,7 +995,7 @@ async function readResult(gen,expectedDelivery=null){
   $('#results').innerHTML=errorBox(error)+(canApply?'<button class="button primary" id="scope-apply">申请'+esc(needed)+'</button>':'')+
    '<button class="button" id="revise-result">修改原查询</button>'+
    '<button class="button" id="read-again">重新读取结果</button>';
-  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=0.2.7')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
+  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=6')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
   button('revise-result',()=>reviseResult());
   button('read-again',()=>readResult(gen,expectedDelivery));
  }
@@ -1211,7 +1219,7 @@ function providerNotice(){
 function renderResult(){
  const view=delivery,activeFlow=flow;
  const saveAnalysis=async()=>{
-  if(await bookmark(api,{flow:activeFlow.id,delivery:view.delivery_id},activeFlow.request_text||''))toast('已保存到「我的数据产品」');
+  if(await bookmark(api,{flow:activeFlow.id,delivery:view.delivery_id},activeFlow.request_text||''))toast('已保存交付版本，可在「产品血缘」和「我的数据产品」查看');
  };
  const analyze=async(options={})=>{
   if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
@@ -1349,7 +1357,7 @@ function renderResult(){
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
     ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
-    ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存到我的数据产品</button>':''}
+    ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存整个查询结果</button>':''}
     <button id="open-analysis" class="button small">复杂分析</button>
     <button id="open-result-cleaning"   type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
     <button id="open-dataset-quality" type="button" class="button small${hasQuality&&flow.skill?.id==='dataset-quality'?' primary':''}"${hasQuality?'':' disabled aria-describedby="dataset-quality-note"'}>构建高质量数据集</button>
@@ -1592,7 +1600,7 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=0.2.7')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=6')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
  if(builder.previewRecovery){

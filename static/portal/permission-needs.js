@@ -6,7 +6,7 @@ export async function requestUse({api,flow,delivery,goal,onSent}){
  d.className='research-dialog';
  d.innerHTML='<header><strong></strong><button class="button">关闭</button></header><section>正在逐项核对权限…</section>';
  const get=s=>d.querySelector(s),body=get('section'),progress=async()=>{
-  d.close();return (await import('./permissions.js?v=0.2.7')).permissions({requests:true});
+  d.close();return (await import('./permissions.js?v=6')).permissions({requests:true});
  };
  get('strong').textContent=titles[goal]||'下载查询结果';
  get('button').onclick=()=>d.close();d.onclose=()=>d.remove();

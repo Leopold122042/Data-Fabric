@@ -120,15 +120,19 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false,o
   return '<article><div><b>'+esc(q.service||(q.count_requested?'源端计数':'咨询'))+' · '+esc(expired&&['待复核','已批准','已批准单次计数'].includes(q.status)?'已过期':q.status)+'</b><p>'+esc(q.reason)+'</p><small>'+esc((q.selected||[]).join('、'))+' '+(q.remaining!=null?'剩余 '+q.remaining+' 次 · ':'')+esc(date(q.expires))+' 到期<br>'+esc(q.reply||q.id)+'</small>'+
    (!expired&&((!q.kind&&!q.count_requested)||(q.level===5&&q.kind==='preview'))?'<button class="button small" data-reapply="'+esc(q.id)+'">'+(q.kind==='preview'?'按原查询申请下载':'按原查询申请授权')+'</button>':'')+
    (active?'<button class="button small" data-use="'+esc(q.id)+'">'+label+'</button>':q.issued?' · 已领取':'')+
-   (!expired&&q.status==='已批准单次计数'?'<button class="button small" data-count="'+esc(q.id)+'">运行一次源端计数</button>':'')+'</div></article>';
+   (!expired&&q.status==='已批准单次计数'?'<button class="button small" data-count="'+esc(q.id)+'">运行一次源端计数</button>':'')+(q.status==='待复核'&&!expired?'':'<button class="button small" data-erase="special:'+esc(q.id)+'">删除记录</button>')+'</div></article>';
  }
  async function list(){
-  const r=await call('list');
+  const {removed,erase}=await import('/static/shared/history.js');
+  const r=await call('list'),hidden=await removed();
+  r.requests=r.requests.filter(q=>!hidden.has('special:'+q.id));
+  r.items=r.items.filter(t=>!hidden.has('credential:'+t.id));
   main.innerHTML=`<h3>我的访问凭证</h3>${r.items.reverse().map((t,i)=>{
    const active=!t.revoked&&t.remaining>0&&Date.parse(t.expires)>Date.now();
-   return `<article><div><b>L${t.level} · ${esc(labels[t.mode])} · ${esc(t.id.slice(0,8))}</b><small>${esc(t.project||'')} · ${t.revoked?'已撤销':active?'剩余 '+t.remaining+' 次':'已失效'}<br>到期 ${esc(date(t.expires))}</small></div>${active?`<button class="button small" data-revoke="${i}">撤销</button>`:''}</article>`;
+   return `<article><div><b>L${t.level} · ${esc(labels[t.mode])} · ${esc(t.id.slice(0,8))}</b><small>${esc(t.project||'')} · ${t.revoked?'已撤销':active?'剩余 '+t.remaining+' 次':'已失效'}<br>到期 ${esc(date(t.expires))}</small></div>${active?`<button class="button small" data-revoke="${i}">撤销</button>`:`<button class="button small" data-erase="credential:${esc(t.id)}">删除记录</button>`}</article>`;
   }).join('')||'<p>暂未签发凭证。</p>'}
   <hr data-split><h3>专项使用申请</h3>${r.requests.reverse().map(requestCard).join('')||'<p>暂无申请。</p>'}`;
+  main.querySelectorAll('[data-erase]').forEach(b=>b.onclick=async()=>{if(await erase(b.dataset.erase))await list()});
   const split=get('[data-split]');
   if(mode==='credentials')while(split.nextSibling)split.nextSibling.remove();
   if(mode==='specials')while(split.previousSibling)split.previousSibling.remove();
@@ -187,7 +191,7 @@ export function overview({host,delivery,flow,api,esc,research,analyze,save,resum
  const names={view:'申请查看明细',mask:'申请脱敏预览',compute:'申请统计计算',sandbox:'申请受控分析',summary:'申请查看汇总',product:'申请下载汇总产品'};
  const product=o.access?.choices?.find(c=>c.action==='product');
  const options=[...(o.access?.choices||[])].filter(c=>c.action!=='product').sort((a,b)=>Number(b.action===g.decision?.action)-Number(a.action===g.decision?.action));
- const progress=async()=> (await import('./permissions.js?v=0.2.7')).permissions({requests:true});
+ const progress=async()=> (await import('./permissions.js?v=6')).permissions({requests:true});
  const display=name=>esc(o.schema.find(c=>c.name===name)?.label||name);
  const partial=o.partial;
  const visible=partial?`<section aria-label="已授权结果">

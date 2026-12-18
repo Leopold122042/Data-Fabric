@@ -312,7 +312,7 @@ function renderCards(){
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
-      const {permissions}=await import('./permissions.js?v=0.2.7');
+      const {permissions}=await import('./permissions.js?v=6');
       await permissions({apply:true,candidate:{id:item.id,version:item.version},...item.permission_request});
     });
     return;
@@ -345,7 +345,9 @@ function switchView(next,updateUrl=true){
   if(products){
     const host=document.createElement('div');panel.replaceChildren(host);
     const target=view;
-    import('./weave.js?v=4').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
+    const flows=document.createElement('div');panel.prepend(flows);
+    import('./composer.js?v=6').then(m=>m.history(flows)).catch(()=>{});
+    import('./weave.js?v=6').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }
   panel.innerHTML=`

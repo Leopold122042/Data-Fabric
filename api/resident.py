@@ -155,6 +155,9 @@ def router(runtime,identity):
         if action in ('plan','product-plan'):
             require_action(who,'demand.create')
             if body.get('op')=='auto':require_action(who,'demand.understand')
+        if action.startswith('flow-'):
+            from api.composer import handle as compose
+            return compose(runtime,who,action[5:],body,reply)
         if action.startswith('product-'):
             from api.weave import handle_product
             return handle_product(runtime,who,action[8:],body,reply)

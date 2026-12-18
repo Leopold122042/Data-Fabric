@@ -77,10 +77,31 @@ function historyCard(item){
  return row;
 }
 async function mountHistory(root){
+ const {removed,erase}=await import('/static/shared/history.js');
+ const hidden=await removed();
  root.insertAdjacentHTML('afterbegin',`<section><h3>我的查询与加工</h3><p>按执行时间倒序排列，点击记录查看血缘图。</p>
  <div data-events></div><button type="button" class="button small">加载更多</button>
  <p role="status"></p></section><h3>其他数据产品</h3>`);
  const panel=root.firstElementChild,button=panel.querySelector('button'),msg=panel.querySelector('[role=status]');
+ const pins=document.createElement('div');panel.before(pins);
+ async function pinned(){
+  const res=await fetch('/api/portal/my-analysis/list',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(!res.ok)return;
+  const list=(await res.json()).items.filter(t=>t.name);
+  pins.innerHTML=list.length?'<h3>已保存的交付版本</h3>':'';
+  for(const t of list){
+   const card=document.createElement('article'),link=document.createElement('a'),del=document.createElement('button');
+   link.textContent=t.name;link.href='/user?'+new URLSearchParams({page:t.page,flow:t.flow,delivery:t.delivery});
+   del.className='button small';del.textContent='取消保存';
+   del.onclick=async()=>{
+    if(!confirm('取消保存此交付版本？原交付及其血缘仍会保留。'))return;
+    const r=await fetch('/api/portal/my-analysis/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({flow:t.flow,delivery:t.delivery})});
+    if(r.ok)card.remove();else alert('取消保存失败，请刷新重试。');
+   };
+   card.append(link,' · '+(t.expires?'授权至 '+date(t.expires):'按交付权限查看')+' ',del);pins.append(card);
+  }
+ }
+ pinned().catch(()=>pins.textContent='已保存版本暂时无法加载');
  let offset=0;
  button.onclick=async()=>{
   button.disabled=true;msg.textContent='正在读取血缘…';
@@ -88,7 +109,14 @@ async function mountHistory(root){
    const response=await fetch('/api/portal/lineage-history?offset='+offset,{cache:'no-store'});
    if(!response.ok)throw Error(response.status===403?'当前账号无权查看血缘':'血缘记录读取失败，请重试');
    const {items,more}=await response.json();
-   panel.querySelector('[data-events]').append(...items.map(historyCard));
+   for(const item of items){
+    const key='lineage:'+item.kind+':'+item.id;
+    if(hidden.has(key))continue;
+    const row=historyCard(item),del=document.createElement('button');
+    del.className='button small';del.textContent='删除记录';
+    del.onclick=async()=>{if(await erase(key))row.remove()};
+    row.append(del);panel.querySelector('[data-events]').append(row);
+   }
    offset+=items.length;button.hidden=!more;msg.textContent=offset?'':'暂无已完成的查询或加工';
   }catch(e){msg.textContent=e.message;button.textContent='重新加载'}finally{button.disabled=false}
  };
@@ -106,6 +134,8 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
  if(mode==='graph'){
   const history=document.createElement('div');
   root.insertBefore(history,root.querySelector('[role=status]'));
+  const saved=document.createElement('section');history.before(saved);
+  import('./composer.js?v=6').then(m=>m.savedResults(saved));
   void mountHistory(history);
  }
  const box=root.querySelector('[data-content]'),status=root.querySelector('[role=status]'),q=s=>box.querySelector(s);
@@ -117,19 +147,21 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
  function card(j,i){
   if(j.status==='stale')return mode==='tasks'?'<article>来源结构、授权或策略已变更，请重新规划。<p>'+esc(j.id)+'</p></article>':'';
   const p=j.plan,ready=j.status==='ready',next=j.daily&&j.next?date(j.next*1000):'';
-  if(mode==='graph')return `<article><h3>${esc(p.algorithm)}</h3><small>v${esc(j.edition)} · ${esc(date(j.updated_at))}</small>${trace(p)}${j.result?.validation?'模型 → '+esc(j.result.validation[0].model):''}<details data-editions="${i}"><summary>查看历次加工</summary><div></div></details></article>`;
+  if(mode==='graph')return `<article><h3>${esc(p.algorithm)}</h3><small>v${esc(j.edition)} · ${esc(date(j.updated_at))}</small>${button('erase','删除记录',i)}${trace(p)}${j.result?.validation?'模型 → '+esc(j.result.validation[0].model):''}<details data-editions="${i}"><summary>查看历次加工</summary><div></div></details></article>`;
   return `<article><small>${esc(p.source)} · v${j.edition||'—'} · ${date(j.updated_at)}</small><h3>${j.favorite?'★ ':''}${esc(p.algorithm)}</h3>
   <span class="wp-tag">${ready?'已生成':j.status==='pending'?'待确认':'未通过验收'}</span> ${j.paused?'已暂停':next?'下次检查 '+next:''}
   ${j.warning?'<div class="wp-alert">'+(ready?'最新验收未通过，保留上次结果。':'')+esc(j.warning.join('；'))+'</div>':''}
   ${j.result?'<details><summary>查看报告与图表</summary>'+report(j,info.columns)+'</details>':''}
   <details><summary>方案与血缘</summary>${trace(p)}<p>${esc(p.recipe)}</p>${criteria(p)}<small>${esc(j.id)} ${j.origin?' · 上游 '+esc(j.origin.id)+' v'+j.origin.edition:''}</small></details>
-  <div class="wp-row">${button('review',ready?'刷新':'核对方案',i,!ready)}${ready?button('history','历史对比',i)+button('favorite',j.favorite?'取消收藏':'收藏',i):''}${j.daily?button('stop','停止更新',i):''}${ready&&j.export?button('export',p.op==='fusion'?'导出区日数据集':'导出 Excel',i)+button('word','Word 报告',i)+button('print','打印 / PDF',i):''}${ready&&p.op==='fusion'?button('derive','继续关联分析',i):''}</div></article>`
+  <div class="wp-row">${j.daily?'':button('erase','删除记录',i)}${button('review',ready?'刷新':'核对方案',i,!ready)}${ready?button('history','历史对比',i)+button('favorite',j.favorite?'取消收藏':'收藏',i):''}${j.daily?button('stop','停止更新',i):''}${ready&&j.export?button('export',p.op==='fusion'?'导出区日数据集':'导出 Excel',i)+button('word','Word 报告',i)+button('print','打印 / PDF',i):''}${ready&&p.op==='fusion'?button('derive','继续关联分析',i):''}</div></article>`
  }
  function criteria(p){
   const x=p.params;return '<p>'+[x.coverage!=null?'最低有效率 '+x.coverage+'%':'',x.repeat!=null?'最大重复率 '+x.repeat+'%':'',x.days!=null?'最少 '+x.days+' 天':'',x.period===-1?'源表变化后重新加工，至少每日检查一次':x.period?'每 '+x.period+' 天更新':'单次执行'].filter(Boolean).join(' · ')+'</p>'
  }
  async function load(){
   info=await call('product-list');
+  const {removed}=await import('/static/shared/history.js'),hidden=await removed();
+  info.jobs=info.jobs.filter(j=>!hidden.has('product_'+mode+':'+j.id));
 
   if(skill&&!['renew','discover'].includes(skill)){
    info.sources=info.sources.map(s=>({...s,choices:Object.fromEntries(Object.entries(s.choices).filter(([,v])=>v.steps.includes(info.skills[skill])))})).filter(s=>Object.keys(s.choices).length)
@@ -178,6 +210,11 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   const el=e.target.closest('[data-act]');if(!el)return;
   const {act,id}=el.dataset,j=info.jobs[id];
   busy(async()=>{
+   if(act==='erase'){
+    const {erase}=await import('/static/shared/history.js');
+    if(await erase('product_'+mode+':'+j.id))await load();
+    return;
+   }
    if(act==='plan'||act==='derive'){
     const params={};
     if(act==='plan')for(const k of ['coverage','repeat','days','period']){const v=q('#wp-'+k).value;if(v!=='')params[k]=Number(v)}

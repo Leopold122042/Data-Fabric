@@ -8,7 +8,10 @@ const connection=document.querySelector('#connection');
 const refresh=document.querySelector('#refresh');
 
 refresh?.querySelector('[data-icon]')?.replaceChildren(icon('refresh'));
-document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=0.2.5');await m.openProducts('','graph')});
+document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=6');await m.openProducts('','graph')});
+const flowButton=document.createElement('button');
+flowButton.className='button small';flowButton.textContent='操作血缘';refresh?.before(flowButton);
+flowButton.onclick=async()=>{const m=await import('./composer.js?v=6');const d=document.createElement('dialog');d.style.cssText='width:min(850px,90vw);max-height:86vh;margin:auto;border:none;padding:24px;border-radius:16px';d.innerHTML='<button class="button small">关闭</button><div></div>';d.querySelector('button').onclick=()=>d.close();d.onclose=()=>d.remove();document.body.append(d);d.showModal();await m.history(d.querySelector('div'))};
 refresh?.addEventListener('click',()=>renderKnowledgeGraph(host));
 
 try{

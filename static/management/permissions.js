@@ -3,6 +3,8 @@ $('#safety-center').onclick=async()=>{const {openSafety}=await import('/static/s
 $('#source-policy').onclick=async()=>{const {launch}=await import('/static/shared/resident.js?v=1');launch(true)};
 const desk=$('#desk'), dialog=$('#grade-dialog');
 const tabs={home:'总览',resources:'资源授权',accounts:'账号授权',requests:'权限审批',templates:'权限模板',rules:'授权记录',audit:'操作审计'};
+import {removed,erase} from '/static/shared/history.js';
+let hidden=new Set();
 let data,tab='home',account='',index={},query='',page=0;
 const date=x=>x?new Date(x).toLocaleString('zh-CN'):'长期';
 const names=ids=>ids.map(id=>index[id]?.name||id).join('、');
@@ -19,7 +21,7 @@ async function call(action,body={}){
  const r=await res.json();if(!res.ok)throw Error(r.error||'操作失败');return r;
 }
 async function load(){
- try{data=await call('center',{account});index=Object.fromEntries(data.resources.map(r=>[r.id,r]));paint()}
+ try{[data,hidden]=await Promise.all([call('center',{account}),removed()]);index=Object.fromEntries(data.resources.map(r=>[r.id,r]));paint()}
  catch(e){message(e.message,true)}
 }
 function paint(){
@@ -42,11 +44,11 @@ function paint(){
   rows=Object.entries(data.templates).map(([k,v])=>[k,labels(v),'']);
  }else if(tab==='requests'){
   headers=['申请人','资源与用途','操作范围','状态','操作'];
-  rows=data.requests.slice().reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,(r.status==='已批准'?scopeNames[r.scope||'resource']+' · ':'')+labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'']);
+  rows=data.requests.filter(r=>!hidden.has('admin_permission:'+r.id)).reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,(r.status==='已批准'?scopeNames[r.scope||'resource']+' · ':'')+labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):(r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'')+button('erase','删除记录','admin_permission:'+r.id)]);
  }else if(tab==='rules'){
   headers=['对象','资源','权限','有效至','操作'];
-  rows=data.rules.map(r=>[r.subject,names([r.resource]),(r.mode==='deny'?'禁止 ':'允许 ')+labels(r.actions),date(r.expires),button('rule','调整或撤销',r.id)]);
-  rows.push(...data.requests.filter(r=>r.status==='已批准').map(r=>[r.owner,names(r.approved),scopeNames[r.scope||'resource']+' · '+labels(r.actions),date(r.expires),r.expired?'已到期':button('revoke','撤销',r.id)]));
+  rows=data.rules.filter(r=>!hidden.has('admin_rule:'+r.id)).map(r=>[r.subject,names([r.resource]),(r.mode==='deny'?'禁止 ':'允许 ')+labels(r.actions),date(r.expires),button('rule','调整或撤销',r.id)+(r.expired?button('erase','删除记录','admin_rule:'+r.id):'')]);
+  rows.push(...data.requests.filter(r=>r.status==='已批准'&&!hidden.has('admin_grant:'+r.id)).map(r=>[r.owner,names(r.approved),scopeNames[r.scope||'resource']+' · '+labels(r.actions),date(r.expires),r.expired?button('erase','删除记录','admin_grant:'+r.id):button('revoke','撤销',r.id)]));
  }else{
   headers=['时间','操作人','事件','操作'];rows=data.audit.map((r,i)=>[date(r.time),r.actor,r.event,button('history','历史',String(i))]);
  }
@@ -230,6 +232,7 @@ async function click(e){
  const b=e.target.closest('[data-op]');if(!b)return;
  const {op,id}=b.dataset;
  try{
+  if(op==='erase'){if(await erase(id))await load();return}
   if(op==='tab'){tab=id;page=0;query=$('#search').value='';paint()}
   if(op==='prev'||op==='next'){page+=op==='prev'?-1:1;paint()}
   if(op==='edit')edit(id,tab==='accounts'&&account?'user:'+account:null);

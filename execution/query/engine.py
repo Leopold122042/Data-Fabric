@@ -23,14 +23,14 @@ def quote(value):return '"'+str(value).replace('"','""')+'"'
 
 
 def analysis_sql(calculation, fields, locations, tables, predicates, min_group, limit, cleaning, bound,
-                 filter_values=()):
+                 filter_values=(), single_table=False):
     """Choose a fact row once per group, even when the join produces several matches."""
     base_field = next(fid for fid,field in fields.items() if field['parent_id']==calculation['table'])
     base_alias = locations[base_field].split('.')[0]
     groups = calculation['groups']
     measures = calculation['measures']
     measure_ids = list(dict.fromkeys(item['field'] for item in measures))
-    joined = [base_alias+'.rowid AS base_row']
+    joined = [] if single_table else [base_alias+'.rowid AS base_row']
     # Only use an already-bound subject key on the fact table, never add it to projection.
     subject=next((locations[k] for k,f in fields.items() if f['parent_id']==calculation['table']
                  and f['name'].lower() in ('patient_id','person_id','subject_id','participant_id','患者编号','人员编号')),None)
@@ -51,7 +51,7 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
         else:
             expression = f'{op.upper()}({column})'
         selected.append(f'{expression} AS metric_{i}')
-    eligible = 'SELECT DISTINCT '+','.join(joined)+' FROM '+tables
+    eligible = ('SELECT ' if single_table else 'SELECT DISTINCT ')+(','.join(joined) or '1 AS base_row')+' FROM '+tables
     if predicates:
         eligible += ' WHERE '+' AND '.join(predicates)
     sql = 'SELECT '+','.join(selected)+' FROM ('+eligible+') AS eligible'
@@ -85,6 +85,29 @@ def analysis_sql(calculation, fields, locations, tables, predicates, min_group, 
     if dimensions:
         sql += ' ORDER BY '+dimensions
     return sql+' LIMIT '+str(limit)
+
+
+def postgres_analysis(source,fields,calculation,filters,window,minimum,limit,cleaning):
+    """Aggregate the filtered base relation in PostgreSQL before applying the delivery budget."""
+    from sqlalchemy import select
+    from datetime import datetime
+    from decimal import Decimal
+    from management.catalog.connectors.sql import scalar
+    byid={f['id']:f for f in fields}
+    with source.connection() as conn:
+        t=source.table(conn,source.physical,fields)
+        predicates=[source.predicate(t.c[byid[f['field']]['name']],f['op'],f['value']) for f in filters]
+        if window.get('time_field'):
+            col=t.c[byid[window['time_field']]['name']]
+            predicates.extend([col>=datetime.fromisoformat(window['time_start']),col<datetime.fromisoformat(window['time_end_exclusive'])])
+        projection=[t.c[f['name']].label('f'+str(i)) for i,f in enumerate(fields)]
+        locations={f['id']:'src.f'+str(i) for i,f in enumerate(fields)}
+        base=select(*projection).where(*predicates).compile(dialect=conn.dialect,compile_kwargs={'render_postcompile':True})
+        sql=analysis_sql(calculation,byid,locations,'('+str(base)+') AS src',[],minimum,limit,cleaning,[],single_table=True)
+        result=conn.exec_driver_sql(sql,base.params)
+        columns=list(result.keys())
+        rows=[tuple(float(v) if isinstance(v,Decimal) else scalar(v) for v in row) for row in result]
+        return columns,rows
 
 
 def tuple_count_sql(keys, fields, locations, tables, predicates, minimum):
@@ -641,6 +664,17 @@ class Queries:
                            'optimizer':optimizer,'physical_plan':physical_plan,'chosen_plan':chosen_plan,'join_coverage':join_coverage,
                            'alternatives':[{'name':'全表拉取','selected':False,'reason':'传输与内存成本较高'}]}
 
+        if (analytic and len(sources)==1 and isinstance(sources[0][2],SQLSource)
+                and sources[0][2].kind=='postgresql' and not cleaning_rules and not unit_rules
+                and not view.get('workbench_cleaning') and not view.get('joins') and not view.get('projections')
+                and not pseudonymize_fields and not logical_input):
+            sid,table,source,fields=sources[0]
+            filters=view['filters']+constraints.get('filters',[])
+            limit=row_budget+1 if requested_limit==QUERY_MAX_ROWS else requested_limit or QUERY_MAX_ROWS+1
+            columns,rows=postgres_analysis(source,fields,calculation,filters,constraints,min_group,limit,cleaning)
+            trace=[dict(source_id=sid,table=table,rows_read=len(rows),connector=source.kind,
+                        pushed_projection=[f['name'] for f in fields],pushed_filters=len(filters),pushed_aggregation=True)]
+            return finish(columns,rows,trace,'PostgreSQL GROUP BY','源端聚合','按授权条件在源库完成筛选和分组')
         native_tables=(not live and not cleaning_rules and not view.get('projections') and not view.get('pseudonymize_fields')
                        and len({path for _,_,path,_ in sources})==1 and len({sid for sid,_,_,_ in sources})==1
                        and (len(sources)==1 or view.get('join_validation')=='catalog'))

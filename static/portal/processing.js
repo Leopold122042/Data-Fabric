@@ -213,7 +213,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   if(ctx.full)add(body,'重新核对并查询完整结果',()=>{dialog.close();ctx.full()});
   const revise=document.getElementById('edit-query-plan');
   if(revise)add(body,'调整条件或补充字段后重新取数',()=>{dialog.close();revise.click()});
-  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=4');await openProducts(flow.request_text||'','products','')});
+  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=6');await openProducts(flow.request_text||'','products','')});
   add(body,'源端计算 · 新任务',async()=>{dialog.close();const {launch}=await import('/static/shared/resident.js?v=1');launch(false,flow.request_text||'')});
  });
  async function restore(){

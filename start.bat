@@ -16,7 +16,7 @@ if errorlevel 1 (
 "%MEDFABRIC_PYTHON%" initialize_data.py
 if errorlevel 1 goto :failed
 start "" http://127.0.0.1:8321/
-"%MEDFABRIC_PYTHON%" -m uvicorn app:app --host 0.0.0.0 --port 8321
+"%MEDFABRIC_PYTHON%" -m uvicorn app:app --host 0.0.0.0 --port 8321 --reload --reload-dir api --reload-dir contracts --reload-dir execution --reload-dir management --reload-dir platform_core
 if errorlevel 1 goto :failed
 pause
 exit /b 0

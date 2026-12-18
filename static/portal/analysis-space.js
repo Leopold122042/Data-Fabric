@@ -17,7 +17,7 @@ export function analysisSpace({api,esc,research}){
  <button class="button small" data-tab="raw">原始查询</button><button class="button small" data-tab="derived">加工产品</button><button class="button small" data-tab="soon">即将过期</button><button class="button small" data-tab="saved">已保存</button><button class="button small" data-tab="jobs">进行中</button>
  <button class="button small" data-refresh>刷新</button></div>
  <p>打开历史版本会复核当前权限。重新取数需确认查询条件。</p>
- <div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
+ <div data-saved-flows></div><div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
  <button class="button small" data-joint>跨机构联合计算</button></div></section><p role="alert"></p>`;
  document.body.append(d);d.showModal();
  const get=s=>d.querySelector(s), area=get('[data-items]'),note=get('[role=alert]');
@@ -29,7 +29,11 @@ export function analysisSpace({api,esc,research}){
  async function refresh(){
   clearTimeout(timer);
   if(!items.length)area.textContent='正在核对分析记录…';
-  items=(await call(api,'list')).items;
+  const {removed}=await import('/static/shared/history.js');
+  const hidden=await removed();
+  items=(await call(api,'list')).items.filter(t=>!hidden.has('analysis:'+t.delivery));
+  const {savedResults}=await import('./composer.js?v=6');
+  await savedResults(get('[data-saved-flows]'));
   draw();
   if(d.open&&items.some(running))timer=setTimeout(()=>safe(refresh),8000);
  }
@@ -40,6 +44,7 @@ export function analysisSpace({api,esc,research}){
   finally{busy=false}
  }
  function draw(){
+  get('[data-saved-flows]').hidden=!['all','saved'].includes(tab);
   d.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('primary',b.dataset.tab===tab);b.setAttribute('aria-pressed',String(b.dataset.tab===tab))});
   const previous=new Map([...area.querySelectorAll('article')].map(c=>[c.dataset.task,c.querySelector('select')?.value]));
   area.innerHTML=items.map((t,i)=>{
@@ -63,7 +68,7 @@ export function analysisSpace({api,esc,research}){
     <div class="actions">${expired?'':'<button class="button small primary" data-open>继续分析</button>'}
     <button class="button small" data-rerun>用最新数据重跑</button>
     <button class="button small" data-pin>${t.name?'重命名':'保存分析'}</button>
-    ${t.name?'<button class="button small" data-remove>取消保存</button>':''}</div></div></article>`;
+    ${t.name?'<button class="button small" data-remove>取消保存</button>':''}${running(t)?'':'<button class="button small" data-delete>删除记录</button>'}</div></div></article>`;
   }).join('')||'<p>'+(tab==='jobs'?'没有进行中的分析。':tab==='saved'?'暂无保存的分析。':'暂无符合条件的查询或产品。')+'</p>';
   area.querySelectorAll('article').forEach(card=>{
    const t=items[card.dataset.index],source={flow:t.flow,delivery:t.delivery};
@@ -80,6 +85,7 @@ export function analysisSpace({api,esc,research}){
    }
    describe();
    const bind=(selector,fn)=>card.querySelector(selector)?.addEventListener('click',()=>safe(fn));
+   bind('[data-delete]',async()=>{const {erase}=await import('/static/shared/history.js');if(await erase('analysis:'+t.delivery))await refresh()});
    bind('[data-pin]',async()=>{if(await bookmark(api,source,t.name||t.title))await refresh()});
    bind('[data-remove]',async()=>{await call(api,'remove',source);await refresh()});
    bind('[data-open]',()=>{
