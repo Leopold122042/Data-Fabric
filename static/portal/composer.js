@@ -52,8 +52,9 @@ export function projectInputs(steps,catalog){
  return steps.map(s=>{
   if(s.op!=="read"||s.deliver||catalog?.tables[s.table]?.summary||!s.fields?.length)return s;
   const uses=steps.filter(t=>String(t.input)===String(s.id)||t.op==='join'&&String(t.right)===String(s.id));
-  if(!uses.length||!uses.every(t=>['count','report','quality','select'].includes(t.op)&&t.fields?.length))return s;
-  const wanted=new Set(uses.flatMap(t=>t.fields));
+  const required=t=>t.op==='aggregate'?[...t.fields,...(t.metrics||[]).flatMap(m=>m.fields||[])]:t.fields
+  if(!uses.length||!uses.every(t=>['aggregate','count','distinct_count','report','quality','select'].includes(t.op)&&required(t)?.length))return s;
+  const wanted=new Set(uses.flatMap(required));
   if(![...wanted].every(k=>s.fields.includes(k)))return s;
   const fields=s.fields.filter(k=>wanted.has(k));
   return fields.length===s.fields.length?s:{...s,fields};
@@ -82,6 +83,8 @@ export async function savedResults(root){
  try{
   const {items}=await call('saved');
   root.innerHTML=style+'<h3>已保存的查询结果</h3>'+(items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${j.outputs} 张结果表 · ${esc(new Date(j.saved_at).toLocaleString())}</small>${btn('view','查看结果与血缘',i)}${btn('delete','删除结果',i)}</article>`).join('')||'<p>查询完成后可在方案中保存整套结果。</p>');
+  const results=document.createElement('div');root.append(results);
+  import('./materials.js?v=2').then(m=>m.renderProducts(results));
   root.onclick=async e=>{
    const b=e.target.closest('[data-do]');if(!b)return;
    const id=items[b.dataset.i].id;
@@ -117,25 +120,80 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
   msg.textContent='正在处理…';box.inert=true;
   try{await fn();msg.textContent=''}catch(e){msg.textContent=e.message;msg.scrollIntoView({block:'nearest'})}finally{box.inert=false}
  }
+ function outputMap(){
+  const map=new Map()
+  for(const s of steps){
+   const f=s.fields||[],a=map.get(String(s.input))||[],b=map.get(String(s.right))||[]
+   let cols=a
+   if(s.op==='read')cols=f
+   else if(s.op==='select')cols=f.map(k=>s.aliases?.[k]||k)
+   else if(s.op==='aggregate')cols=[...f,...(s.metrics||[]).map(m=>m.name?.trim()||[...m.fields,catalog.metrics?.[m.op]].join('·'))]
+   else if(s.op==='distinct_count')cols=[...f.slice(0,-1),'去重数']
+   else if(s.op==='count')cols=[...f,'记录数']
+   else if(s.op==='future')cols=[f[0],'预测值']
+   else if(s.op==='math')cols=[...a,s.name||'计算值']
+   else if(s.op==='join')cols=[...a,...b.filter(k=>!f.some((v,i)=>i%2&&v===k&&v===f[i-1])).map(k=>a.includes(k)?k+'_右':k)]
+   else if(s.op==='median'||s.op==='group_median')cols=a.concat((s.op==='median'?f:f.slice(-1)).map(k=>k+'_填补'))
+   else if(s.op!=='group'&&s.op!=='chart'&&catalog.outputs?.[s.op]){
+    const out=catalog.outputs[s.op]
+    cols=out.startsWith('+')?a.concat(out.slice(1).split(' ')):out.split(' ')
+   }
+   else if(s.op==='remove_columns')cols=a.filter(k=>!f.includes(k))
+   else if(s.op==='group')cols=[...f.slice(0,-1),'记录数','有效数','均值','合计']
+   map.set(String(s.id),cols.filter(Boolean))
+  }
+  return map
+ }
+ function fieldPanel(s,i,map){
+  const cols=map.get(String(s.input))||[],f=s.fields,op=s.op
+  const source=steps.find(x=>String(x.id)===String(s.input))
+  const types=catalog.tables[source?.table]?.fields||{}
+  const rank=(title,k)=>/数值|统计字段|操作数/.test(title)?Number(/int|float|real|decimal|double|numeric/i.test(types[k]?.dtype)):/时间|日期/.test(title)?Number(/date|time/i.test(types[k]?.dtype)):0
+  const slot=(title,values,key,value)=>`<label>${title}<select data-slot="${key}"><option value="">请选择</option>${[...new Set([...values,...(value?[value]:[])])].sort((a,b)=>rank(title,b)-rank(title,a)).map(k=>opt(k,k+(types[k]?.label&&types[k].label!==k?' · '+types[k].label:''),value)).join('')}</select></label>`
+  const checks=(title,arr,role)=>`<fieldset style="border:1px solid #dce5ea;border-radius:10px;margin:10px 0;padding:12px"><legend>${title}</legend><input data-search placeholder="搜索字段"><div class="fr">${[...new Set([...cols,...arr])].map(k=>`<label><input type="checkbox" data-pick="${role}" value="${esc(k)}" ${arr.includes(k)?'checked':''}>${esc(k)}</label>`).join('')||'请先选择上游字段'}</div></fieldset>`
+  if(op==='first')return ''
+  const subject={distinct_count:'去重对象',group:'统计数值',group_median:'填补字段',latest:'时间字段',predict:'预测目标',classify:'分类标签',importance:'目标字段'}[op]
+  if(subject)return slot(subject,cols,'subject',f.at(-1))+checks(op==='distinct_count'?'分组维度（留空统计全部）':['classify','predict','importance'].includes(op)?'输入特征':'分组维度',f.slice(0,-1),'dims')
+  if(op==='aggregate'){
+   s.metrics??=[{op:'rows',fields:[],name:''}]
+   return checks('分组维度（可选）',f,'field')+s.metrics.map((m,j)=>{
+    m.fields??=[]
+    return `<div data-metric="${j}" class="fr" style="padding:8px 0;border-bottom:1px solid #ddd"><label>指标 ${j+1}<select data-prop="op">${Object.entries(catalog.metrics||{}).map(([k,v])=>opt(k,v,m.op)).join('')}</select></label>
+    ${m.op==='rows'?'':m.op==='distinct'?checks('联合去重字段',m.fields,'metric'):slot('统计字段',cols,'measure',m.fields[0])}
+    ${m.op==='quantile'?`<label>百分位<input type=number data-prop="percent" min=0 max=100 value="${esc(m.percent??50)}"></label>`:''}
+    <label>输出名称<input data-prop="name" placeholder="自动命名" value="${esc(m.name)}"></label>
+    <label>小数位<input data-prop="digits" type=number min=0 max=15 placeholder="原精度" value="${esc(m.digits)}"></label>
+    ${s.metrics.length>1?btn('dropMetric','移除指标',i):''}</div>`
+   }).join('')+btn('addMetric','＋ 添加指标',i)
+  }
+  if(op==='join')return Array.from({length:Math.max(1,Math.ceil(f.length/2))},(_,j)=>`<div class="fr" data-pair="${j}">${slot('左表字段',cols,j*2,f[j*2])}${slot('右表字段',map.get(String(s.right))||[],j*2+1,f[j*2+1])}${j?btn('dropPair','移除条件',i):''}</div>`).join('')+btn('addPair','＋ 关联条件',i)
+  const roles={lag:['时间','数值','对象标识（可选）'],distance:['起点纬度','起点经度','终点纬度','终点经度'],drift:['时期','数值'],outlier:['数值字段'],scale:['数值字段'],keywords:['文本字段'],split:['分组标识'],text_group:['文本字段'],sensitivity:['数值字段'],optimize:['成本','收益'],welch:['组别','数值'],cohort:['对象','时间'],retention:['对象','时间'],contribution:['分组','时期','数值'],did:['处理组','干预后标记','结果值'],anova:['组别','数值'],network:['起点','终点'],filter:['筛选字段'],future:['日期字段','数值字段'],math:['左操作数','右操作数（可选）'],ratio:['分子','分母'],chart:['横轴','纵轴'],correlation:['变量一','变量二'],trend:['日期字段','数值字段'],monthly:['日期字段','数值字段'],rolling:['日期字段','数值字段']}
+  if(roles[op])return '<div class="fr">'+roles[op].map((title,n)=>slot(title,cols,n,f[n])).join('')+'</div>'
+  return checks(op==='count'?'分组维度（可选）':'选择字段 · 按勾选顺序排列',f,'field')+(op==='select'?f.map(k=>`<label>${esc(k)} → <input data-alias="${esc(k)}" value="${esc(s.aliases?.[k]||k)}"></label>`).join(''):'')
+ }
+
  function edit(){
+  const map=outputMap()
   job=null;
   box.innerHTML=`<label>研究目标<textarea data-goal rows="2">${esc(goal)}</textarea></label>
   <div class="fr">${btn('suggest','按目标规划')}<small>所选模型根据可见目录和操作安排步骤。可在下方直接修改。</small></div>
   ${steps.map((s,i)=>{
    const root=catalog.roots.includes(s.op),t=catalog.tables[s.table],prior=steps.slice(0,i);
    const inputs=(key,title)=>`<label>${title}<select data-k="${key}">${opt('','请选择',s[key])}${prior.map(p=>opt(p.id,p.id+' · '+catalog.methods[p.op],s[key])).join('')}</select></label>`;
-   const params={filter:['=','!=','>','>=','<','<=','contains'],sort:['asc','desc'],join:['inner','left'],math:['+','-','*','/'],future:['linear','mean']}[s.op];
+   const params={partition:['valid','missing'],impute:['auto','mean','median','mode','constant'],filter:['=','!=','>','>=','<','<=','contains'],sort:['asc','desc'],join:['inner','left'],math:['+','-','*','/'],future:['linear','mean']}[s.op];
    const input=(k,n)=>`<label>${n}<input data-k="${k}" value="${esc(s[k])}"></label>`;
-   return `<article data-step="${i}"><div class="fr"><strong>操作 ${esc(s.id)}</strong>${btn('up','↑',i)}${btn('down','↓',i)}${btn('remove','删除',i)}</div><div class="fr">
+   return `<article data-step="${i}"><div class="fr"><strong>操作 ${esc(s.id)}</strong>${btn('up','↑',i)}${btn('down','↓',i)}${btn('copy','复制',i)}${btn('remove','删除',i)}</div><div class="fr">
     <label>操作<select data-k="op">${Object.entries(catalog.methods).map(([k,v])=>opt(k,v,s.op)).join('')}</select></label>
     ${root?`<label>数据表<select data-k="table">${opt('','请选择',s.table)}${Object.entries(catalog.tables).map(([k,v])=>opt(k,v.source+' / '+v.name,s.table)).join('')}</select></label>`:inputs('input','输入步骤')+(s.op==='join'?inputs('right','右表步骤'):'')}
-    ${params?`<label>方式<select data-k="method">${params.map(x=>opt(x,({asc:'升序',desc:'降序',left:'左关联',inner:'内关联',mean:'均值',linear:'线性趋势',contains:'包含'})[x]||x,s.method)).join('')}</select></label>`:''}
-    ${['filter','math','first','future','optimize'].includes(s.op)?input('value',({first:'条数',future:'预测天数',optimize:'预算',math:'常数（单列时）'})[s.op]||'值'):''}
-    ${s.op==='math'?input('name','新列名'):''}</div>
-    ${t&&root&&!s.op.startsWith('product_')&&!['local_count','local_forecast'].includes(s.op)?`<div class="fr">${Object.entries(t.fields).map(([name,f])=>`<label><input type="checkbox" data-field="${esc(name)}" ${s.fields.includes(name)?'checked':''}> ${esc(f.label)} ${f.access==='明细'?'':' · '+esc(f.access)} ${f.label!==name?'('+esc(name)+')':''}</label>`).join('')}</div>`:''}
+    ${params?`<label>方式<select data-k="method">${params.map(x=>opt(x,({valid:'完整行',missing:'缺失行',auto:'自动（数值中位数，其他众数）',median:'中位数',mode:'众数',constant:'指定常数',asc:'升序',desc:'降序',left:'左关联',inner:'内关联',mean:'均值',linear:'线性趋势',contains:'包含'})[x]||x,s.method)).join('')}</select></label>`:''}
+    ${['filter','math','first','future','optimize','split'].includes(s.op)?input('value',({split:'验证集比例 %（默认 20）',first:'条数',future:'预测天数',optimize:'预算',math:'常数（单列时）'})[s.op]||'值'):''}
+    ${s.op==='impute'&&s.method==='constant'?input('value','填充值'):''}${s.op==='math'?input('name','新列名'):''}</div>
+    ${t&&s.op==='read'?'<input data-search placeholder="搜索字段或中文释义">':''}
+    ${t&&root&&!s.op.startsWith('product_')&&!['local_count','local_forecast'].includes(s.op)?`<div class="fr">${Object.entries(t.fields).map(([name,f])=>`<label><input type="checkbox" data-field="${esc(name)}" ${s.fields.includes(name)?'checked':''}> ${esc(f.label)} ${esc(f.dtype||'')} ${f.access==='明细'?'':' · '+esc(f.access)} ${f.label!==name?'('+esc(name)+')':''}</label>`).join('')}</div>`:''}
     ${t?.summary&&s.op==='read'?'<p>可交付计数 · 按 '+esc(t.summary.dimensions.join('、'))+' 分组，按 '+esc(t.summary.subject)+' 核对最小主体数。</p>'+btn('summary','统计记录数',i)+btn('distinct','统计去重主体数',i):''}
-    ${!root?`<label>输入字段（按顺序用逗号分隔）<input data-k="fields" value="${esc(s.fields.join(', '))}"></label>`:''}
-    <p>${esc(catalog.hints[s.op]||({distinct_count:'先填分组字段，最后一列填去重标识，空标识不计入。',join:'左表键、右表键。同名非关联列加 _右 后缀。',future:'日期列、数值列。按日均值预测。',sort:'填写排序列',math:'填写一列和常数，或两列',filter:'填写筛选列',read:'仅提取勾选字段'})[s.op])}</p>
+    <div data-controls>${!root?fieldPanel(s,i,map):''}</div>
+    <small data-output>预计输出 · ${esc(map.get(String(s.id))?.join('、')||'待确认')}</small>
+    <p>${esc(catalog.hints[s.op]||({distinct_count:'空标识不计入。联合去重可使用统计聚合。',aggregate:'不分组时输出一行。联合去重不计入含空值的组合。',join:'左表键、右表键。同名非关联列加 _右 后缀。',future:'日期列、数值列。按日均值预测。',sort:'填写排序列',math:'填写一列和常数，或两列',filter:'填写筛选列',read:'仅提取勾选字段'})[s.op])}</p>
     <label><input data-k="deliver" type="checkbox" ${s.deliver?'checked':''}> 交付这一步的结果</label></article>`
   }).join('')}
   <div class="fr">${btn('add','＋ 添加操作')}${btn('read','＋ 添加数据表')}</div>
@@ -206,23 +264,73 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     <p>${esc(t?t.source+' / '+t.name:'来自步骤 '+s.deps.join('、'))} → ${esc(fields.join('、'))} ${esc([s.method,s.value,s.name].filter(Boolean).join(' '))}</p>
     ${b.blocked?'<p>'+esc(s.op==='read'&&b.blocked.includes('缺少脱敏查看')?'当前读取字段缺少明细查看权限，请申请后刷新。':b.blocked)+'</p>'+btn('rights','查看与申请权限',i):s.deliver&&b.protected&&!b.visible&&!b.released?protectedPanel(j,s,b,i,r):s.deliver&&!b.visible?btn('rights','查看与申请权限',i):s.op.startsWith('product_')?'<p>'+esc(b.plans[0].table+' · '+b.plans[0].recipe)+'</p>':''}
     ${b.protected&&b.released&&b.visible?'<small>使用已通过分组检查的数据 · 每组至少 '+b.minimum+' 个独立主体</small>':''}
+    ${s.op==='impute'||s.op==='partition'?'<p>'+esc(({auto:'数值列使用中位数，其他列使用众数，无缺失则跳过',valid:'只保留完整行',missing:'只保留含缺失的行',mean:'均值填补',median:'中位数填补',mode:'众数填补',constant:'常数填补'})[s.method])+'</p>':''}
+    ${s.aliases?'<p>'+esc(Object.entries(s.aliases).map(([k,v])=>k+' → '+v).join('、'))+'</p>':''}
+    ${s.metrics?'<p>'+s.metrics.map(m=>esc(m.name+' = '+catalog.metrics[m.op]+'('+m.fields.join('、')+')'+(m.percent!=null?' P'+m.percent:'')+(m.digits!=null?' · '+m.digits+' 位小数':''))).join(' · ')+'</p>':''}
+    ${r?.imputation?'<small>'+esc(Object.entries(r.imputation).map(([k,v])=>k+' · '+v.method+' 填补 '+v.rows+' 行').join('、')||'无需填补')+'</small>':''}
     ${r?.error?'<p>'+esc(r.error)+'</p>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
     ${r?.status==='done'&&s.deliver&&b.visible?`<div class="fr">${btn('preview','查看结果',i)}${b.download?btn('download','下载 CSV',i):''}</div><div data-preview="${i}"></div>`:''}</article>`
-  }).join('')}<div class="fr fp">${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?btn('execute','确认并执行','',true):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
+  }).join('')}<div class="fr fp">${j.saved&&j.steps.some(s=>s.deliver&&j.bindings[s.id].download)?btn('process','继续加工'):''}${['done','partial'].includes(j.status)?btn('adapt','根据执行反馈调整方案'):''}${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?btn('execute','确认并执行','',true):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
  }
  box.oninput=e=>{
   const el=e.target;if(el.hasAttribute('data-goal'))goal=el.value;
   const row=el.closest('[data-step]');if(!row)return;
   const s=steps[row.dataset.step],k=el.dataset.k;
-  if(el.hasAttribute('data-field'))s.fields=Array.from(row.querySelectorAll('[data-field]:checked'),f=>f.dataset.field);
-  if(!k)return;
-  s[k]=k==='deliver'?el.checked:k==='fields'?el.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean):el.value;
-  if(k==='op'||k==='table'){
+  const m=s.metrics?.[el.closest('[data-metric]')?.dataset.metric]
+  const slot=el.dataset.slot,role=el.dataset.pick
+  if(el.hasAttribute('data-search')){
+   el.nextElementSibling.querySelectorAll('label').forEach(l=>l.style.display=l.textContent.toLowerCase().includes(el.value.toLowerCase())?'':'none')
+   return
+  }
+  if(el.hasAttribute('data-field'))s.fields=Array.from(row.querySelectorAll('[data-field]:checked'),f=>f.dataset.field)
+  if(el.dataset.prop){
+   m[el.dataset.prop]=el.value
+   if(el.dataset.prop==='op'){m.fields=[];edit();return}
+  }
+  if(el.dataset.alias!==undefined)s.aliases={...s.aliases,[el.dataset.alias]:el.value}
+  if(slot==='subject')s.fields=[...s.fields.slice(0,-1),el.value]
+  else if(slot==='measure')m.fields=[el.value]
+  else if(slot!==undefined){
+   s.fields[Number(slot)]=el.value
+   if(s.op==='math'&&!s.fields[1])s.fields.length=1
+   if(s.op==='lag'&&slot==='2'&&!el.value)s.fields.length=2
+  }
+  if(role){
+   const old=role==='metric'?m.fields:role==='dims'?s.fields.slice(0,-1):s.fields
+   const next=el.checked?[...old,el.value]:old.filter(v=>v!==el.value)
+   if(role==='metric')m.fields=next
+   else s.fields=role==='dims'?[...next,s.fields.at(-1)||'']:next
+   if(s.op==='select'){edit();return}
+  }
+  if(!k){updateOutputs();return}
+  s[k]=k==='deliver'?el.checked:el.value;
+  if(k==='name')updateOutputs();
+  if(k==='method'&&s.op==='impute'){edit();return}
+  if(k==='op'||k==='table'||k==='input'||k==='right'){
+   delete s.aliases;delete s.metrics
    s.fields=[];
-   if(k==='op'){s.method=({filter:'=',math:'+',join:'inner',sort:'asc',future:'linear'})[s.op]||'';s.name='';s.value='';s.table='';s.input=steps[row.dataset.step-1]?.id}
+   if(k==='op'){s.method=({partition:'valid',impute:'auto',filter:'=',math:'+',join:'inner',sort:'asc',future:'linear'})[s.op]||'';s.name='';s.value='';s.table='';s.input=s.input||steps[row.dataset.step-1]?.id}
    edit()
   }
  };
+ function updateOutputs(){
+  const map=outputMap()
+  box.querySelectorAll('[data-step]').forEach(row=>{
+   const s=steps[row.dataset.step]
+   row.querySelector('[data-output]').textContent='预计输出 · '+(map.get(String(s.id))?.join('、')||'待确认')
+  })
+ }
+ box.onchange=e=>{
+  const el=e.target
+  if(el.matches('[data-field],[data-pick],[data-slot],[data-prop],[data-alias],[data-k=name]')){
+   const index=Number(el.closest('[data-step]').dataset.step)
+   const map=outputMap()
+   box.querySelectorAll('[data-step]').forEach(row=>{
+    const i=Number(row.dataset.step),s=steps[i]
+    if(i>index&&!catalog.roots.includes(s.op))row.querySelector('[data-controls]').innerHTML=fieldPanel(s,i,map)
+   })
+  }
+ }
  async function propose(change){
   const next=await call('suggest',{provider,goal:change?goal+'\n修改：'+change:goal,steps:change?steps:[]});
   if(!next.steps.length)throw Error('请补充需求或手动添加操作。');
@@ -233,9 +341,24 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
   const el=e.target.closest('[data-do]');if(!el)return;
   const a=el.dataset.do,i=Number(el.dataset.i);
   if(a==='close'){d.close();return}
+  if(a==='process'){
+   let panel=box.querySelector('[data-processing]');
+   if(!panel){panel=document.createElement('div');panel.dataset.processing='';box.append(panel)}
+   return import('./materials.js?v=2').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
+  }
   if(a==='refresh')return recheck(true);
   if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=6');await m.permissions(permissionContext(job,catalog,el.dataset.i===''?undefined:i))})}
   busy(async()=>{
+   if(a==='adapt'){
+    const feedback=steps.map(s=>{
+     const r=job.records[s.id]||{},b=job.bindings[s.id]
+     return {step:s.id,status:r.status,issue:r.status==='failed'?'步骤未完成':undefined,
+      ...(b.visible&&!b.protected?{empty:r.rows===0,columns:r.columns,imputation:r.imputation}:{})}
+    })
+    const next=await call('suggest',{provider,goal:goal+'\n参考执行反馈调整方案。保留原筛选条件和目标，不扩大范围。'+JSON.stringify(feedback),steps})
+    if(!next.steps?.length)throw Error('没有可用调整，请手动编辑')
+    steps=next.steps.map(s=>({...s,id:String(s.id),fields:s.fields||[]}));edit();return
+   }
    if(a==='reload')return show(await call('get',{id:job.id}));
    if(a.startsWith('apply-')){
     const purpose=prompt('请填写本次使用目的。仅申请当前步骤，查看与下载分别审批。');
@@ -251,7 +374,14 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     edit();box.querySelector('[data-step="'+(steps.length-1)+'"]').scrollIntoView({block:'center'});return
    }
    if(a==='suggest'||a==='change')return propose(a==='change'?box.querySelector('[data-change]').value:'');
-   if(a==='add'||a==='read'){
+   if(a==='copy'){
+    let n=1;while(steps.some(s=>String(s.id)===String(n)))n++
+    steps.splice(i+1,0,{...structuredClone(steps[i]),id:String(n)})
+   }else if(a==='addMetric')steps[i].metrics.push({op:'mean',name:'',fields:[]})
+   else if(a==='dropMetric')steps[i].metrics.splice(Number(el.closest('[data-metric]').dataset.metric),1)
+   else if(a==='addPair'){if(!steps[i].fields.length)steps[i].fields=['',''];steps[i].fields.push('','')}
+   else if(a==='dropPair')steps[i].fields.splice(Number(el.closest('[data-pair]').dataset.pair)*2,2)
+   else if(a==='add'||a==='read'){
     let n=1;while(steps.some(s=>String(s.id)===String(n)))n++;
     steps.push({id:String(n),op:a==='read'||!steps.length?'read':'quality',input:steps.at(-1)?.id,fields:[],deliver:true})
    }else if(a==='remove')steps.splice(i,1);

@@ -3,6 +3,7 @@
 from contextlib import closing
 from hashlib import sha256
 import sqlite3
+import os
 
 
 def data():
@@ -65,7 +66,7 @@ def grant_demo(runtime):
         for sid in data():
             source = store.require("source", sid)
             if (
-                source.get("path") != "city_sandbox_demo/" + sid + ".sqlite"
+                source.get("path") not in ("city_sandbox_demo/" + sid + ".sqlite", os.path.join("city_sandbox_demo", sid + ".sqlite"))
                 or source["version"] != 1
             ):
                 raise RuntimeError("仅允许初始合成演示来源")

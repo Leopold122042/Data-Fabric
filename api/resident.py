@@ -100,7 +100,6 @@ def due(runtime,job):
     if not job.get('daily') or job.get('status')!='ready':return False
     now=time.time()
     if job['next']<=now:return True
-    require_action(user,'delivery.read')
     plan=job['plan']
     if plan.get('params',{}).get('period')!=-1 or now-job.get('checked_at',0)<300:return False
     from datetime import datetime
@@ -114,6 +113,8 @@ def refresh(runtime,stop):
     while not stop.wait(60):
         try:
             store=runtime.management.store
+            from api.materials import refresh as refresh_materials
+            refresh_materials(runtime)
             for job in store.list(JOB):
                 if due(runtime,job):
                     try:run(runtime,runtime.account_store.account(job['owner']),job,True)
@@ -130,6 +131,22 @@ def router(runtime,identity):
     def admin(request:Request,body:dict):
         who=identity.principal(request)
         if who.get('level')!=5:raise DomainError('仅管理员可配置',403)
+        if body.get('materials') in ('demo','schedule','simulation'):
+            from api.materials import handle as material
+            if body['materials']=='simulation':
+                from execution.materials import DOMAINS
+                return reply(dict(domains=list(DOMAINS),daily=[r['domain'] for r in store.list('material_refresh') if r['owner']==who['id'] and r['active']]))
+            return material(runtime,who,body['materials'],body,reply)
+        if body.get('materials'):
+            import importlib.util,os
+            cfg=store.get('material_config','default') or {}
+            if body.get('materials')=='save':
+                model=str(body.get('model','')).strip()
+                if not model or len(model)>150:raise DomainError('请输入已安装的 Ollama 模型名称')
+                cfg=store.save('material_config','default',dict(model=model),body.get('version',0),who['id'],'修改文档抽取与方案模型')
+            packages=['pymupdf','docx','rapidocr_onnxruntime','PIL','pyarrow','soundfile','cv2','netCDF4','h5py','pydicom','nibabel','sklearn']
+            return reply(dict(model=cfg.get('model') or os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),version=cfg.get('version',0),
+                    missing=[p for p in packages if not importlib.util.find_spec(p)],active=sum(bool(j['active']) for j in store.list('material_refresh'))))
         if 'exercise' in body:
             if store.environment!='demo':raise DomainError('仅演示环境可运行模拟评测',403)
             from execution.weave_demo import evaluate
@@ -159,6 +176,11 @@ def router(runtime,identity):
         if action in ('plan','product-plan'):
             require_action(who,'demand.create')
             if body.get('op')=='auto':require_action(who,'demand.understand')
+        if action.startswith('material-'):
+            from api.materials import handle as material
+            try:return material(runtime,who,action[9:],body,reply)
+            except DomainError:raise
+            except Exception as exc:raise DomainError('文件解析或加工失败，请核对文件格式、字段类型和模型连接。') from exc
         if action.startswith('flow-'):
             from api.composer import handle as compose
             return compose(runtime,who,action[5:],body,reply)

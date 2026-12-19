@@ -135,7 +135,7 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   const history=document.createElement('div');
   root.insertBefore(history,root.querySelector('[role=status]'));
   const saved=document.createElement('section');history.before(saved);
-  import('./composer.js?v=7').then(m=>m.savedResults(saved));
+  import('./composer.js?v=10').then(m=>m.savedResults(saved));
   void mountHistory(history);
  }
  const box=root.querySelector('[data-content]'),status=root.querySelector('[role=status]'),q=s=>box.querySelector(s);

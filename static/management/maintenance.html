@@ -11,6 +11,14 @@
 <main class="mf-main"><header class="mf-topbar"><span id="identity">正在读取账户权限…</span></header>
 <div class="mf-content" id="maintenance">
 <h1>服务设置与技能</h1>
+<section class="mf-panel"><h2>文件解析与加工</h2>
+<div><label>模拟数据领域 <select id="sample-domain"></select></label>
+<button class="mf-button" id="sample-generate">生成测试样本</button>
+<button class="mf-button" id="sample-daily">每日更新</button>
+<p id="sample-msg">样本仅供当前管理员测试。正式文件请在数据源管理中分类接入。</p></div>
+<label>规划与文档抽取模型 <input id="mat-model" placeholder="Ollama 模型名称"></label>
+<button class="mf-button" id="mat-save">保存设置</button>
+<p id="mat-state" role="status"></p></section>
 <section class="mf-panel"><h2>候选服务检查</h2>
 <form id="schedule"><label for="daily-time">每日检查时间（上海时间）</label> <input id="daily-time" type="time" name="daily_time" required>
 <button class="mf-button">保存时间</button> <button class="mf-button" type="button" id="run">立即检查</button></form>
@@ -20,4 +28,4 @@
 <select id="wp-case"><option value="original">原始质量</option><option value="fault">每十行模拟一次缺测</option><option value="drift">浓度漂移 +20</option><option value="rename">字段改名影响</option></select>
 <button class="mf-button" type="button" id="wp-eval">开始评测</button><p role="status" id="wp-result"></p></section>
 <section class="mf-panel"><h2>技能维护</h2><p>在用户工作台使用同一管理员账号试运行草稿，完成后填写试运行编号发布。</p><div id="skills"></div></section>
-</div></main></div><script type="module" src="/static/management/maintenance.js?v=3"></script></body></html>
+</div></main></div><script type="module" src="/static/management/maintenance.js?v=4"></script></body></html>

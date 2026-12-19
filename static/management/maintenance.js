@@ -94,3 +94,38 @@ document.querySelector('#wp-eval')?.addEventListener('click',async e=>{
  '总行数 '+d.total+' · 问题行 '+d.bad+' · 检出 '+d.hit+' · 误报 '+d.false_positive+' · 剔除 '+d.excluded+' · 问题行中 PM2.5 与参考一致 '+d.restored_pm+' · 保留行中浓度仍偏差 '+d.remaining_pm;
  }catch(err){target.textContent=err.message}finally{el.disabled=false}
 });
+
+let matVersion=0;
+async function matSettings(save=false){
+ const input=document.querySelector('#mat-model'),state=document.querySelector('#mat-state')
+ try{
+  const res=await fetch('/api/admin/residency',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({materials:save?'save':'list',model:input.value,version:matVersion})})
+  const data=await res.json()
+  if(!res.ok||!data.missing)throw Error(data.error||'请重启平台后再核对解析器')
+  matVersion=data.version;input.value=data.model
+  state.textContent=(save?'已保存 · ':'')+'每日模拟任务 '+data.active+' 个 · '+(data.missing.length?'缺少 '+data.missing.join('、'):'解析依赖已安装')
+ }catch(e){state.textContent=e.message}
+}
+document.querySelector('#mat-save').onclick=()=>matSettings(true)
+matSettings()
+async function simulation(op='simulation'){
+ const select=document.querySelector('#sample-domain'),daily=document.querySelector('#sample-daily'),msg=document.querySelector('#sample-msg')
+ try{
+  const domain=select.value
+  const r=await fetch('/api/admin/residency',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({materials:op,domain,active:daily.dataset.active!=='true'})})
+  const value=await r.json()
+  if(!r.ok)throw Error(value.error||'操作失败')
+  if(op==='simulation'){
+   select.replaceChildren(...value.domains.map(d=>new Option(d,d)))
+   if(domain)select.value=domain
+   select.onchange=()=>{const on=value.daily.includes(select.value);daily.dataset.active=String(on);daily.textContent=on?'停止每日更新':'从明日起每日更新'}
+   select.onchange()
+  }else{
+   msg.textContent=op==='demo'?'已生成测试样本，使用同一账号在数据服务中选择加工方法。':'更新计划已保存'
+   await simulation()
+  }
+ }catch(e){msg.textContent=e.message}
+}
+document.querySelector('#sample-daily').onclick=()=>simulation('schedule')
+document.querySelector('#sample-generate').onclick=()=>simulation('demo')
+simulation()

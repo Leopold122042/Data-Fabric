@@ -15,10 +15,15 @@ def propose(d,goal,previous,provider='ollama'):
     labels={i:[d.tables[t]['source'],d.tables[t]['name'],[k if f['access']=='明细' else k+'('+f['access']+')' for k,f in d.tables[t]['fields'].items()]] for i,t in enumerate(tables)}
     spec={k:[v,c.ops.OPS[k][3] if k in c.ops.OPS else ''] for k,v in c.METHODS.items()}
     prompt="""根据用户需求规划可执行步骤，只返回 JSON 对象。所有查询都返回步骤，无法确定时返回 {"question":"具体需要确认的问题"}。修改已有步骤时仅改用户要求部分，保留其余。不要增加用户没要求的日期、筛选或验收。
-返回 {"steps":[{"id":"1","op":"read","table":0,"fields":["字段原名"],"deliver":false},{"id":"2","op":"quality","input":"1","fields":[],"deliver":true}]}。
-read 选表编号和实际列。local_ 为源端计算，product_ 为已有产品，直接选对应表编号，不需要 input。其余操作用 input 引用前序 id；可分支，多成果分别设 deliver=true。join 还要 right 引用另一个步骤，fields 为左右键，method 为 inner 或 left。filter 用一个字段，method 取 = != > >= < <= contains，value 为比较值。sort 的 method 取 asc 或 desc。first 用 value 设置条数。math 两列或一列与常数 value，method 为 + - * /，name 为新列。future 选择日期和数值列，value 为用户指定天数，method 取 linear 或 mean。涉及排名先排序。按照操作说明填写字段。按类统计记录数直接 count(input=原始输入,fields=[分类列])，禁止先group再count导致每组仅1条。group仅用于分组求数值统计。quality和report允许指定字段子集。不同交付目标并列引用同一输入，禁止遗漏步骤。字段后的(源端)为权限提示，使用local_原地计算，字段名不含权限提示。普通明细也编排为read、filter、select。条件字段只用于筛选时，最后select用户要求的列。"""
-    prompt+=' 标有(沙箱)的字段用read读取，在受控环境继续加工。固定汇总规则的subject必须随分组字段一起读取，统计记录数用count仅按dimensions分组，统计独立主体数用distinct_count依次填dimensions和subject。直接引用read。不可擅自修改用户条件。'
+返回 {"steps":[{"id":"1","op":"read","table":0,"fields":["字段原名"],"deliver":true}]}。只有明确要求质量检查才加quality。
+read 选表编号和实际列。local_ 为源端计算，product_ 为已有产品，直接选对应表编号，不需要 input。其余操作用 input 引用前序 id；可分支，多成果分别设 deliver=true。join 还要 right 引用另一个步骤，fields 为左右键，method 为 inner 或 left。filter 用一个字段，method 取 = != > >= < <= contains，value 为比较值。sort 的 method 取 asc 或 desc。first 用 value 设置条数。math 两列或一列与常数 value，method 为 + - * /，name 为新列。future 选择日期和数值列，value 为用户指定天数，method 取 linear 或 mean。涉及排名先排序。按照操作说明填写字段。普通数据统计统一使用 aggregate。quality和report允许指定字段子集。不同交付目标并列引用同一输入，禁止遗漏步骤。字段后的(源端)为权限提示，使用local_原地计算，字段名不含权限提示。普通明细也编排为read、filter、select。条件字段只用于筛选时，最后select用户要求的列。"""
+    if any(t.get('summary') for t in d.tables.values()):prompt+=' 标有(沙箱)的字段用read读取，在受控环境继续加工。固定汇总规则的subject必须随分组字段一起读取，统计记录数用count仅按dimensions分组，统计独立主体数用distinct_count依次填dimensions和subject。直接引用read。不可擅自修改用户条件。'
+    if not any(t.get('summary') for t in d.tables.values()):
+        for legacy in ('count','distinct_count','group'):spec.pop(legacy,None)
     prompt+=json.dumps({i:d.tables[t]['summary'] for i,t in enumerate(tables) if 'summary' in d.tables[t]},ensure_ascii=False)
+    prompt+=' 普通数据优先用aggregate一步多指标，fields仅为分组维度，全局为[]，metrics必填如[{"op":"distinct","fields":["id"],"name":"人数"},{"op":"mean","fields":["age"],"name":"平均年龄","digits":2}]。支持'+','.join(c.flexible_stats.LABELS)+'，统计记录数、行数、次数必须使用 {"op":"rows","fields":[],"name":"记录数"} 以包含空值行；count仅统计某字段非空数。distinct可联合多个字段，quantile设置percent。不同结果用并列步骤deliver=true。select可带aliases映射。join字段左右键成对重复。partition按所选字段输出valid完整行或missing缺失行，impute填补方法auto数值中位数其他众数、median、mean、mode、constant，均使用method。沙箱固定汇总仍用原授权规则。'
+    spec['split']=['按对象划分数据集','一个对象标识字段，value为验证集百分比，默认20']
+    prompt+=' 同一输入同一维度统计多个指标只生成一个aggregate步骤，不能拆开再join。aggregate的输出列是分组字段和metrics中的name，不含原始明细。未要求不添加报告、质量检查或排序。示例：按类别统计客户数、记录数和均价，读取分类、编号、价格后直接返回{"id":"2","op":"aggregate","input":"1","fields":["分类"],"metrics":[{"op":"distinct","fields":["编号"],"name":"客户数"},{"op":"rows","fields":[],"name":"记录数"},{"op":"mean","fields":["价格"],"name":"均价","digits":1}],"deliver":true}。'
     current=[]
     for s in previous:
         current.append({**s,'table':tables.index(s['table']) if s.get('table') in tables else None})
@@ -126,6 +131,7 @@ def execute(rt,user,j):
                 if s['op']!='read':
                     rec['columns']=[]
                     rec['lineage']={'受控结果':s['deps']}
+        if s['op']=='impute' and not b.get('protected'):rec['imputation']=df.attrs.get('imputation',{})
         return df,rec
     with ThreadPoolExecutor() as pool:
         while pending:
@@ -175,7 +181,7 @@ def handle(rt,user,action,b,reply):
                 if code in c.weave.PRED:actions.append('model')
                 if code=='fusion' or 'sandbox' in d.modes(keys):actions.append('sandbox')
                 products.setdefault(tid,{})['product_'+code]=dict(keys=keys,actions=actions)
-        return reply(dict(tables=d.tables,products=products,models=sorted(c.MODELS),forecast=sorted(c.source.REQUIRED),methods=c.METHODS,roots=sorted(c.ROOTS),hints={k:v[3] for k,v in c.ops.OPS.items()}))
+        return reply(dict(tables=d.tables,products=products,models=sorted(c.MODELS),forecast=sorted(c.source.REQUIRED),metrics=c.flexible_stats.LABELS,outputs={k:v[4] for k,v in c.ops.OPS.items()},methods=c.METHODS,roots=sorted(c.ROOTS),hints={**{k:v[3] for k,v in c.ops.OPS.items()},'split':'按唯一对象划分，同一对象只属于一个子集','count':'不选维度时统计全部行数','quality':'不选择时检查全部列','report':'不选择时分析全部列','dedup':'按选中字段去重，默认整行比较'}))
     if action=='saved':
         saved=archive.entries(rt.execution.store,owner)
         jobs={j['id']:j for j in store.list(c.KIND) if j['owner']==owner}

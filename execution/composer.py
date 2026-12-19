@@ -12,7 +12,7 @@ from platform_core.access import require_action
 from platform_core.residency import POLICY,RESTRICTED
 from platform_core.safeguards import resident
 from management.catalog.service import source_removed,hidden_tables
-from execution import protected
+from execution import protected, flexible_stats
 from execution import analysis_ops as ops,weave
 from execution import resident as source
 
@@ -20,7 +20,7 @@ BUILTINS={'his','lis','pacs','iot','emr'}
 KIND='editable_workflow'
 CACHE={}
 LOCK=threading.RLock()
-CUSTOM={'distinct_count':'分组去重计数','read':'选择数据','join':'关联两表','filter':'筛选','select':'选择输出列','sort':'排序','math':'四则运算','first':'取前 N 行','future':'多步趋势预测'}
+CUSTOM={'aggregate':'统计聚合','partition':'质量分流','impute':'缺失值填补','distinct_count':'去重计数','read':'选择数据','join':'关联两表','filter':'筛选','select':'选择输出列','sort':'排序','math':'四则运算','first':'取前 N 行','future':'多步趋势预测'}
 METHODS={**CUSTOM,**{k:v[0] for k,v in ops.OPS.items() if k not in ('compare','image')},
          **{'product_'+k:v[0] for k,v in weave.RECIPES.items()},
          **{'local_'+k:v for k,v in source.OPS.items()}}
@@ -47,7 +47,7 @@ class Directory:
                 if 'discover' not in self.scope.rights(user,key):continue
                 if 'deny' in self.modes([key]):continue
                 obj=self.objects[key]
-                fields[obj['name']]=dict(id=key,label=labels.get(key) or obj['name'],access='沙箱' if 'protected' in self.modes([key]) else '明细' if 'view' in self.scope.rights(user,key) and not self.modes([key])&RESTRICTED else '源端' if 'compute' in self.scope.rights(user,key) else '需授权')
+                fields[obj['name']]=dict(id=key,dtype=(obj.get('structure') or {}).get('type',''),label=labels.get(key) or obj['name'],access='沙箱' if 'protected' in self.modes([key]) else '明细' if 'view' in self.scope.rights(user,key) and not self.modes([key])&RESTRICTED else '源端' if 'compute' in self.scope.rights(user,key) else '需授权')
             if fields:
                 self.tables[tid]=dict(source=sid,name=t['structure'].get('physical_name') or t['name'],fields=fields)
                 rule=self.rules.get(tid,{})
@@ -162,14 +162,32 @@ def normalize(steps):
         if not set(deps)<=done:raise DomainError('步骤 '+key+' 需要先完成输入步骤，请调整顺序')
         if op in ('filter','math','sort','future','first','join'):
             if op=='filter' and (len(fields)!=1 or raw.get('method') not in ('=','!=','>','>=','<','<=','contains')):raise DomainError('请核对筛选字段与比较方式')
-            if op=='join' and (len(fields)!=2 or raw.get('method','inner') not in ('left','inner','')):raise DomainError('请选择左右关联字段与关联方式')
+            if op=='join' and ((not fields or len(fields)%2) or raw.get('method','inner') not in ('left','inner','')):raise DomainError('请选择左右关联字段与关联方式')
             if op=='future' and len(fields)!=2:raise DomainError('请选择日期、数值两列')
-        if op=='distinct_count' and (not 2<=len(fields)<=5 or len(set(fields))!=len(fields)):
-            raise DomainError('请先选择分组字段，最后选择去重标识')
-        if op in ops.OPS and op not in ('quality','report','dedup') and not ops.OPS[op][1]<=len(fields)<=ops.OPS[op][2]:raise DomainError(METHODS[op]+' · '+ops.OPS[op][3])
+        if not all(f.strip() for f in fields):raise DomainError('步骤 '+key+' 有字段未选择')
+        if op in ('select','sort','impute') and not fields:raise DomainError('步骤 '+key+' 请至少选择一列')
+        if op=='math' and (len(fields) not in (1,2) or raw.get('method') not in ('+','-','*','/')):raise DomainError('请选择运算符和操作数')
+        if op=='distinct_count' and (not fields or len(set(fields))!=len(fields)):
+            raise DomainError('请选择去重标识，分组维度可留空')
+        if op in ops.OPS and op not in ('quality','report','dedup','count') :
+            lo,hi=ops.OPS[op][1:3]
+            if len(fields)<lo or (lo==hi or op=='lag') and len(fields)>hi:raise DomainError(METHODS[op]+' · '+ops.OPS[op][3])
         if op in ROOTS and not isinstance(raw.get('table'),str):raise DomainError('请选择数据表')
+        extra={}
+        if op=='split':
+            try:pct=float(raw.get('value') or 20)
+            except (TypeError,ValueError):pct=0
+            if not 0<pct<100:raise DomainError('验证集比例应大于 0 且小于 100')
+        if op=='aggregate':extra['metrics']=flexible_stats.validate(fields,raw.get('metrics'))
+        if op=='partition' and raw.get('method') not in ('valid','missing'):raise DomainError('请选择完整行或缺失行')
+        if op=='impute' and (not fields or raw.get('method') not in ('mean','median','mode','constant','auto')):raise DomainError('请选择填补字段和方法')
+        if op=='select' and raw.get('aliases'):
+            aliases=raw['aliases']
+            if not isinstance(aliases,dict) or not all(isinstance(v,str) for v in aliases.values()):raise DomainError('请检查输出名称')
+            extra['aliases']={k:aliases.get(k,'').strip() or k for k in fields}
+            if len(set(extra['aliases'].values()))!=len(fields):raise DomainError('请区分重复的输出列名')
         done.add(key)
-        out.append(dict(id=key,op=op,fields=fields,deps=deps,input=deps[0] if deps else '',right=deps[1] if len(deps)>1 else '',table=raw.get('table',''),value=str(raw.get('value','')),
+        out.append(dict(**extra,id=key,op=op,fields=fields,deps=deps,input=deps[0] if deps else '',right=deps[1] if len(deps)>1 else '',table=raw.get('table',''),value=str(raw.get('value','')),
                         method=str(raw.get('method','')),name=str(raw.get('name','')),deliver=raw.get('deliver') is True))
     if not any(s['deliver'] for s in out):out[-1]['deliver']=True
     return out
@@ -249,20 +267,46 @@ def apply_step(s,frames):
     import numpy as np
     df=frames[0]
     op,fs,v,m=s['op'],s['fields'],s['value'],s['method']
-    if op=='distinct_count':
-        return df.groupby(fs[:-1],dropna=False,sort=False,observed=True)[fs[-1]].nunique().reset_index(name='去重数')
+    if op=='split':
+        ids=df[fs[0]].drop_duplicates()
+        if len(ids)<2 or ids.isna().any():raise DomainError('至少需要两个有效对象，标识不能缺失')
+        if '子集' in df:raise DomainError('子集字段已存在，请先重命名')
+        n=min(len(ids)-1,max(1,round(len(ids)*float(v or 20)/100)))
+        subset=ids.sample(n=n,random_state=42)
+        return df.assign(子集=np.where(df[fs[0]].isin(subset),'验证','训练'))
+    if op=='aggregate':return flexible_stats.aggregate(df,fs,s['metrics'])
+    if op=='distinct_count' and fs:
+        return flexible_stats.aggregate(df,fs[:-1],[dict(op='distinct',fields=fs[-1:],name='去重数')])
+    if op=='count':return flexible_stats.aggregate(df,fs,[dict(op='rows',fields=[],name='记录数')])
+    if op=='partition':
+        missing=df[fs or list(df.columns)].isna().any(axis=1)
+        return df[missing if m=='missing' else ~missing]
+    if op=='impute':
+        out=df.copy()
+        decisions={}
+        for k in fs:
+            x=out[k]
+            if not x.isna().any():continue
+            how=('median' if pd.api.types.is_numeric_dtype(x) else 'mode') if m=='auto' else m
+            if x.dropna().empty and how!='constant':raise DomainError(k+' 全部缺失，请指定填充值')
+            if how in ('mean','median'):x=pd.to_numeric(x).astype(float)
+            fill=v if how=='constant' else x.mode().iloc[0] if how=='mode' else getattr(x,how)()
+            if how=='constant' and pd.api.types.is_numeric_dtype(x):fill=float(v);x=x.astype(float)
+            decisions[k]=dict(method=how,rows=int(x.isna().sum()))
+            out[k]=x.fillna(fill)
+        out.attrs['imputation']=decisions
+        return out
     if op=='dedup':return df.drop_duplicates(subset=fs or None)
     if op in ('quality','report') and fs:return ops.compute(df[fs],dict(s,fields=[]))
-    if op=='select':return df[fs]
+    if op=='select':return df[fs].rename(columns=s.get('aliases',{}))
     if op=='first':
         if int(v)<1:raise DomainError('请填写正整数')
         return df.head(int(v))
     if op=='sort':return df.sort_values(fs,ascending=m!='desc')
     if op=='join':
-        if len(fs)!=2:raise DomainError('请依次填写左表和右表关联键')
-        left,right=fs
+        left,right=fs[::2],fs[1::2]
         how=m or 'inner'
-        other=frames[1].dropna(subset=[right])
+        other=frames[1].dropna(subset=right)
         return df.merge(other,left_on=left,right_on=right,how=how,suffixes=('','_右'))
     if op=='filter':
         col=df[fs[0]]
@@ -293,9 +337,17 @@ def lineage_for(s,df,inputs,b):
     for c in df.columns:
         if op=='read':refs=[b['plans'][0]['source']+'.'+b['plans'][0]['table']+'.'+c]
         elif not inputs:refs=b['plans'][0].get('fields') or b['fields']
+        elif op=='aggregate':
+            metric=next((m for m in s['metrics'] if m['name']==c),None)
+            used=list(dict.fromkeys(cols+metric['fields'])) if metric else [c]
+            refs=[inputs[0]['id']+'.'+k for k in used or inputs[0]['columns']]
+        elif op=='impute':
+            refs=[inputs[0]['id']+'.'+c]
+        elif op=='select':
+            refs=[inputs[0]['id']+'.'+k for k in cols if s.get('aliases',{}).get(k,k)==c]
         elif op=='join':
             refs=[inputs[1]['id']+'.'+c[:-2]] if c.endswith('_右') else [p['id']+'.'+c for p in inputs if c in p['columns']]
-            refs+=[p['id']+'.'+k for p,k in zip(inputs,cols)]
+            refs+=[p['id']+'.'+k for i,k in enumerate(cols) for p in [inputs[i%2]]]
         else:
             used=list(cols)
             if c in inputs[0]['columns']:used.append(c)

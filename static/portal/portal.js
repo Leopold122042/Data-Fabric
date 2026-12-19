@@ -382,8 +382,8 @@ function ask(initial='',initialService='',datasetDraft={}){
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
  const savedFlow=new URLSearchParams(location.search).get('workflow');
- if(savedFlow)import('./composer.js?v=7').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
- $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=7');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
+ if(savedFlow)import('./composer.js?v=10').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
+ $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=10');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
@@ -406,7 +406,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   task($('#ask-submit'),async()=>{
    $('#ask-error').innerHTML=loading('正在理解问题并安排步骤…');
    try{
-    const m=await import('./composer.js?v=7');
+    const m=await import('./composer.js?v=10');
     if(generation!==routeGeneration)return;
     const extra=[candidate?.name,currentTool()?.name,skill?.name,
       useFullResult()?'交付完整数据集':'',
@@ -863,7 +863,7 @@ function renderFlow(){
   const authorization=f.authorization_request;
   if(retrying&&f.request_text){
    host.innerHTML=errorBox(f.query_error||'上次查询未完成')+'<button class="button primary" id="compose-again">用原需求重新规划</button>';
-   button('compose-again',async()=>{const m=await import('./composer.js?v=7');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
+   button('compose-again',async()=>{const m=await import('./composer.js?v=10');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
    return;
   }
   if(retrying&&f.candidate_query){

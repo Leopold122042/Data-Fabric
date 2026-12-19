@@ -305,11 +305,18 @@ function renderCards(){
     const candidates=(discoveryData?.candidates||[]).filter(item=>
       (candidateState==='all'||item.status===candidateState)&&[item.name,item.description]
         .some(value=>normalize(value).includes(search)));
-    const entries=common+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
+    const processing=candidateState==='all'?[['table','清洗与合并'],['training','训练数据集构建'],['forecast','随机森林分类评估'],['rag','文档切片与检索索引']].filter(([,name])=>normalize(name).includes(search)).map(([mode,name])=>
+      `<article class="service-card"><span class="service-kind">数据加工</span><h2>${name}</h2><p class="service-summary">使用已保存的查询结果，核对字段后运行。</p><div class="service-card-actions"><button class="button small primary" data-processing="${mode}">运行服务</button></div></article>`).join(''):'';
+    const entries=common+processing+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
     const empty=candidateState==='needs_context'&&!search
       ?'当前账户暂无查询推荐。':'没有匹配的服务。';
     host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
+    host.querySelectorAll('[data-processing]').forEach(b=>b.onclick=async()=>{
+      let area=host.querySelector('[data-operation]');
+      if(!area){area=document.createElement('div');area.dataset.operation='';host.prepend(area)}
+      const m=await import('./materials.js?v=2');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
+    });
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
       const {permissions}=await import('./permissions.js?v=6');
@@ -346,7 +353,7 @@ function switchView(next,updateUrl=true){
     const host=document.createElement('div');panel.replaceChildren(host);
     const target=view;
     const flows=document.createElement('div');panel.prepend(flows);
-    import('./composer.js?v=7').then(m=>m.history(flows)).catch(()=>{});
+    import('./composer.js?v=10').then(m=>m.history(flows)).catch(()=>{});
     import('./weave.js?v=6').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }

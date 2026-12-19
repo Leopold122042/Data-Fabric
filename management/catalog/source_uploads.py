@@ -57,6 +57,19 @@ def _column_type(name, rows, index):
     return column_type or 'TEXT'
 
 
+FILE_GROUPS = {
+    '文档': 'pdf docx txt md log'.split(),
+    '影像': 'jpg jpeg png bmp tif tiff dcm nii'.split(),
+    '音视频': 'wav flac mp3 mp4 mov avi'.split(),
+    '半结构化': 'json jsonl ndjson xml yaml yml geojson'.split(),
+    '结构化': 'csv tsv xlsx xls parquet h5 hdf5 nc'.split(),
+}
+
+
+def asset_group(fmt):
+    return next((group for group, formats in FILE_GROUPS.items() if fmt in formats), '结构化')
+
+
 def _parsed_tables(filename, payload):
     return _parse_tables(filename, payload)[0]
 
@@ -69,6 +82,21 @@ def _parse_tables(filename, payload, *, prepare_bundle=None):
         raise DomainError('上传文件为空')
     if len(payload) > MAX_BYTES:
         raise DomainError('文件超过 20 MB', 413)
+    fmt=file_extension(filename)
+    if fmt in ('pdf','docx','md','log','jpg','jpeg','png','bmp','tif','tiff','dcm','nii',
+               'wav','flac','mp3','mp4','mov','avi','xml','yaml','yml','geojson','h5','hdf5','nc'):
+        try:
+            from execution.materials import parse
+            frame=parse(filename,payload)
+            columns=list(frame.columns)
+            if any(not c.strip() or len(c)>200 or any(ord(x)<32 for x in c) for c in columns) or len(set(c.casefold() for c in columns))!=len(columns):
+                raise DomainError('解析后的列名重复或无效，请核对文件内容')
+            rows=[[None if v is None else str(v) for v in row] for row in
+                  frame.astype(object).where(frame.notna(),None).itertuples(index=False,name=None)]
+            types=[_column_type(c,rows,i) for i,c in enumerate(columns)]
+            return {'records':(filename,columns,types,rows)},{}
+        except DomainError:raise
+        except Exception as exc:raise DomainError('文件解析失败，请检查格式、加密状态和解析依赖') from exc
     bundle = read_bundle(payload, filename, prepare=prepare_bundle)
     if bundle is not None:
         return bundle

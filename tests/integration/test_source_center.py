@@ -294,6 +294,28 @@ class SourceCenterTest(unittest.TestCase):
                              [(active_name,)])
             self.assertEqual(db.execute(select_readings).fetchall(), [(15.5,)])
 
+    def test_document_uses_shared_catalog(self):
+        from execution.materials import example
+        headers={'Content-Type':'application/octet-stream'}
+        for i,(filename,data) in enumerate(example('工业制造','2026-01-01')[1:]):
+            sid='document'+str(i)
+            info=self.client.post(BASE+'/inspect-upload',params={'filename':filename},content=data,headers=headers)
+            self.assertEqual(info.status_code,200,info.text)
+            item=info.json()['tables'][0]
+            self.assertEqual(item['rows'],120)
+            published=self.client.post(BASE+'/publish-upload',params={'filename':filename,'source_id':sid,'name':filename,'table':item['name']},content=data,headers=headers)
+            self.assertEqual(published.status_code,200,published.text)
+            record=next(s for s in self.client.get(BASE).json()['items'] if s['id']==sid)
+            for route in ['catalog','resident/flow-catalog']:
+                endpoint='/api/portal/'+route
+                result=self.client.get(endpoint) if route=='catalog' else self.client.post(endpoint,json={})
+                self.assertIn(sid,result.text)
+                self.assertIn('entity_id',result.text)
+            self.assertEqual(record['asset_group'],'文档')
+            table,=self.catalog.objects(source_id=sid,kind='table',status='active')
+            with closing(sqlite3.connect(self.data/self.catalog.store.require('source',sid)['path'])) as db:
+                self.assertEqual(db.execute(f'SELECT entity_id FROM "{table["name"]}" LIMIT 1').fetchone()[0],'E0000')
+
     def test_upload_publishes_only_the_chosen_workbook_sheet(self):
         workbook = Workbook()
         workbook.active.title = '人员'

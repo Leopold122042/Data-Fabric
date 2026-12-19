@@ -136,7 +136,11 @@ def inventory(runtime, principal):
                 status, detail = 'failed', '找不到已登记的来源文件'
         if (scope.get('hidden_tables') or record.get('hidden_tables')) and connected and not tables[source_id] and status != 'failed':
             status, detail = 'empty', '当前范围内没有已发布的表'
+        from management.catalog.source_uploads import asset_group
+        fmt=record.get('upload_format') or record.get('connector') or kind
+        group='影像' if kind=='imaging' else asset_group(fmt)
         items.append({'id':source_id, 'name':name, 'kind':kind, 'status':status,
+                      'asset_group':group,'file_format':record.get('upload_format'),
                       'table_count':tables[source_id], 'last_scan':scanned_at, 'detail':detail,
                       **({'can_scan':kind!='cloud' and source_id!='logical-workbench',
                           'can_remove_tables':bool(tables[source_id]),
@@ -561,7 +565,8 @@ def create_router(runtime, identity):
     def sources(request: Request):
         principal = identity.principal(request)
         require_resource(principal,'source')
-        return JSONResponse(inventory(runtime, principal), headers={'Cache-Control':'no-store'})
+        from management.catalog.source_uploads import FILE_GROUPS
+        return JSONResponse(dict(inventory(runtime, principal),file_groups=FILE_GROUPS), headers={'Cache-Control':'no-store'})
 
     @router.post('/inspect')
     async def inspect(request: Request):

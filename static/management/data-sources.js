@@ -134,15 +134,28 @@ function renderMetrics(items) {
   }));
 }
 
+let category='';
+const hints={'文档':'提取正文、表格、页码或段落位置，扫描页自动识别文字。','影像':'图片识别文字和尺寸，DICOM、NIfTI 提取影像元数据。','音视频':'音频按秒提取响度特征，视频按秒采样亮度与尺寸。','半结构化':'按记录展开字段，发布前核对层级和字段类型。','结构化':'数据库、工作簿、表格和科研数组元数据。'};
 function renderInventory() {
   const items = inventory.items || [];
   const search = get('sourceSearch').value.trim().toLocaleLowerCase();
   const selection = get('sourceStatus').value;
+  const groups=inventory.file_groups||{};
+  const tabs=['',...Object.keys(groups)].map(k=>{
+    const b=button((k||'全部')+' · '+items.filter(t=>!k||t.asset_group===k).length,()=>{category=k;renderInventory()});
+    b.setAttribute('aria-pressed',String(k===category));
+    if(k===category)b.classList.add('mf-button-primary');
+    return b;
+  });
+  if(category&&inventory.can_upload)tabs.push(button('接入'+category+'文件',()=>openWizard('file')));
+  get('assetGroups').replaceChildren(...tabs);
+  get('assetHint').textContent=hints[category]||'';
   const matching = items.filter(item =>
+    (!category || item.asset_group===category) &&
     (!selection || item.status === selection) &&
     [item.id, item.name, sourceKind(item)].some(value => String(value || '').toLocaleLowerCase().includes(search))
   );
-  get('sourceListCount').textContent = search || selection
+  get('sourceListCount').textContent = search || selection || category
     ? '显示 ' + matching.length + ' 个来源，共 ' + items.length + ' 个'
     : '共 ' + items.length + ' 个来源';
   get('sourceTableWrap').hidden = !matching.length;
@@ -153,7 +166,7 @@ function renderInventory() {
   get('sourceTableBody').replaceChildren(...matching.map(item => {
     const row = element('tr');
     const title = element('td');
-    title.append(element('strong', item.name || item.id), element('small', item.id || ''));
+    title.append(element('strong', item.name || item.id), element('small', [item.id,item.asset_group,item.file_format?.toUpperCase()].filter(Boolean).join(' · ')));
     const current = statuses[item.status] ? item.status : 'pending';
     const status = element('td');
     status.append(element('span', statuses[current], 'source-status source-status-' + current));
@@ -831,13 +844,14 @@ function fileConnection() {
     if (!draft.picker) {
       const picker = element('input');
       picker.type = 'file';
-      picker.accept = '.xls,.xlsx,.csv,.tsv,.json,.jsonl,.ndjson,.txt,.parquet';
+      const groups=inventory.file_groups||{};
+      picker.accept=(groups[category]||Object.values(groups).flat()).map(k=>'.'+k).join(',');
       picker.required = true;
       picker.addEventListener('change', () => { draft.file = picker.files[0] || null; });
       draft.picker = picker;
     }
     const picker = draft.picker;
-    form.append(labeledInput('数据文件', picker, '支持 Excel、CSV、TSV、JSON、JSONL、NDJSON、TXT 和 Parquet，单个文件上限 20 MiB。'));
+    form.append(labeledInput('数据文件', picker, '支持 '+picker.accept+'，单个文件上限 20 MiB。'));
   } else {
     if (!github) {
       const connector = element('select');
