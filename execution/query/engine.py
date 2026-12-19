@@ -6,6 +6,7 @@ import medsim
 from management.catalog.connectors.sql import SQLSource
 from platform_core.storage import DomainError,new_id
 from management.catalog.sources import SourceUnavailable
+from management.catalog import live_read
 from execution.query.expressions import compile_expression,mapping_expression
 from execution.query.cleaning import Cleaning
 from execution.query import coverage
@@ -453,27 +454,15 @@ class Queries:
                         continue
                     if table not in registration['selected_tables']:
                         raise DomainError('该表已移出数据源的发布范围',403)
-                    if fresh:
-                        if sid not in refreshed:
-                            refreshed[sid]=connected.refresh(sid,'system',for_query=True)
-                        registration=refreshed[sid]
-                    elif not previous and not verify_only:
-                        connected.credentials(sid)
-                        if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
-                            raise DomainError('来源快照最近一次扫描未完成，请在数据源管理刷新后重试',503)
-                if registration and registration.get('directory_job') and fresh:
-                    from management.catalog.directory_jobs import fresh as refresh_directory
+                if live_read.virtual(registration) and not verify_only and not previous:
                     if sid not in refreshed:
-                        refreshed[sid]=refresh_directory(self.management.catalog,registration)
-                    registration=refreshed[sid]
-                if registration and registration.get('origin') and fresh:
-                    from management.catalog.source_uploads import refresh_public_query
-
-                    if sid not in refreshed:
-                        refreshed[sid]=refresh_public_query(self.management.catalog,registration)
-                    registration=refreshed[sid]
-                if sid in refreshed:
-                    columns = [self._view_field(field['id'], view['field_versions'][field['id']]) for field in columns]
+                        tables={t for source_id,t in groups if source_id==sid}
+                        refreshed[sid]=live_read.query_path(self.management.catalog,registration,tables)
+                    columns=[self._view_field(field['id'], view['field_versions'][field['id']]) for field in columns]
+                    sources.append((sid,table,refreshed[sid],columns))
+                    continue
+                if previous and live_read.virtual(registration) and not registration.get('keep_snapshot'):
+                    raise SourceUnavailable('未启用备用快照',sid)
                 if not registration or registration.get('connector')!='sqlite':raise DomainError('此逻辑查询当前支持本地SQLite连接器')
                 path=(Path(medsim.DATA_DIR)/registration['path']).resolve()
             root=Path(medsim.DATA_DIR).resolve()
@@ -561,6 +550,7 @@ class Queries:
             'source_id':source_id,'table':table,'connector':'doris' if remote else 'local',
             'pushed_filters':len(conditions)}]}
 
+    @live_read.scoped
     def execute(self,view,mode,min_group=0,constraints=None,max_rows=QUERY_MAX_ROWS,authorized_health_fields=(),
                 authorized_identifier_fields=(), *, fresh=False, previous=False, logical_input=False):
         import duckdb
@@ -614,7 +604,7 @@ class Queries:
         if view.get('pseudonymize_fields'):
             from execution.security.pseudonym import PatientPseudonymizer
             pseudonymizer=PatientPseudonymizer(self.store)
-        live=any(sid == LOGICAL_SOURCE or sid.startswith('doris-') or isinstance(source,SQLSource)
+        live=any(live_read.virtual(self.management.store.get("source",sid)) or sid == LOGICAL_SOURCE or sid.startswith('doris-') or isinstance(source,SQLSource)
                  for sid,_,source,_ in sources)
         key=cached=None
         if not live and not fresh and not previous and not logical_input:
@@ -655,7 +645,7 @@ class Queries:
                     if field_id not in selected:raise DomainError('伪名字段没有进入输出，拒绝执行',403)
                     index=selected.index(field_id)
                     output_rows=[row[:index]+[pseudonymizer.token(row[index])]+row[index+1:] for row in output_rows]
-            result={'columns':columns,'rows':output_rows,'notice':('部分分组可能未满足输出条件' if min_group else '按实际记录汇总') if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
+            result={'columns':columns,'rows':output_rows,'notice':'使用已授权的上一完整版本' if previous else ('部分分组可能未满足输出条件' if min_group else '按实际记录汇总') if mode=='aggregate' else '源库实时读取' if live else '本地对象级结果'}
             if output_policy.get('units'):result['units']=output_policy['units']
             if complete_dataset:
                 result['notice']=COMPLETE_DATASET_NOTICE

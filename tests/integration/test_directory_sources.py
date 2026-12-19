@@ -149,3 +149,97 @@ def test_remote_paths(client):
         },
     ), patch("external_sources.fetch", return_value=b"abc"):
         assert list(entries(catalog, cfg, root)) == [("file.csv", b"abc")]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_selective_live_read(client, keep):
+    from management.catalog.live_read import scoped, query_path
+    from management.catalog.sources import SQLiteSource
+    from contextlib import closing
+
+    c, root = client
+    folder = root / "remote"
+    folder.mkdir()
+    data = folder / "a.csv"
+    data.write_text("id,v\n01,9")
+    (folder / "b.csv").write_text("other\n123")
+    sid = c.post(
+        BASE, json=dict(kind="server", name="live", path="remote", keep_snapshot=keep)
+    ).json()["id"]
+    url = BASE + "/" + sid
+    assert scan(c, url)["phase"] == "待发布"
+    assert c.post(url + "/publish", json={}).is_success
+    rt = c.app.state.runtime
+    catalog = rt.management.catalog
+    reg = catalog.store.require("source", sid)
+    table = next(
+        t["name"]
+        for t in catalog.objects(kind="table", source_id=sid)
+        if t["meaning"] == "a.csv"
+    )
+    assert SQLiteSource(root / reg["path"]).snapshot()["tables"][table]["rows"] == int(
+        keep
+    )
+    data.write_text("id,v\n01,37")
+    field = next(
+        f for f in catalog.objects(source_id=sid, kind="field") if f["name"] == "v"
+    )
+    catalog.annotate(
+        field["id"],
+        dict(expected_version=field["version"], classification="public"),
+        "demo-platform",
+    )
+    queries = rt.execution.queries
+    view = queries.define(
+        {"fields": [field["id"]], "output_mode": "object"}, "demo-platform"
+    )
+    paths = []
+
+    @scoped
+    def check():
+        temp = query_path(catalog, reg, {table})
+        paths.append(temp)
+        with closing(SQLiteSource(temp).connection()) as db:
+            assert db.execute("select v from " + table).fetchall() == [(37,)]
+        assert queries.execute(view, "object", fresh=True)[0]["rows"] == [[37]]
+
+    check()
+    assert not paths[0].exists()
+    data.write_text("id,v\n01,48")
+    assert queries.execute(view, "object", fresh=True)[0]["rows"] == [[48]]
+    data.unlink()
+    from platform_core.storage import DomainError
+
+    with pytest.raises(DomainError):
+        queries.execute(view, "object", fresh=True)
+    if keep:
+        assert queries.execute(view, "object", previous=True)[0]["rows"] == [[9]]
+    else:
+        with pytest.raises(DomainError):
+            queries.execute(view, "object", previous=True)
+
+
+def test_github_selective_pinned_read():
+    from management.catalog.live_read import github_payloads
+    import httpx
+
+    calls = []
+    sha = "a" * 40
+
+    def response(req):
+        calls.append(req.url.path)
+        if req.url.host == "github.com":
+            return httpx.Response(200, text="0042" + sha + " refs/heads/main\n")
+        return httpx.Response(200, content=b"abc")
+
+    versions = {}
+    cfg = dict(path="https://github.com/sample/project/tree/main/input")
+    client = httpx.Client(transport=httpx.MockTransport(response))
+    with patch("httpx.Client", return_value=client):
+        assert dict(github_payloads(cfg, ["one.csv", "two.csv"], versions)) == {
+            "one.csv": b"abc",
+            "two.csv": b"abc",
+        }
+    assert calls[1:] == [
+        "/sample/project/" + sha + "/input/" + file for file in ["one.csv", "two.csv"]
+    ]

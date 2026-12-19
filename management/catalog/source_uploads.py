@@ -191,7 +191,7 @@ def define_bundle_fields(catalog, source_id, actor, *, public=False):
 
 
 def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor, origin=None,
-                   refresh_minutes=None):
+                   refresh_minutes=None,keep_snapshot=False,server_path=None):
     if not isinstance(source_id, str) or not SOURCE_ID.fullmatch(source_id):
         raise DomainError('数据源编号使用 1 至 48 位字母、数字、下划线或连字符，首位为英文字母')
     normalized_id = source_id.casefold()
@@ -227,6 +227,9 @@ def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor
         os.close(descriptor)
         snapshot = with_bundle_schema(_make_snapshot(path, physical_tables), published_metadata)
         observed = observed_rows(catalog, table_snapshot(physical_tables, published_metadata), physical_tables)
+        if (origin or server_path) and not keep_snapshot:
+            from management.catalog.live_read import metadata_only
+            metadata_only(path)
         snapshot['domain'] = '公开数据' if origin else '上传文件'
 
         store = catalog.store
@@ -240,7 +243,9 @@ def publish_upload(catalog, filename, payload, *, source_id, name, tables, actor
             source = {'source_id': source_id, 'connector': 'sqlite', 'name': name.strip(),
                       'path': path.relative_to(root).as_posix(), 'upload_format': file_extension(filename),
                       'bundle_schema': published_metadata,
-                      **({'origin':origin,'origin_digest':revision,'origin_read_at':now(),
+                      **({'server_path':server_path,'server_tables':{alias:key for key,alias in names.items()},
+                          'keep_snapshot':keep_snapshot} if server_path else {}),
+                      **({'origin':origin,'keep_snapshot':keep_snapshot,'origin_digest':revision,'origin_read_at':now(),
                           'origin_tables':{alias:key for key,alias in names.items()},
                           'refresh_minutes':interval} if origin else {})}
             store.save('source', source_id, source, 0, actor, '发布导入的数据文件')
@@ -393,7 +398,7 @@ def _sync_published_labels(catalog, source, scan, actor, *, commit=None):
                                    source['origin'], actor=actor, commit=commit)
 
 
-def refresh_public_query(catalog, source, *, actor='system', for_scan=False, review=None):
+def refresh_public_query(catalog, source, *, actor='system', for_scan=False, review=None, live_path=None):
     """Scan and publish a selected version of a registered public file."""
     from external_sources import SourceReadUnavailable, fetch, github_url
 
@@ -435,7 +440,7 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
                                prior_review['version'], actor, '来源恢复已发布版本')
                 if for_scan:
                     _sync_published_labels(catalog, current, published_scan, actor, commit=commit)
-                return current
+                if live_path is None:return current
 
             bindings = dict(current.get('origin_tables') or {})
             aliases = dict(current.get('origin_table_aliases') or {})
@@ -450,6 +455,12 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
             filename = PurePosixPath(unquote(urlsplit(origin).path)).name
             available, metadata = _parse_tables(filename, payload, prepare_bundle=prepare)
             physical, mapped, bound = _map_selected(catalog, current, available, metadata, bindings)
+            if live_path is not None:
+                live_data=physical
+                if same_published and current.get('unit_targets'):
+                    live_data,_,_=_normalize_units(physical,mapped,current['unit_targets'])
+                _make_snapshot(live_path,live_data)
+                if same_published:return current
             renames = {alias: fields for alias, fields in renames.items() if alias in physical}
             table_renames = {alias: pair for alias, pair in table_renames.items() if alias in physical}
             raw = table_snapshot(physical, mapped)
@@ -471,6 +482,9 @@ def refresh_public_query(catalog, source, *, actor='system', for_scan=False, rev
             os.close(fd)
             path = Path(location)
             snapshot = with_bundle_schema(_make_snapshot(path, physical), mapped)
+            if not current.get('keep_snapshot'):
+                from management.catalog.live_read import metadata_only
+                metadata_only(path)
             snapshot['domain'] = '公开数据'
             snapshot['source_table_renames'] = table_renames
             published = store.save('source', source_id, {**current, 'origin_digest': digest,

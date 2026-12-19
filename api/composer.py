@@ -89,6 +89,7 @@ def execute(rt,user,j):
     require_action(user,'demand.sandbox' if guarded and j['owner']==user['id'] else 'demand.confirm')
     pending={s['id']:s for s in j['steps']}
     frames={}
+    from management.catalog.live_read import virtual
     reused={}
     if j.get('resume'):
         prior=store.require(c.KIND,j['resume'])
@@ -99,7 +100,7 @@ def execute(rt,user,j):
                 for s in j['steps']:
                     k=s['id']
                     if (k in previous and old.get(k)==s and prior['bindings'][k]==j['bindings'][k]
-                        and all(a in reused for a in s['deps'])):
+                        and not any(virtual(store.get('source',sid)) for sid in j['bindings'][k].get('sources',{})) and all(a in reused for a in s['deps'])):
                         reused[k]=(previous[k],prior['records'][k])
     records={}
     with c.LOCK:
@@ -113,18 +114,14 @@ def execute(rt,user,j):
         if s['op']=='read':
             sid=b['plans'][0]['source']
             reg=store.get('source',sid) or {}
-            if reg.get('directory_job'):
-                from management.catalog.directory_jobs import fresh as refresh_directory
-                from management.catalog.sources import SourceUnavailable
+            from management.catalog.live_read import virtual,materialize
+            if virtual(reg):
                 with directory_lock:
-                    if sid not in directory_versions:
-                        try:
-                            directory_versions[sid]=(refresh_directory(rt.management.catalog,reg),'实时检查')
-                        except SourceUnavailable:
-                            directory_versions[sid]=(reg,'使用上一次完整版本')
-                    version,mode=directory_versions[sid]
-                b=checked(rt,user,j,key)
-                b=dict(b,directory_version=version,directory_mode=mode)
+                    ident=(sid,b['plans'][0]['table'])
+                    if ident not in directory_versions:
+                        directory_versions[ident]=materialize(rt.management.catalog,reg,{ident[1]},Path(temp_root),directory_versions)
+                    path=directory_versions[ident]
+                b=dict(checked(rt,user,j,key),live_path=path)
         if key in reused:
             frame,record=reused[key]
             return frame,dict(record,reused=j['resume'])
@@ -148,11 +145,13 @@ def execute(rt,user,j):
                 if s['op']!='read':
                     rec['columns']=[]
                     rec['lineage']={'受控结果':s['deps']}
-        if b.get('directory_version'):
-            rec.update(directory_revision=b['directory_version']['directory_revision'],directory_mode=b['directory_mode'])
+        if b.get('live_path'):
+            rec.update(directory_mode='实时读取')
         if s['op']=='impute' and not b.get('protected'):rec['imputation']=df.attrs.get('imputation',{})
         return df,rec
-    with ThreadPoolExecutor() as pool:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(prefix='fabric-analysis-') as temp_root, ThreadPoolExecutor() as pool:
         while pending:
             batch=[s for s in pending.values() if all(k in records for k in s['deps'])]
             tasks={}

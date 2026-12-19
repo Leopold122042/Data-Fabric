@@ -96,7 +96,9 @@ def recover(execution, plan, grant, previous, failure):
                 scan=store.get('connector_scan',source_id) or {}
                 captured_at=(source.get('origin_read_at') or source.get('updated_at') if source.get('origin')
                              else scan.get('last_success_at') if source.get('managed_connector') else None)
-                if source.get('connector')=='sqlite' and captured_at:
+                if source.get('directory_job'):
+                    captured_at=source.get('updated_at')
+                if source.get('connector')=='sqlite' and captured_at and source.get('keep_snapshot'):
                     try:
                         result,trace=read_view(execution,view,plan,grant,node['query_constraints'],previous=True)
                     except SourceUnavailable:

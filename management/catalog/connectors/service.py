@@ -335,7 +335,7 @@ class ConnectedSources:
                         'connector': 'managed_sql' if physical is None else 'sqlite', 'refresh_hours':interval,
                         'refresh_minutes':minutes,
                         'publish_all':publish_all,
-                        'read_mode':'live' if physical is None else 'snapshot'}
+                        'read_mode':'live','keep_snapshot':body.get('keep_snapshot') is True}
         secret = self.secret_file(source_id)
         with self.store.atomic():
             if any(record['id'].casefold() == source_id.casefold() for record in self.store.list('source')):
@@ -387,6 +387,9 @@ class ConnectedSources:
                     os.close(fd)
                     file_path = Path(location)
                     _make_snapshot(file_path, selected_data)
+                    if not registration.get('keep_snapshot'):
+                        from management.catalog.live_read import metadata_only
+                        metadata_only(file_path)
                     registration = {**registration,'path':file_path.relative_to(root).as_posix(), 'snapshot_digest':digest}
             registration = {**registration, 'selected_tables':list(tables)}
             with self.store.atomic():

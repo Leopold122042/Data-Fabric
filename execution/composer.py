@@ -258,9 +258,9 @@ def read_source(rt,user,s,b):
             else:attach_age_view(conn,t['name'],fields,quote)
             return pd.read_sql_query('SELECT '+','.join(map(quote,s['fields']))+' FROM '+quote(t['name']),conn)
     adapter=catalog.sources.adapters().get(sid)
-    if b.get('directory_version') and adapter:
+    if b.get('live_path'):
         from management.catalog.sources import SQLiteSource
-        adapter=SQLiteSource(catalog.sources.resolve_path(b['directory_version']['path']))
+        adapter=SQLiteSource(b['live_path'])
     if not adapter or not hasattr(adapter,'connection') or t['name'] in hidden_tables(store,sid):raise DomainError('该表请使用原查询入口')
     with closing(adapter.connection()) as conn:
         return pd.read_sql_query('SELECT '+','.join(map(quote,s['fields']))+' FROM '+quote(t['name']),conn)

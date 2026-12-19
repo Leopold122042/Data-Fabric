@@ -1,6 +1,7 @@
 """B local execution plane: immutable plans, guarded jobs, bounded scheduling and evidence."""
 import json,threading,time
 from datetime import datetime,timezone
+from management.catalog.live_read import scoped
 from platform_core.storage import DomainError,new_id,now
 from platform_core.accounts import BOOTSTRAP_ACCOUNTS
 from execution.security.control import Security,timestamp
@@ -271,6 +272,7 @@ class Execution:
                 legacy=next((value for value in DEMO_USERS.values() if value['id']==job.get('actor')),None)
                 if legacy:require_plan_scope(legacy,self.runtime,plan)
         return self.security.check(job['grant_id'],plan,job['actor'],job['purpose'],stage)[0]
+    @scoped
     def run(self,job):
         start=time.perf_counter();plan=self.get(job['plan_id'],job['plan_version']);results={};node_states={};delivery=None;error=None
         error_kind=None

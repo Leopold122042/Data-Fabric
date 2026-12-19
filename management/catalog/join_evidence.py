@@ -6,6 +6,7 @@ from time import monotonic
 
 from execution.security.output_policy import field_type
 from management.catalog.connectors.sql import SQLSource
+from management.catalog.live_read import scoped
 from platform_core.storage import DomainError
 
 
@@ -19,6 +20,7 @@ def compatible(left, right):
         and field_type(left) in KEY_TYPES
 
 
+@scoped
 def profile(runtime, field):
     """Return ephemeral key counts to the verifier. Nothing here is sent to the model."""
     from execution.query.engine import load_emr, quote

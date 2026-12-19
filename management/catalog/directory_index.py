@@ -120,7 +120,15 @@ def status(path, data):
     return "仅索引"
 
 
-def build(target, sid, entries, previous=None, progress=lambda **kw: None, merge=False):
+def build(
+    target,
+    sid,
+    entries,
+    previous=None,
+    progress=lambda **kw: None,
+    merge=False,
+    force=False,
+):
     prefix = "dir_" + digest(sid.encode())[:10] + "_"
     index = prefix + "files"
     labels = {index: "目录文件索引"}
@@ -168,7 +176,7 @@ def build(target, sid, entries, previous=None, progress=lambda **kw: None, merge
             try:
                 state = prior[1] if same else status(path, data)
                 if state == "表格":
-                    if same and not merge:
+                    if same and not merge and not force:
                         tables = json.loads(prior[3])
                         for alias in tables:
                             sql = db.execute(

@@ -31,6 +31,8 @@ def bounded(f):
 
 
 def wanted(cfg, key):
+    if "_keys" in cfg and key not in cfg["_keys"]:
+        return False
     if not cfg.get("recursive", True) and "/" in key:
         return False
     if any(fnmatch.fnmatchcase(key, p) for p in cfg.get("exclude", ())):
@@ -75,7 +77,7 @@ def local(root, cfg):
             yield p.relative_to(root).as_posix(), data
 
 
-def github(cfg):
+def github_location(cfg):
     url = urlsplit(cfg["path"])
     parts = unquote(url.path.strip("/")).split("/")
     if (
@@ -103,6 +105,11 @@ def github(cfg):
         else ""
     )
     headers = {"Authorization": "Bearer " + token} if token else {}
+    return repo, ref, prefix, headers
+
+
+def github(cfg):
+    repo, ref, prefix, headers = github_location(cfg)
     with httpx.stream(
         "GET",
         "https://codeload.github.com/"
@@ -170,7 +177,7 @@ def raw(catalog, cfg, home):
             )
         yield from local(p, cfg)
     elif kind == "github":
-        yield from github(cfg)
+        yield from cfg.get("_payloads", github(cfg))
     elif kind == "cloud":
         from external_sources import list_directory, fetch, box_url
 

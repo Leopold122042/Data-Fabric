@@ -233,7 +233,7 @@ class SourceCenterTest(unittest.TestCase):
             preview = self.client.post(BASE+'/inspect', json=connection)
             self.assertEqual(preview.status_code, 200, preview.text)
             publication = self.client.post(BASE+'/publish', json={**connection,
-                'source_id':source_id, 'name':'环境监测', 'tables':['stations','observations'],
+                'source_id':source_id, 'name':'环境监测', 'keep_snapshot':True, 'tables':['stations','observations'],
                 'revision': preview.json()['revision']})
         self.assertEqual(publication.status_code, 200, publication.text)
 
@@ -386,7 +386,7 @@ class SourceCenterTest(unittest.TestCase):
         with patch('api.source_center.fetch', return_value=bundle('site_records', sites)):
             preview = self.client.post(BASE+'/inspect', json=connection)
             self.assertEqual(preview.status_code, 200, preview.text)
-            result = self.client.post(BASE+'/publish', json={**connection,'source_id':source_id,'name':'观测数据',
+            result = self.client.post(BASE+'/publish', json={**connection,'source_id':source_id,'keep_snapshot':True,'name':'观测数据',
                                       'tables':['site_records','samples'],'revision':preview.json()['revision']})
         self.assertEqual(result.status_code, 200, result.text)
         tables = {table['meaning']:table for table in self.catalog.objects(source_id=source_id,kind='table')}

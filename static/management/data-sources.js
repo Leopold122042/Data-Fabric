@@ -917,6 +917,7 @@ function connectorConnection() {
     const config = draft.remote;
     const endpoint = config.direct;
     const kind = direct ? endpoint.kind : entry.kind;
+    draft.remoteKind = kind;
     draft.remoteName = direct ? kinds[kind] : entry.name;
     const select = (label, items, value, changed) => {
       const node = element('select');
@@ -1177,6 +1178,15 @@ function publishView() {
   }
   selected.append(list);
   form.append(selected);
+  if (draft.method==='github' || draft.method==='connector' && ['s3','sftp','rest'].includes(draft.remoteKind)) {
+    const keep=element('input');
+    keep.type='checkbox';
+    keep.checked=!!draft.keepSnapshot;
+    keep.onchange=()=>{draft.keepSnapshot=keep.checked;};
+    const label=element('label');
+    label.append(keep,element('span','保留已发布的数据副本，允许在源端临时不可用时回退'));
+    form.append(label);
+  }
   if (draft.method === 'connector' && draft.selected.size === draft.tables.length) {
     const all = element('input');
     all.type = 'checkbox';
@@ -1205,14 +1215,14 @@ async function publish() {
   let result;
   if (draft.method === 'connector') {
     result = await post('/connectors/publish', {...draft.remote, refresh_hours: Number(draft.remote.refresh_hours),
-      source_id: sourceId, name, tables, revision: draft.revision,
+      source_id: sourceId, keep_snapshot:!!draft.keepSnapshot, name, tables, revision: draft.revision,
       publish_all: draft.publishAll === true && draft.selected.size === draft.tables.length});
   } else if (draft.method === 'upload') {
     const params = new URLSearchParams({filename: draft.file.name, source_id: sourceId, name});
     for (const table of tables) params.append('table', table);
     result = await sendFile('/publish-upload', params);
   } else {
-    const payload = {...connectionPayload(), source_id: sourceId, name, tables, revision: draft.revision};
+    const payload = {...connectionPayload(), source_id: sourceId, keep_snapshot:!!draft.keepSnapshot, name, tables, revision: draft.revision};
     result = await post('/publish', payload);
   }
   get('sourceDialog').close();
@@ -1341,7 +1351,7 @@ function directoryForm(kind) {
   }
   const extra=element('details');
   extra.append(element('summary','扫描范围与文件规则'));
-  for (const [key,title] of [['recursive','包含子目录'],['archives','展开 ZIP 和 TAR（最多两层）'],['merge','合并同目录同结构的 CSV / TSV 分片（如 sales_part01），请确保口径、单位一致']]) {
+  for (const [key,title] of [['keep_snapshot','保留完整结构化数据副本，供连接中断时使用'],['recursive','包含子目录'],['archives','展开 ZIP 和 TAR（最多两层）'],['merge','合并同目录同结构的 CSV / TSV 分片（如 sales_part01），请确保口径、单位一致']]) {
     const input=element('input');
     input.type='checkbox';
     input.checked=cfg[key]=key==='recursive';

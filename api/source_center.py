@@ -79,7 +79,7 @@ def inventory(runtime, principal):
             state = store.get('connector_scan', source_id) or {}
             status = state.get('status', 'pending')
             scanned_at = state.get('last_success_at')
-            detail = ('从原始数据库实时只读查询' if record['read_mode']=='live' else '查询时读取源端，暂不可用时按范围使用上一版')
+            detail = ('实时从来源读取数据' if record['read_mode']=='live' else '查询时读取源端，暂不可用时按范围使用上一版')
             if status == 'failed':
                 detail = '最近扫描失败，保留上次发布的目录'
                 if can_manage and state.get('error'):
@@ -121,7 +121,7 @@ def inventory(runtime, principal):
                 state = store.get('connector_scan', source_id) or {}
                 pending = store.get(REVIEW, source_id) or {}
                 scanned_at=state.get('last_success_at') or record.get('origin_read_at') or scanned_at
-                detail='查询时读取公开文件，暂不可用时按范围使用上一版'
+                detail='实时读取公开文件，按授权检查历史结果'
                 if pending.get('status') == 'pending':
                     status, detail = 'partial', '来源有新版本待复核，保留已发布数据版本'
                 elif state.get('status') == 'failed':
@@ -215,7 +215,7 @@ def _prepare(catalog, connector, path):
         raise DomainError('所选来源暂不支持此接入方式')
     preview = inspect_upload(filename, payload)
     preview['revision'] = hashlib.sha256(payload).hexdigest()
-    return preview, {'filename':filename, 'payload':payload, 'origin':origin}
+    return preview, {'filename':filename, 'payload':payload, 'origin':origin, 'server_path':path if not origin else None}
 
 
 def _validated_publication(source_id, name, tables):
@@ -243,7 +243,7 @@ def _publish(catalog, body, actor):
         from management.catalog.source_uploads import publish_upload
 
         return publish_upload(catalog, **prepared, source_id=source_id, name=name, tables=selected, actor=actor,
-                              refresh_minutes=body.get('refresh_minutes'))
+                              refresh_minutes=body.get('refresh_minutes'),keep_snapshot=body.get('keep_snapshot') is True)
     snapshot = prepared['snapshot']
     if not set(selected) <= snapshot['tables'].keys():
         raise DomainError('所选表已变化，请重新预览',409)
@@ -466,6 +466,18 @@ def create_router(runtime, identity):
             raise DomainError('云盘需使用所属账户的有效云盘连接检查，目录中的历史登记仍可查看', 409)
         adapters = {**getattr(runtime.engine, 'adapters', {}), **catalog.sources.adapters()}
         adapter = adapters.get(source_id)
+        if source.get('server_path'):
+            import tempfile
+            from pathlib import Path
+            from management.catalog.live_read import materialize
+            with tempfile.TemporaryDirectory() as temp:
+                tables=catalog.visible_source_tables(source_id,source['server_tables'])
+                live=materialize(catalog,source,tables,Path(temp),{})
+                scan=SQLiteSource(live).snapshot(content_key=content_key(catalog.store))
+                observed=scan['tables']
+                tables={k:{a:b for a,b in v.items() if a!='content'} for k,v in observed.items()}
+                catalog.record_scan(source_id,{'status':'success','tables':tables},observed=observed)
+            return {'state':'ready'}
         if source.get('bundle_schema'):
             adapter = SQLiteSource(catalog.sources.resolve_path(source['path']), catalog.hidden_tables(source_id))
         if source_id in {'his','lis','pacs','iot'}:

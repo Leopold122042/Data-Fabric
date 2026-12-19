@@ -27,7 +27,7 @@ def recipe(runtime,plan):
     sid,table,path,fields=sources[0]
     source=runtime.management.store.get('source',sid) or {}
     if (not isinstance(path,Path) or sid=='emr' or source.get('managed_connector')
-            or source.get('origin') or not path.is_file()):
+            or source.get('directory_job') or source.get('origin') or not path.is_file()):
         return None
     names={field['id']:field['name'] for field in fields}
     predicates=[]

@@ -51,6 +51,7 @@ def create(c, b, actor):
         for k in ("path", "name", "kind", "username", "endpoint", "database", "ref")
     }
     cfg.update(
+        keep_snapshot=b.get("keep_snapshot") is True,
         secret=str(b.get("secret", "")),
         scope=cfg["path"],
         recursive=b.get("recursive", True) is True,
@@ -173,6 +174,12 @@ def publish(c, sid, actor):
         target = path / (uuid.uuid4().hex + ".sqlite")
         shutil.copyfile(d / "next.sqlite", target)
         target.chmod(0o600)
+        keep = read(d / "config").get("keep_snapshot", False)
+        if not keep:
+            from management.catalog.live_read import metadata_only
+            from management.catalog.directory_index import digest
+
+            metadata_only(target, "dir_" + digest(sid.encode())[:10] + "_files")
         try:
             with c.store.atomic():
                 old = c.store.get("source", sid) or {}
@@ -190,6 +197,8 @@ def publish(c, sid, actor):
                     "name": s["name"],
                     "path": target.relative_to(c.sources.root).as_posix(),
                     "directory_job": sid,
+                    "keep_snapshot": keep,
+                    "read_mode": "live",
                     "directory_revision": s["revision"],
                 }
                 c.store.save(
@@ -228,8 +237,19 @@ def run(c, sid, actor):
             update(d, **kw)
 
         snap, summary = build(
-            target, sid, entries(c, cfg, d), prior, check, cfg["merge"]
+            target,
+            sid,
+            entries(c, cfg, d),
+            prior,
+            check,
+            cfg["merge"],
+            force=not old.get("keep_snapshot"),
         )
+        if not cfg.get("keep_snapshot"):
+            from management.catalog.live_read import metadata_only
+            from management.catalog.directory_index import digest
+
+            metadata_only(target, "dir_" + digest(sid.encode())[:10] + "_files")
         check(current="")
         write(d / "snapshot", snap)
         with lock:
@@ -254,7 +274,7 @@ def run(c, sid, actor):
                 if not breaking(diff_tables(before, snap["tables"])):
                     publish(c, sid, actor)
     except InterruptedError:
-        pass
+        (d / "next.sqlite").unlink(missing_ok=True)
     except Exception as exc:
         msg = (
             str(exc)
@@ -266,6 +286,8 @@ def run(c, sid, actor):
         update(d, phase="失败", message=msg)
     finally:
         with lock:
+            if read(d / "state")["phase"] in ("已取消", "失败"):
+                (d / "next.sqlite").unlink(missing_ok=True)
             active.pop(d, None)
 
 
