@@ -9,8 +9,9 @@
 <link rel="stylesheet" href="/static/report/topic1.css?v=0.1.96">
 <link rel="stylesheet" href="/static/portal/home.css?v=0.1.146-home2">
 <link rel="stylesheet" href="/static/portal/data-world.css?v=5">
-<link rel="stylesheet" href="/static/portal/world-sky.css?v=9">
 <link rel="stylesheet" href="/static/portal/control-states.css?v=3">
+<link rel="stylesheet" href="/static/portal/metadata-network.css?v=3">
+<link rel="stylesheet" href="/static/portal/field-neighborhood.css?v=2">
 </head>
 <body class="fabric-portal qj-home qj-world"><a class="skip" href="#main">跳到主要内容</a>
 <div class="app"><aside class="sidebar" aria-label="主导航">
@@ -28,10 +29,11 @@
 <button class="icon-button" id="refresh" data-press-feedback aria-label="刷新数据世界" title="刷新"><span data-icon="refresh"></span></button>
 </div></header>
 <main id="main" tabindex="-1">
-<div id="knowledge-graph" class="knowledge-graph" data-sky="lingzhi"><p class="kg-loading" role="status">正在载入星图…</p></div>
+<div id="knowledge-graph" class="knowledge-graph"><p class="kg-loading" role="status">正在载入图谱…</p></div>
 </main>
 </div></div>
 <script type="module" src="/static/portal/press-feedback.js?v=3"></script>
 <script type="module" src="/static/portal/workspace-shell.js?v=0.1.1291"></script>
-<script type="module" src="/static/portal/knowledge-graph.js?v=0.1.146-er4"></script>
+<script defer src="/static/vendor/d3-7.9.0.min.js"></script>
+<script type="module" src="/static/portal/knowledge-graph.js?v=network4"></script>
 </body></html>
