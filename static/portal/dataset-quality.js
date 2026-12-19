@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 /** Configure and confirm a purpose-scoped dataset version. */
 const statuses={pass:'通过',attention:'需处理',unverified:'未验证',limited:'有限验证',checked:'已完成检查',notice:'观察项'};
 const repairs={trim:'去除首尾空白',date_iso:'统一日期',fill_missing:'填补空值',
@@ -295,7 +296,7 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
      await ready;
      dialog.close();
      await context.start({cleaning,goal:cleaning?goal:''});
-    }catch(e){if(dialog.isConnected&&!dialog.open)dialog.showModal();notice(e.message,true)}
+    }catch(e){if(dialog.isConnected&&!dialog.open)inline(dialog);notice(e.message,true)}
    }
    $('[data-adjust]').onclick=()=>proceed(true);
    $('[data-next]').onclick=()=>proceed(false);
@@ -362,7 +363,7 @@ export async function openDatasetQuality({dialog,deliveryId,request,esc,date,dow
   await legacy();
   dialog.close();
  });
- dialog.showModal();
+ inline(dialog);
  if(!manual)await run(async()=>{
   const result=context.product?await request('dataset-quality/version/'+encodeURIComponent(context.product)+'?'+query):await build();
   if(!model.versions.some(version=>version.id===result.id)){

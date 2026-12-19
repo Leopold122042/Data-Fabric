@@ -115,7 +115,7 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false,o
   }
  }
  function requestCard(q){
-  const expired=Date.parse(q.expires)<=Date.now(),active=!expired&&q.status==='已批准'&&!q.issued;
+  const expired=Date.parse(q.expires)<=Date.now(),active=q.kind!=='plan'&&!expired&&q.status==='已批准'&&!q.issued;
   const label={special_download:'下载获批文件',preview:'查看获批结果',sandbox:'打开专项沙箱',compute:'运行计算',dataset:'下载数据集',view:'查看字段',token:'领取令牌'}[q.kind];
   return '<article><div><b>'+esc(q.service||(q.count_requested?'源端计数':'咨询'))+' · '+esc(expired&&['待复核','已批准','已批准单次计数'].includes(q.status)?'已过期':q.status)+'</b><p>'+esc(q.reason)+'</p><small>'+esc((q.selected||[]).join('、'))+' '+(q.remaining!=null?'剩余 '+q.remaining+' 次 · ':'')+esc(date(q.expires))+' 到期<br>'+esc(q.reply||q.id)+'</small>'+
    (!expired&&((!q.kind&&!q.count_requested)||(q.level===5&&q.kind==='preview'))?'<button class="button small" data-reapply="'+esc(q.id)+'">'+(q.kind==='preview'?'按原查询申请下载':'按原查询申请授权')+'</button>':'')+

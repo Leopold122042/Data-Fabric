@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 import {accessDialog} from '/static/portal/data-access.js?v=6';
 export function research({api,esc,source,analysis=false,joint=false}){
  const dialog=document.createElement('dialog');
@@ -11,7 +12,7 @@ export function research({api,esc,source,analysis=false,joint=false}){
   dialog.setAttribute('aria-label','更多统计方法');
   dialog.querySelector('strong').textContent='更多统计方法';
  }
- dialog.showModal();
+ inline(dialog);
  const main=dialog.querySelector('section'),alert=dialog.querySelector('[role=alert]');
  const get=s=>main.querySelector(s);
  const call=(action,body={})=>api('/api/portal/research/'+action,body);

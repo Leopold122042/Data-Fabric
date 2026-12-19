@@ -315,7 +315,7 @@ function renderCards(){
     host.querySelectorAll('[data-processing]').forEach(b=>b.onclick=async()=>{
       let area=host.querySelector('[data-operation]');
       if(!area){area=document.createElement('div');area.dataset.operation='';host.prepend(area)}
-      const m=await import('./materials.js?v=2');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
+      const m=await import('./materials.js?v=4');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
     });
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
@@ -353,8 +353,8 @@ function switchView(next,updateUrl=true){
     const host=document.createElement('div');panel.replaceChildren(host);
     const target=view;
     const flows=document.createElement('div');panel.prepend(flows);
-    import('./composer.js?v=10').then(m=>m.history(flows)).catch(()=>{});
-    import('./weave.js?v=6').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
+    import('./composer.js?v=14').then(m=>m.history(flows)).catch(()=>{});
+    import('./weave.js?v=7').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }
   panel.innerHTML=`

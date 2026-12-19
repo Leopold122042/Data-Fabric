@@ -364,8 +364,12 @@ def create_router(runtime,identity):
                     issued['origin']=origin
                 return reply(issued)
         if action=='list':
+            from api import protected_access
+            plans=[dict(id=r['id'],kind='plan',selected=r['fields'],service='方案专项使用',reason=r['purpose'],reply=r.get('reply'),expires=r['expires'],
+                        status='待复核' if r['status']=='待审批' else r['status'])
+                   for r in protected_access.queue(store) if r['channel']=='plan' and r['owner']==who['id']]
             return reply({'items':[metadata(r) for r in external.list(TOKEN) if r['owner']==who['id']],
-                          'requests':[r for r in external.list(REQUEST) if r['owner']==who['id']]})
+                          'requests':[r for r in external.list(REQUEST) if r['owner']==who['id']]+plans})
         if action=='scan' and isinstance(oid,str):
             return reply(use(runtime,oid,{},who))
         if action=='revoke' and isinstance(oid,str):
@@ -444,6 +448,16 @@ def create_router(runtime,identity):
         if not admin:
             raise DomainError('仅平台管理员可以管理分级',403)
         require_action(who,'object.annotate')
+        from api import protected_access as special
+        plan = store.get(special.KIND,oid) if isinstance(oid,str) and oid.startswith('SBR') else None
+        if plan and plan['channel']=='plan':
+            if action=='history':
+                return reply({'items':[dict(version=x['version'],updated_at=x['updated_at'],updated_by=x['updated_by'],
+                    change_reason=x['change_reason'],manual=x.get('reply',''),level=5) for x in store.history(special.KIND,oid)]})
+            if action in ('review','withdraw'):
+                decision='已撤销' if action=='withdraw' else '已批准' if body.get('approve') is True else '已拒绝'
+                return reply(special.decide(runtime,who,dict(request=oid,version=body.get('version',plan['version']),
+                    decision=decision,message=body.get('message',''))))
         if action=='floor':
             source,table=body.get('source'),body.get('table','')
             level=body.get('level')
@@ -480,7 +494,10 @@ def create_router(runtime,identity):
                 tables[key]=max(tables.get(key,1),r['level'])
             tokens=external.list(TOKEN)
             return reply({'fields':rows,'tables':[{'source':k[0],'table':k[1],'level':v,'sourceFloor':grading.scope_floor(store,k[0]),'tableFloor':grading.scope_floor(store,*k)} for k,v in tables.items()],
-                          'tokens':[metadata(r) for r in tokens],'requests':external.list(REQUEST),
+                          'tokens':[metadata(r) for r in tokens],'requests':external.list(REQUEST)+[
+                              dict(r,status='待复核' if r['status']=='待审批' else r['status'],kind='plan',
+                                   delivery=r['job'],service='方案专项使用',reason=r['purpose'],selected=r['fields'])
+                              for r in special.queue(store) if r['channel']=='plan'],
                           'audit':sorted([{'id':r['id'],'actor':r['updated_by'],'time':r['updated_at'],'reason':r['change_reason']}
                                           for r in tokens+external.list('research_run')+store.list(grading.KIND)+external.list(REQUEST)+store.list('grade_switches')+store.list('product_decision')+store.list('grade_floor')],
                                          key=lambda e:e['time'],reverse=True)[:100],

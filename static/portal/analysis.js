@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 export async function openAnalysis(request, esc, provider, canDownload, initialGoal, editor={}) {
   const {operations, columns, fields, rows} = await request('options', {});
   const dialog = document.createElement('dialog');
@@ -158,7 +159,7 @@ export async function openAnalysis(request, esc, provider, canDownload, initialG
     results.scrollIntoView({block:'nearest'});
   });
   render(plan);
-  dialog.showModal();
+  inline(dialog);
   if(editor.steps)await update(editor.steps).catch(e=>note.textContent=e.message);
   if(editor.op){op.value=editor.op;showFields();find("details").open=true;}
   if(initialGoal){

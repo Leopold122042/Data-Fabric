@@ -28,6 +28,7 @@ export async function renderProducts(d,mode="",goal="",source=""){
  const q=s=>d.querySelector(s),msg=q('[role=status]'),chosen=new Set()
  if(!products){
   q('textarea').value=goal
+  if(mode==='training')q('textarea').placeholder='例如，构建肺结节良恶性多模态训练集，结合检验、病历与影像，按患者 7:1:2 划分。已登记目录可直接规划。'
   q('#mode').onchange=()=>q('[data-weights]').style.display=['training','forecast'].includes(q('#mode').value)?'flex':'none'
   q('#mode').onchange()
  }
@@ -49,8 +50,9 @@ export async function renderProducts(d,mode="",goal="",source=""){
   q('#existing').innerHTML=catalog.flows.length?'<select>'+catalog.flows.map((f,i)=>`<option value="${i}">${esc(f.name)} · 步骤 ${esc(f.step)}</option>`).join('')+'</select>'+button('import','使用查询结果'):'请先在原查询中保存允许下载的结果，或选择下方已有数据。'
   q('#assets').innerHTML=assets.map(a=>`<article><div class=row><label><input type=checkbox value="${a.id}" ${chosen.has(a.id)?'checked':''}>${esc(a.name)} · ${a.rows} 行</label><small>${esc(a.at.slice(0,16))}</small>${button('preview','预览',a.id)}${button('annotate','人工标注',a.id)}${a.fields.includes('text')?button('extract','模型抽取',a.id):''}${button('remove','删除',a.id)}</div><small>${esc(a.fields.join(' · '))}</small><pre hidden></pre></article>`).join('')
   }
-  q('#results').innerHTML=catalog.items.filter(i=>i.kind==='product').map(i=>`<article><b>${esc(i.name)}</b> · ${i.report.passed?'达到完整率要求':'未达标，待复核'} · ${i.report.accepted} / ${i.report.total} 行 · ${i.report.coverage}% <small>${esc(i.at.slice(0,16))}</small>
-  <div><small>${esc(i.plan.sources.map(s=>s.name).join(' + '))} → ${esc(i.plan.operations.join(' → '))}</small></div><details><summary>输入、处理步骤和质量报告</summary><pre>${esc(JSON.stringify([i.plan,i.report],null,2))}</pre></details>
+  q('#results').innerHTML=(catalog.running||[]).map(r=>'<article><b>'+esc(r.goal)+'</b> · 加工中 '+button('watch','查看进度',r.id)+'<div data-graph></div></article>').join('')+catalog.items.filter(i=>i.kind==='product').map(i=>`<article><b>${esc(i.name)}</b> · ${i.report.passed?'达到完整率要求':'未达标，待复核'} · ${i.report.accepted} / ${i.report.total} 行 · ${i.report.coverage}% <small>${esc(i.at.slice(0,16))}</small>
+  <div>V${Number(i.edition||1)} · ${i.plan.sources.length} 个输入 · ${i.plan.operations.length} 项加工操作</div>
+  ${button('graph','数据血缘',i.id)} ${i.lung?button('openProduct','查看产品',i.id):''}<div data-graph></div>
   ${button('preview','预览',i.id)} ${button('download','下载 ZIP',i.id)} ${button('remove','删除',i.id)}<pre hidden></pre></article>`).join('')||'暂无已保存产品'
  }
  if(!products) q('#assets').onchange=e=>{const t=e.target;t.checked?chosen.add(t.value):chosen.delete(t.value);fields()}
@@ -60,6 +62,22 @@ export async function renderProducts(d,mode="",goal="",source=""){
   el.disabled=true;msg.textContent='正在处理…'
   try{
    const ids=[...chosen],goal=q('textarea')?.value.trim()||'加工成果'
+   if(['watch','graph','openProduct'].includes(job)){
+    const target=el.closest('article').querySelector('[data-graph]')
+    target.replaceChildren()
+    const item=catalog.items.find(x=>x.id===id)
+    if(job==='graph')(await import('./flow-view.js')).productGraph(target,item)
+    else{
+     const m=await import('./training.js?v=2')
+     if(job==='watch')m.recover(target,id)
+     else m.result(target,item)
+    }
+    msg.textContent='';target.scrollIntoView({block:'nearest'});return
+   }
+   if((job==='plan'||job==='run')&&/肺结节|肺部结节|肺腺癌/.test(goal)&&q('#mode').value==='training'){
+    const m=await import('./composer.js?v=14');
+    msg.textContent='';await m.openFlow(goal+'\n构建多模态训练数据集','',true);return
+   }
    if(job==='preview'){
     const pre=el.closest('article').querySelector(':scope > pre');pre.textContent=JSON.stringify(await call(job,{id}),null,2);pre.hidden=false
    }else if(job==='annotate'){

@@ -1,3 +1,5 @@
+import {inline} from './inline.js';
+import {panels,editor,searchable} from './flow-panels.js';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const opt=(v,n,x)=>`<option value="${esc(v)}" ${String(v)===String(x)?'selected':''}>${esc(n)}</option>`;
 const btn=(a,n,i='',p=false)=>`<button type="button" class="button small ${p?'primary':''}" data-do="${a}" data-i="${i}">${n}</button>`;
@@ -76,7 +78,7 @@ dialog.fc::backdrop{background:#102e3366}
 .fc summary{cursor:pointer;color:#106a57;padding:6px 0}
 .fc [role=status]:not(:empty){background:#fff3dc;padding:10px;margin:8px 0;color:#7e5119}
 .fc .tag{color:#006f59;background:#e4f3ec;border-radius:6px;padding:3px 8px}
-.fc .fp{position:sticky;bottom:0;padding:12px 0;background:#f6f9f8}
+.fc .fp{position:relative;padding:12px 0;background:#f6f9f8}
 </style>`;
 export async function savedResults(root){
  root.classList.add('fc');
@@ -84,7 +86,7 @@ export async function savedResults(root){
   const {items}=await call('saved');
   root.innerHTML=style+'<h3>已保存的查询结果</h3>'+(items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${j.outputs} 张结果表 · ${esc(new Date(j.saved_at).toLocaleString())}</small>${btn('view','查看结果与血缘',i)}${btn('delete','删除结果',i)}</article>`).join('')||'<p>查询完成后可在方案中保存整套结果。</p>');
   const results=document.createElement('div');root.append(results);
-  import('./materials.js?v=2').then(m=>m.renderProducts(results));
+  import('./materials.js?v=4').then(m=>m.renderProducts(results));
   root.onclick=async e=>{
    const b=e.target.closest('[data-do]');if(!b)return;
    const id=items[b.dataset.i].id;
@@ -99,26 +101,66 @@ export async function history(root){
  const hidden=await removed();
  const items=(await call('list')).items.filter(j=>!hidden.has('recent:'+j.id));
  root.classList.add('fc');
- root.innerHTML=style+`<details ${items.length?'open':''}><summary>自主方案与血缘 · ${items.length}</summary>${items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${esc(j.at.slice(0,10))} · ${({pending:'待确认',running:'执行中',done:'已完成',partial:'部分未完成'})[j.status]}</small>${btn('view','查看方案',i)}${btn('delete','删除',i)}</article>`).join('')}</details>`;
+ root.innerHTML=style+`<details ${items.length?'open':''}><summary>自主方案与血缘 · ${items.length}</summary>${items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>V${Number(j.edition||1)} · ${esc(j.at.slice(0,10))} · ${({pending:'待确认',running:'执行中',done:'已完成',partial:'部分未完成'})[j.status]}</small>${btn('view','查看方案',i)}${btn('delete','删除',i)}</article>`).join('')}</details>`;
  root.onclick=async e=>{const el=e.target.closest('[data-do]');if(!el)return;
   const id=items[el.dataset.i].id;
   if(el.dataset.do==='view')return openFlow('',id);
   if(await erase('recent:'+id))await history(root);
  }
 }
-export async function openFlow(goal='',id='',auto=false,provider='ollama'){
- let predicted=null;
+export async function openFlow(goal='',id='',auto=false,provider='ollama',trainingTask=''){
+ const host=document.querySelector('#main')||document.body
+ const page=host.querySelector('#ask-form')
+ const existing=host.querySelector('dialog.fc[open]')
+ const continuation=existing?.followup
+ if(auto&&continuation&&goal&&!id){
+  const ret=await continuation(goal)
+  if(page){const q=page.querySelector('#question');q.value='';q.dispatchEvent(new Event('input',{bubbles:true}))}
+  existing.scrollIntoView({block:'start'});return ret
+ }
+ existing?.close()
+ let predicted=null,trainingPlan=null;
  let failure='';
- if(auto){try{predicted=(await call('suggest',{goal,provider})).steps;if(!predicted?.length)throw Error('请补充需求或手动选择数据表。')}
+ if(auto){try{const suggestion=await call('suggest',{goal,provider});trainingPlan=suggestion.training;predicted=suggestion.steps;if(!trainingPlan&&!predicted?.length)throw Error('请补充需求或手动选择数据表。')}
  catch(e){failure=e.message}}
+ if(!host.isConnected||page&&!page.isConnected)return
  const d=document.createElement('dialog');d.className='fc';
  d.innerHTML=style+`<div class="fr"><strong style="font-size:20px">查询与加工方案</strong>${btn('close','关闭')}</div><div role="status"></div><div class="content"></div>`;
- document.body.append(d);d.showModal();d.onclose=()=>d.remove();
+ document.body.append(d);inline(d)
+ const composer=page?.closest('.ask-workspace')
+ if(composer){
+  composer.before(d)
+  d.querySelector('[data-do="close"]').textContent='新建查询'
+  d.querySelector('[data-do="close"]').onclick=()=>{d.close();page.querySelector('#question')?.focus()}
+ }
+ d.onclose=()=>{if(!host.querySelector('dialog.fc[open]')&&page?.isConnected)remember(null);d.remove()}
  const box=d.querySelector('.content'),msg=d.querySelector('[role=status]');
- let catalog,steps=predicted||[],job,resume;
+ let catalog,steps=predicted||[],job,resume,parent=null,selected=0
+ const input=host.querySelector('#question')
+ const remember=(key)=>{
+  if(!host.querySelector('#ask-form'))return
+  const url=new URL(location.href)
+  url.searchParams.delete('training');if(key)url.searchParams.set('workflow',key);else url.searchParams.delete('workflow')
+  window.history.replaceState(window.history.state,'',url)
+ }
+ if(input&&auto&&!failure){input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))}
+ if(trainingTask){
+  d.querySelector('[data-do="close"]').onclick=()=>d.close()
+  const m=await import('./training.js?v=2')
+  m.recover(box,trainingTask)
+  return true
+ }
+ async function renderTraining(plan){
+  const m=await import('./training.js?v=2');
+  m.training(box,msg,plan,esc,d)
+ }
+ if(trainingPlan){
+  d.querySelector('[data-do="close"]').onclick=()=>d.close()
+  await renderTraining(trainingPlan);return true
+ }
  async function busy(fn){
   msg.textContent='正在处理…';box.inert=true;
-  try{await fn();msg.textContent=''}catch(e){msg.textContent=e.message;msg.scrollIntoView({block:'nearest'})}finally{box.inert=false}
+  try{await fn();if(msg.textContent==='正在处理…')msg.textContent=''}catch(e){msg.textContent=e.message;msg.scrollIntoView({block:'nearest'})}finally{box.inert=false}
  }
  function outputMap(){
   const map=new Map()
@@ -174,6 +216,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
 
  function edit(){
   const map=outputMap()
+  if(job)parent=job.id
   job=null;
   box.innerHTML=`<label>研究目标<textarea data-goal rows="2">${esc(goal)}</textarea></label>
   <div class="fr">${btn('suggest','按目标规划')}<small>所选模型根据可见目录和操作安排步骤。可在下方直接修改。</small></div>
@@ -199,6 +242,11 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
   <div class="fr">${btn('add','＋ 添加操作')}${btn('read','＋ 添加数据表')}</div>
   <label>用自然语言调整现有方案<input data-change placeholder="例如，保留原始数据集，再增加一份缺失率报告"></label>
   <div class="fr fp">${btn('change','应用修改')}${btn('save','保存并核对方案','',true)}</div>`
+  if(page){
+   box.querySelector('[data-change]').closest('label').hidden=true
+   box.querySelector('[data-do="change"]').hidden=true
+  }
+  editor(box,steps,catalog,selected,i=>selected=i)
  }
  let signature='',checking=false;
  function needsCheck(j){
@@ -220,19 +268,21 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     return s.op==='read'?s.fields.map(n=>t.fields[n]?.id):catalog.products?.[s.table]?.[s.op]?.keys||Object.values(t.fields).map(f=>f.id);
    }));
    const grants=requests.filter(r=>r.status==='已批准'&&!r.expired&&r.approved?.some(k=>required.has(k)));
-   const next=JSON.stringify([resources.filter(r=>required.has(r.id)).map(r=>[r.id,r.rights]).sort(),grants.map(r=>r.id).sort()]);
+   const special=current.steps.some(s=>current.bindings[s.id].blocked?.includes('专项'))?(await call('grants',{id:current.id})).items.filter(r=>r.channel==='plan'):[];
+   if(current!==job||!d.open||box.inert)return;
+   const next=JSON.stringify([special.map(r=>[r.id,r.status]),resources.filter(r=>required.has(r.id)).map(r=>[r.id,r.rights]).sort(),grants.map(r=>r.id).sort()]);
    const signatureBefore=signature,changed=signature&&next!==signature;
    signature=next;
    const projected=projectInputs(current.steps,catalog);
    const reduced=projected.some((s,i)=>s!==current.steps[i]);
-   const approved=!signatureBefore&&grants.some(r=>r.updated_at>current.updated_at);
+   const approved=!signatureBefore&&[...grants,...special].some(r=>r.updated_at>current.updated_at);
    if(!force&&!changed&&!reduced&&!approved)return;
    box.inert=true;
    try{
     catalog=await call('catalog');
     const updated=await call('save',{goal:current.goal,steps:projected,resume:current.resume,refresh_of:current.id,version:current.version});
     if(current!==job||!d.open)return;
-    show(updated);
+    show({...updated,grants:special});
     msg.textContent=needsCheck(updated)?'已按最新授权核对，仍有步骤需要处理。':'权限已更新，请核对方案后确认执行。';
    }finally{box.inert=false}
   }catch(e){if(current===job)msg.textContent=e.message;signature=''}
@@ -256,7 +306,8 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
    (ready?'<div class="fr">'+btn('continue','进一步分析',i)+'<small>修改方案并确认后将重新取数</small>'+(b.review?choice('preview')+(b.raw_export?choice('download'):'')+btn('reload','刷新审批状态',i):'<small>提供方未开放专项申请</small>')+'</div><div data-preview="'+i+'"></div>':'');
  }
  function show(j){
-  job=j;goal=j.goal;steps=j.steps;resume=j.status==='partial'?j.id:j.resume;
+  if(!d.open||!d.isConnected)return
+  remember(j.id);parent=j.id;job=j;goal=j.goal;steps=j.steps;resume=j.status==='partial'?j.id:j.resume;
   box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released))?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div class="fr">${steps.map(s=>'<span class="tag">'+esc((s.deps.length?s.deps.join(' + ')+' → ':'')+s.id+' '+catalog.methods[s.op])+'</span>').join('')}</div>${steps.map((s,i)=>{
    const b=j.bindings[s.id],r=j.records[s.id],t=catalog.tables[s.table];
    const fields=catalog.roots.includes(s.op)&&s.op!=='read'?b.fields:s.fields.length?s.fields:b.fields;
@@ -268,9 +319,19 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     ${s.aliases?'<p>'+esc(Object.entries(s.aliases).map(([k,v])=>k+' → '+v).join('、'))+'</p>':''}
     ${s.metrics?'<p>'+s.metrics.map(m=>esc(m.name+' = '+catalog.metrics[m.op]+'('+m.fields.join('、')+')'+(m.percent!=null?' P'+m.percent:'')+(m.digits!=null?' · '+m.digits+' 位小数':''))).join(' · ')+'</p>':''}
     ${r?.imputation?'<small>'+esc(Object.entries(r.imputation).map(([k,v])=>k+' · '+v.method+' 填补 '+v.rows+' 行').join('、')||'无需填补')+'</small>':''}
-    ${r?.error?'<p>'+esc(r.error)+'</p>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
+    ${j.issues?.[s.id]?'<p role="alert">'+esc(j.issues[s.id])+'</p>':r?.error?'<p>'+esc(r.error)+'</p>':r?.status==='running'?'<small>正在执行…</small>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
     ${r?.status==='done'&&s.deliver&&b.visible?`<div class="fr">${btn('preview','查看结果',i)}${b.download?btn('download','下载 CSV',i):''}</div><div data-preview="${i}"></div>`:''}</article>`
-  }).join('')}<div class="fr fp">${j.saved&&j.steps.some(s=>s.deliver&&j.bindings[s.id].download)?btn('process','继续加工'):''}${['done','partial'].includes(j.status)?btn('adapt','根据执行反馈调整方案'):''}${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?btn('execute','确认并执行','',true):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
+  }).join('')}<div class="fr fp">${j.saved&&j.steps.some(s=>s.deliver&&j.bindings[s.id].download)?btn('process','继续加工'):''}${['done','partial'].includes(j.status)?btn('adapt','根据执行反馈调整方案'):''}${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?(steps.some(s=>s.op==='join'&&j.issues?.[s.id])?'请先修改上述关联字段':btn('execute','确认并执行','',true)):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
+  panels(box,j,catalog,i=>{selected=i;edit()},key=>openFlow('',key))
+  if(j.status==='done'){
+   const view=box.querySelector('article:not([hidden]) [data-do="preview"]')
+   if(view&&j.bindings[steps[Number(view.dataset.i)].id]?.visible)
+    setTimeout(()=>{if(job===j&&!box.inert&&view.isConnected&&!view.closest('[hidden]'))view.click()},0)
+  }
+  if(j.status==='running'&&id===j.id)setTimeout(async()=>{
+   if(!d.open||job!==j||box.inert)return
+   try{const next=await call('get',{id:j.id});if(job===j&&d.open&&!box.inert)show(next)}catch(e){msg.textContent=e.message}
+  },1600)
  }
  box.oninput=e=>{
   const el=e.target;if(el.hasAttribute('data-goal'))goal=el.value;
@@ -333,6 +394,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
  }
  async function propose(change){
   const next=await call('suggest',{provider,goal:change?goal+'\n修改：'+change:goal,steps:change?steps:[]});
+  if(next.training)return renderTraining(next.training);
   if(!next.steps.length)throw Error('请补充需求或手动添加操作。');
   if(change)goal+='\n'+change;
   steps=next.steps.map(s=>({...s,id:String(s.id),fields:s.fields||[]}));edit()
@@ -344,18 +406,27 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
   if(a==='process'){
    let panel=box.querySelector('[data-processing]');
    if(!panel){panel=document.createElement('div');panel.dataset.processing='';box.append(panel)}
-   return import('./materials.js?v=2').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
+   return import('./materials.js?v=4').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
   }
   if(a==='refresh')return recheck(true);
-  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=6');await m.permissions(permissionContext(job,catalog,el.dataset.i===''?undefined:i))})}
+  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=8');
+   const index=el.dataset.i===''?undefined:i,ctx=permissionContext(job,catalog,index);
+   if(job.status==='pending'&&ctx.notes.some(n=>n.includes('专项')))ctx.applySpecial=async purpose=>{
+    const r=await call('request',{id:job.id,version:job.version,key:index===undefined?'*':steps[index].id,channel:'plan',purpose});
+    show(await call('get',{id:job.id}));
+    msg.textContent=r.status==='已批准'?'已批准，请刷新权限。':'专项申请待审批，批准后自动刷新。';
+   };
+   await m.permissions(ctx)})}
   busy(async()=>{
+   if(a==='edit'){selected=0;edit();return}
    if(a==='adapt'){
     const feedback=steps.map(s=>{
      const r=job.records[s.id]||{},b=job.bindings[s.id]
-     return {step:s.id,status:r.status,issue:r.status==='failed'?'步骤未完成':undefined,
+     return {step:s.id,status:r.status,issue:job.issues?.[s.id]||(r.status==='failed'?r.error:undefined),
       ...(b.visible&&!b.protected?{empty:r.rows===0,columns:r.columns,imputation:r.imputation}:{})}
     })
     const next=await call('suggest',{provider,goal:goal+'\n参考执行反馈调整方案。保留原筛选条件和目标，不扩大范围。'+JSON.stringify(feedback),steps})
+    if(next.training)return renderTraining(next.training);
     if(!next.steps?.length)throw Error('没有可用调整，请手动编辑')
     steps=next.steps.map(s=>({...s,id:String(s.id),fields:s.fields||[]}));edit();return
    }
@@ -370,11 +441,12 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     const src=steps[i],rule=catalog.tables[src.table]?.summary;
     let n=1;while(steps.some(s=>s.id===String(n)))n++;
     if(a!=='continue')src.fields=[...new Set([...src.fields,rule.subject,...rule.dimensions])];
-    steps.push({id:String(n),op:a==='summary'?'count':a==='distinct'?'distinct_count':'quality',input:src.id,fields:a==='summary'?rule.dimensions:a==='distinct'?[...rule.dimensions,rule.subject]:[],deliver:true});
+    selected=steps.length;steps.push({id:String(n),op:a==='summary'?'count':a==='distinct'?'distinct_count':'quality',input:src.id,fields:a==='summary'?rule.dimensions:a==='distinct'?[...rule.dimensions,rule.subject]:[],deliver:true});
     edit();box.querySelector('[data-step="'+(steps.length-1)+'"]').scrollIntoView({block:'center'});return
    }
    if(a==='suggest'||a==='change')return propose(a==='change'?box.querySelector('[data-change]').value:'');
    if(a==='copy'){
+    selected=i+1
     let n=1;while(steps.some(s=>String(s.id)===String(n)))n++
     steps.splice(i+1,0,{...structuredClone(steps[i]),id:String(n)})
    }else if(a==='addMetric')steps[i].metrics.push({op:'mean',name:'',fields:[]})
@@ -382,16 +454,18 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
    else if(a==='addPair'){if(!steps[i].fields.length)steps[i].fields=['',''];steps[i].fields.push('','')}
    else if(a==='dropPair')steps[i].fields.splice(Number(el.closest('[data-pair]').dataset.pair)*2,2)
    else if(a==='add'||a==='read'){
+    selected=steps.length
     let n=1;while(steps.some(s=>String(s.id)===String(n)))n++;
     steps.push({id:String(n),op:a==='read'||!steps.length?'read':'quality',input:steps.at(-1)?.id,fields:[],deliver:true})
    }else if(a==='remove')steps.splice(i,1);
-   else if(a==='up'||a==='down'){const next=i+(a==='up'?-1:1);if(steps[next])[steps[i],steps[next]]=[steps[next],steps[i]]}
-   else if(a==='save'){signature='';show(await call('save',{goal,steps:projectInputs(steps,catalog),resume}));setTimeout(refresh,0);return}
+   else if(a==='up'||a==='down'){const next=i+(a==='up'?-1:1);if(steps[next]){selected=next;[steps[i],steps[next]]=[steps[next],steps[i]]}}
+   else if(a==='save'){signature='';show(await call('save',{goal,steps:projectInputs(steps,catalog),resume,parent}));setTimeout(refresh,0);return}
    else if(a==='persist'){
     await call('persist',{id:job.id});show({...job,saved:true});
    }else if(a==='execute'){
     const ref={id:job.id,version:job.version,confirmed:true};
-    const timer=setInterval(async()=>{try{const j=await call('get',ref);if(j.status==='running'&&job?.status!=='done')show(j)}catch{}},1600);
+    const timer=setInterval(async()=>{try{const j=await call('get',ref);if(j.status==='running'&&job?.id===j.id&&job.version<j.version)show(j)}catch{}},1600);
+    d.addEventListener('close',()=>clearInterval(timer),{once:true})
     try{return show(await call('execute',ref))}finally{clearInterval(timer)}
    }else if(['preview','download'].includes(a)){
     const offset=Number(el.dataset.offset||0),key=steps[i].id;
@@ -399,11 +473,15 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama'){
     if(a==='download'){const link=document.createElement('a');link.href=URL.createObjectURL(data);link.download='查询结果-'+key+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);return}
     const step=steps[i],x=data.columns.indexOf(step.fields[0]),y=data.columns.indexOf(step.fields[1]);
     const chart=step.op==='chart'?data.data.map(r=>'<div class="fr"><span>'+esc(r[x])+'</span><meter min="0" max="'+Math.max(1,...data.data.map(t=>Math.abs(Number(t[y]))))+'" value="'+Math.abs(Number(r[y]))+'"></meter>'+esc(r[y])+'</div>').join(''):'';
-    box.querySelector('[data-preview="'+i+'"]').innerHTML=chart+`<div class="ft"><table><thead><tr>${data.columns.map(c=>'<th>'+esc(c)+'</th>').join('')}</tr></thead><tbody>${data.data.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>${data.data.length?'':job.bindings[key].protected?'当前没有能交付的分组，可能没有匹配记录或分组未达到要求。':'没有符合条件的记录'}${offset?btn('preview','上一页',i).replace('<button','<button data-offset="'+(offset-100)+'"'):''}${offset+100<job.records[key].rows&&(!job.bindings[key].protected||offset===0)||job.bindings[key].protected&&!job.bindings[key].visible&&offset===0&&data.data.length===100?btn('preview','下一页',i).replace('<button','<button data-offset="'+(offset+100)+'"'):''}`;return
+    box.querySelector('[data-preview="'+i+'"]').innerHTML=chart+`<div class="ft"><table><thead><tr>${data.columns.map(c=>'<th>'+esc(c)+'</th>').join('')}</tr></thead><tbody>${data.data.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>${data.data.length?'':job.bindings[key].protected?'当前没有能交付的分组，可能没有匹配记录或分组未达到要求。':'没有符合条件的记录'}${offset?btn('preview','上一页',i).replace('<button','<button data-offset="'+(offset-100)+'"'):''}${offset+100<job.records[key].rows&&(!job.bindings[key].protected||offset===0)||job.bindings[key].protected&&!job.bindings[key].visible&&offset===0&&data.data.length===100?btn('preview','下一页',i).replace('<button','<button data-offset="'+(offset+100)+'"'):''}`;searchable(box.querySelector('[data-preview="'+i+'"]'));return
    }
    edit()
   })
  };
+ d.followup=async text=>{
+  if(box.inert||job?.status==='running'){msg.textContent='当前任务正在执行，请完成后继续调整。';return}
+  await busy(async()=>{await propose(text);if(input){input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))}d.scrollIntoView({block:'start'})})
+ }
  await busy(async()=>{
   catalog=await call('catalog');
   steps=steps.map(s=>({...s,id:String(s.id),fields:s.fields||[]}));

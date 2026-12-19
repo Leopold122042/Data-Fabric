@@ -49,10 +49,17 @@ class Directory:
                 obj=self.objects[key]
                 fields[obj['name']]=dict(id=key,dtype=(obj.get('structure') or {}).get('type',''),label=labels.get(key) or obj['name'],access='沙箱' if 'protected' in self.modes([key]) else '明细' if 'view' in self.scope.rights(user,key) and not self.modes([key])&RESTRICTED else '源端' if 'compute' in self.scope.rights(user,key) else '需授权')
             if fields:
-                self.tables[tid]=dict(source=sid,name=t['structure'].get('physical_name') or t['name'],fields=fields)
+                self.tables[tid]=dict(source=sid,label=t.get('meaning') or t['name'],name=t['structure'].get('physical_name') or t['name'],fields=fields)
                 rule=self.rules.get(tid,{})
                 if rule.get('subject') in fields and set(rule.get('dimensions',[]))<=fields.keys():
                     self.tables[tid]['summary']=dict(subject=rule['subject'],dimensions=rule['dimensions'])
+
+    @property
+    def links(self):
+        from management.catalog.query_links import executable_links
+        exposed={f['id']:(tid,n) for tid,t in self.tables.items() for n,f in t['fields'].items()}
+        return [(exposed[a],exposed[b]) for a,b in executable_links(self.scope.store,self.tables)[2]
+                if a in exposed and b in exposed]
 
     def modes(self,keys):
         return {self.rules[x]['mode'] for k in keys for x in lineage(self.scope,k) if x in self.rules}
@@ -120,6 +127,7 @@ class Directory:
             if op!='read':raise DomainError('脱敏预览不直接参与运算，请使用源端统计或沙箱',403)
             visible=True
             download=False
+        special=False
         if detail and not guarded:
             from management.catalog.grading import decide,switches
             from management.catalog.products import assess
@@ -127,7 +135,8 @@ class Directory:
             spec={'output_policy':policy,'output_mode':'detail'}
             grade=decide(self.rt,spec)
             verdict=assess(self.rt,spec,grade,rights,self.user)
-            if not verdict['allowed'] and (not masked or grade['level']>=5):raise DomainError(verdict['message'],403)
+            special=verdict['code']=='special'
+            if not special and not verdict['allowed'] and (not masked or grade['level']>=5):raise DomainError(verdict['message'],403)
             download=download and switches(self.scope.store,grade['level'])['download']
         dependencies={x for k in keys for x in lineage(self.scope,k)}
         extra={}
@@ -140,11 +149,19 @@ class Directory:
             download=visible and extra['download_policy'] and 'product' in rights and all(p['download'] for p in parents if not p.get('protected')) and not self.modes(keys)-{'open','protected'} and all(not t or 'download' in t['actions'] for t in terms)
             try:require_action(self.user,'delivery.download')
             except DomainError:download=False
-        return dict(**extra,keys=keys,plans=plans,location=location,visible=visible,download=download,
+        result=dict(**extra,keys=keys,plans=plans,location=location,visible=visible,download=download,
                     fields=[self.objects[k]['name'] for k in keys],
                     versions={x:self.objects[x]['version'] for x in dependencies if x in self.objects},
                     sources={p['source']:self.sources[p['source']]['version'] for p in plans},
                     policies={x:self.rules[x]['version'] for x in dependencies if x in self.rules},terms=terms)
+
+        if special:
+            result['special_plan']=True
+            result['download']=False
+            review=getattr(self,'special_review',None)
+            if not review or not review(step,result):
+                raise DomainError(verdict['message'],403)
+        return result
 
 def normalize(steps):
     if not isinstance(steps,list) or not steps:raise DomainError('请添加数据和操作')
@@ -265,6 +282,68 @@ def read_source(rt,user,s,b):
     with closing(adapter.connection()) as conn:
         return pd.read_sql_query('SELECT '+','.join(map(quote,s['fields']))+' FROM '+quote(t['name']),conn)
 
+def bridge_inputs(steps,links,tables):
+    # Only expand model suggestions. Manual edits and saved plans remain unchanged.
+    output=[]
+    if not any(s.get('op')=='join' for s in steps):return steps
+    used={str(s['id']) for s in steps}
+    reads={str(s['id']):s for s in steps if s['op']=='read'}
+    for step in steps:
+        if step['op']=='join' and len(step.get('fields',[]))==2:
+            for side,dep in enumerate(('input','right')):
+                src=reads.get(str(step.get(dep)))
+                target=step['fields'][side]
+                if not src or target in src.get('fields',[]) or target in tables[src['table']]['fields']:continue
+                options={(a,x,b,y) for pair in links for (a,x),(b,y) in (pair,pair[::-1])
+                         if a==src['table'] and x in src.get('fields',[]) and target in tables[b]['fields']
+                         and x!=target and y!=target}
+                if len(options)!=1:continue
+                a,x,b,y=options.pop()
+                if sum(1 for p,q in links if {p[0],q[0]}=={a,b})!=1:continue
+                n=1
+                while str(n) in used or str(n+1) in used:n+=1
+                read,join=str(n),str(n+1)
+                used.update((read,join))
+                output.extend([dict(op='read',id=read,table=b,fields=[y,target],deliver=False),
+                               dict(op='join',id=join,input=str(src['id']),right=read,fields=[x,y],method='left',deliver=False)])
+                step=dict(step,**{dep:join})
+        output.append(step)
+    return output
+
+
+def input_issues(steps):
+    schemas={}
+    errors={}
+    for s in steps:
+        op=s['op']
+        fs=s['fields']
+        deps=s['deps']
+        cols=None
+        if op=='read':cols=set(fs)
+        elif deps:
+            left=schemas.get(deps[0])
+            if op=='join':
+                right=schemas.get(deps[1])
+                for side,src,keys in [(0,left,fs[::2]),(1,right,fs[1::2])]:
+                    if src is None:continue
+                    missing=[k for k in keys if k not in src]
+                    if missing:
+                        errors[s['id']]='步骤 '+deps[side]+' 没有提供关联字段 '+ '、'.join(missing)+'。请补选字段，或先通过中间表关联。'
+                        break
+                if left is not None and right is not None:
+                    common={a for a,b in zip(fs[::2],fs[1::2]) if a==b}
+                    cols=left|{k+'_右' if k in left else k for k in right-common}
+            elif left is not None and op in ('filter','sort','dedup','impute','math','first','select','split'):
+                missing=[k for k in fs if k not in left]
+                if missing:errors[s['id']]='步骤 '+deps[0]+' 未输出 '+ '、'.join(missing)+'，请先选择或关联所需数据。'
+                cols=left
+                if op=='math':cols=left|{s['name'] or '计算值'}
+                if op=='select':cols={s.get('aliases',{}).get(k,k) for k in fs}
+                if op=='split':cols=None
+        schemas[s['id']]=cols
+    return errors
+
+
 def apply_step(s,frames):
     import pandas as pd
     import numpy as np
@@ -309,6 +388,9 @@ def apply_step(s,frames):
     if op=='join':
         left,right=fs[::2],fs[1::2]
         how=m or 'inner'
+        for side,keys in enumerate((left,right)):
+            missing=[k for k in keys if k not in frames[side].columns]
+            if missing:raise DomainError(('右表' if side else '左表')+'缺少关联字段 '+ '、'.join(missing))
         other=frames[1].dropna(subset=right)
         return df.merge(other,left_on=left,right_on=right,how=how,suffixes=('','_右'))
     if op=='filter':

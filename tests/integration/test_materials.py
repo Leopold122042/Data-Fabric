@@ -19,6 +19,23 @@ class MaterialTest(unittest.TestCase):
         r=self.c.post('/api/portal/resident/material-'+action,json=body)
         self.assertEqual(r.status_code,200,r.text[:200] if not r.is_success else '')
         return r.json()
+    def test_training_progress_and_versions(self):
+        from unittest.mock import patch
+        def run(rt,user,b,save,progress):
+            progress('fusion',20,100,2)
+            state=self.post('training-status',task=b['task'])
+            self.assertEqual((state['phase'],state['count'],state['excluded']),('fusion',20,2))
+            self.assertIn(b['task'],[r['id'] for r in self.post('list')['running']])
+            return save('product',dict(lung={'sid':'sample'},report=dict(total=100,accepted=90)),b'demo')
+        with patch('api.lung_training.run',run):
+            first=self.post('lung',task='TRAIN-001',confirmed=True)
+            second=self.post('lung',task='TRAIN-002',confirmed=True,parent=first['id'])
+        self.assertEqual(second['edition'],2)
+        self.assertEqual(self.post('training-status',task='TRAIN-002')['product'],second['id'])
+        self.assertEqual(self.post('list')['running'],[])
+        other=self.login('other_analyst')
+        self.assertEqual(other.post('/api/portal/resident/material-training-status',json={'task':'TRAIN-001'}).status_code,403)
+
     def test_all(self):
         for domain,(metric,target) in DOMAINS.items():
             frames=[(n,parse(n,data)) for n,data in example(domain,'2026-01-01')]

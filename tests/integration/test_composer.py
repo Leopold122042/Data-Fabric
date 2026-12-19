@@ -19,6 +19,28 @@ class ComposerTest(unittest.TestCase):
             complete.return_value={'steps':[dict(id='1',op='read',table=0,fields=['temperature'])]}
             self.assertEqual(propose(d,'查询',[],'qwen')[0]['table'],'t')
 
+    def test_bridge(self):
+        from execution.composer import input_issues,bridge_inputs
+        steps=[dict(id='1',op='read',table='image',fields=['patient_id']),
+               dict(id='2',op='read',table='results',fields=['test_no']),
+               dict(id='3',op='join',input='1',right='2',fields=['patient_id','patient_id'])]
+        tables={'orders':dict(fields=['test_no','patient_id']),'results':dict(fields=['test_no'])}
+        links=[(('results','test_no'),('orders','test_no'))]
+        fixed=bridge_inputs(steps,links,tables)
+        self.assertEqual(len(fixed),5)
+        self.assertEqual(input_issues(normalize(fixed)),{})
+        self.assertEqual(bridge_inputs(steps,[],tables),steps)
+
+    def test_join_inputs(self):
+        from execution.composer import input_issues
+        issues=input_issues(normalize([
+            dict(id='1',op='read',table='a',fields=['patient_id']),
+            dict(id='2',op='read',table='b',fields=['test_no']),
+            dict(id='3',op='join',input='1',right='2',fields=['patient_id','patient_id']),
+            dict(id='4',op='select',input='3',fields=['age'])]))
+        self.assertIn('步骤 2 没有提供关联字段 patient_id',issues['3'])
+        self.assertIn('age',issues['4'])
+
     def test_dependencies(self):
         with self.assertRaises(DomainError):
             normalize([dict(id='2',op='report',input='1')])
@@ -34,6 +56,52 @@ class ComposerTest(unittest.TestCase):
         result=apply_step(step,[src])
         self.assertEqual(len(result),14)
         self.assertAlmostEqual(result.iloc[-1,1],17)
+
+    def test_plan_review(self):
+        tmp=self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        app=create_app(tmp,start_runtime=False)
+        rt=app.state.runtime
+        s=rt.management.store
+        s.save('source','demo_source',dict(connector='sqlite',name='测试'),0)
+        rt.management.catalog.ingest('demo_source',{'tables':{'t':{'columns':['x','y']}}})
+        a=app.state.accounts
+        credentials=dict(username='flow_test',password='Example-test-12345')
+        a.register_account(*credentials.values(),'tester')
+        a.update_account('flow_test',level=5)
+        c=self.enterContext(TestClient(app,client=('127.0.0.1',4050)))
+        c.post('/api/auth/login',json=credentials)
+        def post(action,**b):
+            return c.post('/api/portal/resident/flow-'+action,json=b)
+        tid=next(iter(post('catalog').json()['tables']))
+        from api import protected_access as access
+        steps=[dict(id='1',op='read',fields=['x','y'],table=tid,deliver=True)]
+        with patch('management.catalog.products.assess',return_value=dict(code='special',allowed=False,message='专项审批')), patch('execution.composer.fetch_frame',return_value=pd.DataFrame({'x':[1],'y':[2]})):
+            j=post('save',steps=steps,goal='科研').json()
+            self.assertIn('blocked',j['bindings']['1'])
+            body=dict(id=j['id'],version=j['version'],purpose='研究',channel='plan',key='*')
+            r=post('request',**body).json()
+            self.assertEqual(r['status'],'待审批')
+            self.assertEqual(post('request',**body).json()['id'],r['id'])
+            decision=dict(request=r['id'],version=r['version'],decision='已批准')
+            with self.assertRaises(DomainError):access.decide(rt,dict(id='flow_test'),decision)
+            admin=self.enterContext(TestClient(app,client=('127.0.0.1',4050)))
+            a.register_account('reviewer',credentials['password'],'tester')
+            a.update_account('reviewer',level=5)
+            admin.post('/api/admin/auth/login',json=dict(credentials,username='reviewer'))
+            base='/api/admin/data-access/'
+            listed=admin.post(base+'center',json={}).json()['requests']
+            self.assertEqual((listed[0]['status'],listed[0]['id']),('待复核',r['id']))
+            self.assertEqual(c.post('/api/portal/data-access/list',json={}).json()['requests'][0]['id'],r['id'])
+            approved=admin.post(base+'review',json=dict(id=r['id'],version=r['version'],approve=True,message='同意')).json()
+            self.assertEqual(approved['status'],'已批准')
+            updated=post('save',refresh_of=j['id'],version=j['version'],steps=steps,goal='科研').json()
+            self.assertNotIn('blocked',updated['bindings']['1'])
+            self.assertFalse(updated['bindings']['1']['download'])
+            self.assertIn('blocked',post('save',steps=steps,goal='其他').json()['bindings']['1'])
+            result=post('execute',id=j['id'],version=updated['version'],confirmed=True).json()
+            self.assertEqual(result['status'],'done')
+            self.assertEqual(admin.post(base+'withdraw',json=dict(id=r['id'],version=approved['version'])).status_code,200)
+            self.assertEqual(post('preview',id=j['id'],key='1').status_code,403)
 
     def test_flow(self):
         tmp=self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))

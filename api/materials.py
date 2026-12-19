@@ -59,7 +59,50 @@ def handle(rt,user,action,b,reply):
         a=checked(rt,user,j,key)
         if not a['visible'] or not a['download'] or a.get('protected'):raise DomainError('该结果不允许导出加工',403)
         require_action(user,'delivery.download')
+    tasks=rt.management.store
+    kind='training_progress'
+    def owned_task(key):
+        row=tasks.get(kind,key)
+        if row and row['owner']!=owner:raise DomainError('无权查看该任务',403)
+        return row
+    if action=='training-status':
+        return reply(owned_task(b['task']) or {'status':'waiting'})
+    if action=='lung':
+        import time,re
+        from api.lung_training import run
+        key=b.get('task') or new_id('TRAIN')
+        if not isinstance(key,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{8,90}',key):raise DomainError('任务编号无效')
+        if owned_task(key):raise DomainError('此任务已提交，请查看进度',409)
+        parent=b.get('parent')
+        prior=get(parent)[0] if parent else {}
+        if prior and not prior.get('lung'):raise DomainError('请选择同类训练集版本')
+        start=time.monotonic()
+        row=dict(owner=owner,goal=str(b.get('goal',''))[:1500],status='running',phase='waiting',
+                 parent=parent,edition=prior.get('edition',1)+1 if prior else 1,
+                 ratios=b.get('ratios'),minimum=b.get('minimum'),size=b.get('size'),elapsed=0,stages={})
+        def progress(phase,count,total,excluded=0,**changes):
+            nonlocal row
+            elapsed=round(time.monotonic()-start,2)
+            stages=dict(row['stages'])
+            if phase!=row['phase']:stages[row['phase']]=round(elapsed-sum(stages.values()),2)
+            row=tasks.save(kind,key,dict(row,phase=phase,count=count,total=total,excluded=excluded,
+                elapsed=elapsed,stages=stages,**changes),row.get('version',0),owner,'更新训练集加工进度')
+        def persist(category,info,raw):
+            return save(category,dict(info,parent=parent,edition=row['edition'],task=key,stages=row['stages']),raw)
+        progress('waiting',0,0)
+        try:
+            result=run(rt,user,b,persist,progress)
+        except Exception as exc:
+            progress('failed',row['count'],row['total'],row['excluded'],status='failed',
+                error=str(exc) if isinstance(exc,DomainError) else '加工失败，请核对目录版本和输入文件。')
+            raise
+        report=result['report']
+        progress('done',report['accepted'],report['total'],report['total']-report['accepted'],status='done',product=result['id'])
+        return reply(result)
     def check(info):
+        if info.get('lung'):
+            from api.lung_training import authorize as check_training
+            check_training(rt,user,info['lung'])
         for ref in info.get('refs',[]):authorize(ref)
     schedules=rt.management.store
     if action in ('schedule','demo','upload') and user.get('level')!=5:
@@ -76,13 +119,26 @@ def handle(rt,user,action,b,reply):
             items=[json.loads(r[0]) for r in con.execute('SELECT info FROM material_library WHERE env=? AND owner=? ORDER BY rowid DESC',(env,owner))]
         saved=query_archive.entries(store,owner)
         flows=[dict(id=j['id'],name=j['goal'],step=s['id']) for j in rt.management.store.list(KIND) if j['owner']==owner and j['id'] in saved for s in j['steps'] if s['deliver'] and j['bindings'][s['id']]['download']]
-        return reply(dict(items=items,domains=DOMAINS,flows=flows,daily=[j['domain'] for j in schedules.list('material_refresh') if j['owner']==owner and j['active']]))
+        running=[r for r in tasks.list(kind) if r['owner']==owner and r['status']=='running']
+        return reply(dict(items=items,running=running,domains=DOMAINS,flows=flows,daily=[j['domain'] for j in schedules.list('material_refresh') if j['owner']==owner and j['active']]))
     if action=='remove':
         with store.connection() as con:
             con.execute('DELETE FROM material_library WHERE env=? AND owner=? AND id=?',(env,owner,b['id']))
         return reply({'deleted':True})
-    if action in ('download','preview'):
+    if action in ('download','preview','sample'):
         info,body=get(b['id']);check(info)
+        if action=='sample':
+            if not info.get('lung'):raise DomainError('请选择多模态训练产品')
+            import zipfile
+            with zipfile.ZipFile(io.BytesIO(body)) as z:
+                manifest=pd.read_csv(z.open('manifest.csv'),dtype={'sample_id':str})
+                i=int(b.get('index',0))
+                if not 0<=i<len(manifest):raise DomainError('样本编号超出范围')
+                row=manifest.iloc[i]
+                raw=pd.read_parquet(io.BytesIO(z.read('clinical.parquet'))).set_index('sample_id').loc[row.sample_id]
+                return reply(dict(index=i,total=len(manifest),split=row.split,label=int(row.label),
+                    text=z.read(row.text).decode('utf8'),features=json.loads(raw.round(3).to_json()),
+                    images=[base64.b64encode(z.read(x)).decode('ascii') for x in (row.image0,row.image1)]))
         if action=='download':
             require_action(user,'delivery.download')
             require(info['kind']=='product','请先生成数据产品')
@@ -91,7 +147,7 @@ def handle(rt,user,action,b,reply):
             return reply(json.loads(pd.read_parquet(io.BytesIO(body)).head(10).to_json(orient='records')))
         import zipfile
         with zipfile.ZipFile(io.BytesIO(body)) as z:
-            return reply([json.loads(l) for _,l in zip(range(10),z.open('dataset/full.jsonl'))])
+            return reply([json.loads(l) for _,l in zip(range(10),z.open('preview.jsonl' if info.get('lung') else 'dataset/full.jsonl'))])
     require_action(user,'demand.create')
     model_name=(schedules.get('material_config','default') or {}).get('model') or os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b')
     if action=='annotate':

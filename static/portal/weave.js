@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const button=(k,t,i='',primary=false)=>`<button class="button small ${primary?'primary':''}" type="button" data-act="${k}" data-id="${esc(i)}">${esc(t)}</button>`;
 const ref=j=>({id:j.id,version:j.version});
@@ -68,7 +69,7 @@ function historyCard(item){
   if(!row.open||row.dataset.drawn)return;
   const container=row.querySelector('section');
   try{
-   const {showLineage}=await import('./processing.js?v=0.2.5');
+   const {showLineage}=await import('./processing.js?v=inline1');
    container.replaceChildren();
    showLineage({grading:{lineage:t}},{container,sandbox:item.path||[]});
    row.dataset.drawn='1';
@@ -124,7 +125,7 @@ async function mountHistory(root){
 }
 
 export async function openProducts(goal='',mode='products',skill=''){
- const d=document.createElement('dialog');d.className='weave';document.body.append(d);d.onclose=()=>d.remove();d.showModal();
+ const d=document.createElement('dialog');d.className='weave';document.body.append(d);d.onclose=()=>d.remove();inline(d);
  await mount(d,mode,goal,true,skill)
 }
 export async function mount(root,mode='products',goal='',modal=false,skill=''){
@@ -135,7 +136,7 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   const history=document.createElement('div');
   root.insertBefore(history,root.querySelector('[role=status]'));
   const saved=document.createElement('section');history.before(saved);
-  import('./composer.js?v=10').then(m=>m.savedResults(saved));
+  import('./composer.js?v=14').then(m=>m.savedResults(saved));
   void mountHistory(history);
  }
  const box=root.querySelector('[data-content]'),status=root.querySelector('[role=status]'),q=s=>box.querySelector(s);

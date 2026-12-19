@@ -12,7 +12,7 @@ from api import query_archive as archive, protected_access as access
 
 def propose(d,goal,previous,provider='ollama'):
     tables=list(d.tables)
-    labels={i:[d.tables[t]['source'],d.tables[t]['name'],[k if f['access']=='明细' else k+'('+f['access']+')' for k,f in d.tables[t]['fields'].items()]] for i,t in enumerate(tables)}
+    labels={i:[d.tables[t]['source'],d.tables[t].get('label') or d.tables[t]['name'],[k if f['access']=='明细' else k+'('+f['access']+')' for k,f in d.tables[t]['fields'].items()]] for i,t in enumerate(tables)}
     spec={k:[v,c.ops.OPS[k][3] if k in c.ops.OPS else ''] for k,v in c.METHODS.items()}
     prompt="""根据用户需求规划可执行步骤，只返回 JSON 对象。所有查询都返回步骤，无法确定时返回 {"question":"具体需要确认的问题"}。修改已有步骤时仅改用户要求部分，保留其余。不要增加用户没要求的日期、筛选或验收。
 返回 {"steps":[{"id":"1","op":"read","table":0,"fields":["字段原名"],"deliver":true}]}。只有明确要求质量检查才加quality。
@@ -27,7 +27,9 @@ read 选表编号和实际列。local_ 为源端计算，product_ 为已有产�
     current=[]
     for s in previous:
         current.append({**s,'table':tables.index(s['table']) if s.get('table') in tables else None})
-    data=json.dumps(dict(操作=spec,目录=labels,已有方案=current,需求=goal),ensure_ascii=False,separators=(',',':'))
+    prompt+=' 优先选择与需求主题一致的同一数据集。关联必须逐步核对左右输入的真实输出列，必要时读取中间表并保留关联键。不同来源的同名编号不代表同一对象。缺少标签、映射或加工能力时用question询问，不得用无关数据替代。'
+    links=[[tables.index(a),x,tables.index(b),y] for (a,x),(b,y) in getattr(d,'links',[])]
+    data=json.dumps(dict(操作=spec,目录=labels,已确认关联=links,已有方案=current,需求=goal),ensure_ascii=False,separators=(',',':'))
     try:
         messages=[{'role':'system','content':prompt},{'role':'user','content':data}]
         if provider!='ollama':
@@ -48,7 +50,7 @@ read 选表编号和实际列。local_ 为源端计算，product_ 为已有产�
                 idx=int(s['table'])
                 if idx<0:raise ValueError()
                 s['table']=tables[idx]
-        return steps
+        return c.bridge_inputs(steps,getattr(d,'links',[]),d.tables)
     except DomainError:raise
     except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         raise DomainError('模型未返回可编辑方案，请重试或手动组合操作。') from None
@@ -61,6 +63,7 @@ def fresh(rt,user):
 
 def checked(rt,user,j,key,d=None,bindings=None):
     if d is None:d=c.Directory(rt,fresh(rt,user))
+    access.attach_review(d,j)
     if bindings is None:bindings={}
     def visit(k):
         if k in bindings:return bindings[k]
@@ -162,12 +165,15 @@ def execute(rt,user,j):
                 if any(k not in frames for k in s['deps']):
                     records[key]=dict(status='skipped',error='上游未完成')
                 else:tasks[pool.submit(work,s)]=key
+            active={**records,**{k:dict(status='running') for k in tasks.values()}}
+            j=store.save(c.KIND,jid,dict(j,records=active),j['version'],user['id'],'开始处理步骤')
             for f in as_completed(tasks):
                 k=tasks[f]
                 try:frames[k],records[k]=f.result()
                 except Exception as ex:
                     records[k]=dict(status='failed',error=str(ex) if isinstance(ex,DomainError) else '请核对字段、数据类型和操作参数')
-            j=store.save(c.KIND,jid,dict(j,records=records),j['version'],user['id'],'更新步骤进度')
+                active[k]=records[k]
+                j=store.save(c.KIND,jid,dict(j,records=active),j['version'],user['id'],'更新步骤进度')
     outputs={s['id']:frames[s['id']] for s in j['steps'] if s['deliver'] and s['id'] in frames}
     with c.LOCK:
         for old,(stamp,_) in list(c.CACHE.items()):
@@ -206,18 +212,25 @@ def handle(rt,user,action,b,reply):
         jobs={j['id']:j for j in store.list(c.KIND) if j['owner']==owner}
         return reply(dict(items=[dict(id=k,goal=jobs[k]['goal'],**v) for k,v in saved.items() if k in jobs]))
     if action=='list':
-        return reply(dict(items=[dict(id=j['id'],goal=j['goal'],status=j['status'],at=j['updated_at']) for j in sorted(store.list(c.KIND),key=lambda i:i['updated_at'],reverse=True) if j['owner']==owner]))
+        return reply(dict(items=[dict(id=j['id'],goal=j['goal'],edition=j.get('edition',1),parent=j.get('parent'),status=j['status'],at=j['updated_at']) for j in sorted(store.list(c.KIND),key=lambda i:i['updated_at'],reverse=True) if j['owner']==owner]))
     if action in ('suggest','save'):
         require_action(user,'demand.create')
         d=c.Directory(rt,user)
         if action=='suggest':
             require_action(user,'demand.understand')
+            from api import lung_training
+            if lung_training.matches(b['goal']):
+                return reply(dict(training=lung_training.propose(rt,user,b['goal'],b.get('provider','ollama'),b.get('prior'))))
             return reply(dict(steps=propose(d,b['goal'],b.get('steps',[]),b.get('provider','ollama'))))
         steps=c.normalize(b['steps'])
         bindings=c.bind_all(d,steps)
         resume=b.get('resume')
         if resume and store.require(c.KIND,resume)['owner']!=owner:raise DomainError('无权复用该任务',403)
-        job=dict(owner=owner,resume=resume,goal=b['goal'],steps=steps,bindings=bindings,status='pending',records={})
+        parent=b.get('parent')
+        if b.get('refresh_of'):parent=store.require(c.KIND,b['refresh_of']).get('parent')
+        prior=store.require(c.KIND,parent) if parent else {}
+        if prior and prior['owner']!=owner:raise DomainError('无权引用此版本',403)
+        job=dict(parent=parent,edition=prior.get('edition',1)+1 if prior else 1,owner=owner,resume=resume,goal=b['goal'],steps=steps,bindings=bindings,status='pending',records={},issues=c.input_issues(steps))
         if b.get('refresh_of'):
             old=store.require(c.KIND,b['refresh_of'])
             if old['owner']!=owner:raise DomainError('无权刷新此方案',403)
@@ -225,11 +238,16 @@ def handle(rt,user,action,b,reply):
                 raise DomainError('方案已更新，请重新打开',409)
             if old['goal']!=job['goal'] or old.get('resume')!=resume:
                 raise DomainError('请另存修改后的方案')
-            if old['steps']==steps and old['bindings']==bindings:return reply(old)
+            if old['steps']==steps:
+                access.attach_review(d,old)
+                job['bindings']=bindings=c.bind_all(d,steps)
+                if old['bindings']==bindings:return reply(old)
             return reply(store.save(c.KIND,old['id'],job,old['version'],owner,'重新核对待确认方案权限'))
         return reply(store.save(c.KIND,new_id('FLOW'),job,0,owner,'保存待确认方案'))
     j=store.require(c.KIND,b.get('id',''))
     if j['owner']!=owner:raise DomainError('无权查看此方案',403)
+    if action=='request' and b.get('channel')=='plan':
+        return reply(access.plan_request(rt,user,j,b))
     if action in ('request','grants'):
         return reply(access.request(rt,user,j,b,action,checked))
     if action=='persist':return reply(archive.persist(rt,user,j,c.CACHE,checked))
@@ -239,6 +257,10 @@ def handle(rt,user,action,b,reply):
         return reply(archive.remove(rt.execution.store,owner,j['id']))
     if action=='execute':
         if j['status']!='pending' or j['version']!=b.get('version') or b.get('confirmed') is not True:raise DomainError('请重新确认当前方案',409)
+        issues=c.input_issues(j['steps'])
+        for step in j['steps']:
+            if step['op']=='join' and step['id'] in issues:
+                raise DomainError('关联步骤 '+step['id']+' 无法执行。'+issues[step['id']])
         execute(rt,user,j)
         j=store.require(c.KIND,j['id'])
         if j['status'] in ('done','partial') and any(j['bindings'][s['id']].get('protected') and s['deliver'] and j['records'].get(s['id'],{}).get('status')=='done' for s in j['steps']):
@@ -249,6 +271,11 @@ def handle(rt,user,action,b,reply):
         for k,info in j['bindings'].items():
             if any('discover' not in d.scope.rights(user,x) for x in info['keys']) or 'deny' in d.modes(info['keys']):raise DomainError('方案目录权限已变化',403)
             if info.get('blocked'):continue
+            if info.get('special_plan'):
+                try:checked(rt,user,j,k,d,verified)
+                except DomainError:
+                    info.update(visible=False,download=False,blocked='专项审批已失效，请刷新权限后重新申请。')
+                    j['records'].get(k,{}).pop('rows',None)
             if info.get('protected'):
                 if j['status'] in ('done','partial'):
                     try:checked(rt,user,j,k,d,verified)
@@ -261,7 +288,7 @@ def handle(rt,user,action,b,reply):
             if not info['visible'] or (not any(p.get('masked') for p in info['plans']) and 'view' not in rights and ('summary' not in rights or any(p.get('op')=='dataset' and 'location' not in p for p in info['plans']))):
                 info.update(visible=False,download=False)
                 j['records'].get(k,{}).pop('rows',None)
-        return reply(dict(j,grants=access.mine(store,j),saved=bool(archive.entries(rt.execution.store,owner,j['id']))))
+        return reply(dict(j,issues=c.input_issues(j['steps']),grants=access.mine(store,j),saved=bool(archive.entries(rt.execution.store,owner,j['id']))))
     if action not in ('preview','download'):raise DomainError('未知交付操作')
     key=b.get('key')
     if not any(s['id']==key and s['deliver'] for s in j['steps']):raise DomainError('请选择交付项')

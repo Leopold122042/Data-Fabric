@@ -1,8 +1,8 @@
 import {mountSuggestions} from './recommendations.js?v=0.2.1';
 import {insightHTML} from './insight.js?v=135';
-import {arrangeTools} from './processing.js?v=0.2.5';
-import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=6';
-import {research} from '/static/portal/research.js?v=137';
+import {arrangeTools} from './processing.js?v=inline1';
+import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=8';
+import {research} from '/static/portal/research.js?v=inline1';
 import {accessDialog,overview} from '/static/portal/data-access.js?v=6';
 import {ready,currentAccess,allowed,readable,role,headers,bindRole} from '/static/shared/access.js?v=0.1.45';
 import {mountTemplateOptions} from '/static/portal/template-options.js?v=0.1.97';
@@ -382,8 +382,10 @@ function ask(initial='',initialService='',datasetDraft={}){
  document.querySelectorAll('.example').forEach(el=>el.onclick=()=>{editor.close();question.value=el.textContent;clearServiceValidation();question.focus();});
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
  const savedFlow=new URLSearchParams(location.search).get('workflow');
- if(savedFlow)import('./composer.js?v=10').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
- $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=10');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
+ const taskId=new URLSearchParams(location.search).get('training')
+ if(taskId)import('./composer.js?v=14').then(m=>m.openFlow('','',false,'ollama',taskId)).catch(e=>toast(e.message,true))
+ if(savedFlow&&!taskId)import('./composer.js?v=14').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
+ $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=14');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
@@ -406,7 +408,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   task($('#ask-submit'),async()=>{
    $('#ask-error').innerHTML=loading('正在理解问题并安排步骤…');
    try{
-    const m=await import('./composer.js?v=10');
+    const m=await import('./composer.js?v=14');
     if(generation!==routeGeneration)return;
     const extra=[candidate?.name,currentTool()?.name,skill?.name,
       useFullResult()?'交付完整数据集':'',
@@ -765,7 +767,7 @@ function renderFlow(){
   button('edit-query-plan',async()=>{
    const dialog=$('#query-revision-dialog'),gen=routeGeneration;
    const [model,{openQueryRevision}]=await Promise.all([
-    queryAction(f.id,'revision'),import('/static/portal/query-revision.js?v=0.2.5'),
+    queryAction(f.id,'revision'),import('/static/portal/query-revision.js?v=inline1'),
    ]);
    if(!dialog.isConnected||gen!==routeGeneration)return;
    openQueryRevision({dialog,model,esc,submit:async payload=>{
@@ -863,7 +865,7 @@ function renderFlow(){
   const authorization=f.authorization_request;
   if(retrying&&f.request_text){
    host.innerHTML=errorBox(f.query_error||'上次查询未完成')+'<button class="button primary" id="compose-again">用原需求重新规划</button>';
-   button('compose-again',async()=>{const m=await import('./composer.js?v=10');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
+   button('compose-again',async()=>{const m=await import('./composer.js?v=14');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
    return;
   }
   if(retrying&&f.candidate_query){
@@ -1225,11 +1227,11 @@ function renderResult(){
   if(view.overview||(!view.is_aggregate&&view.grading?.level>=3)){
    const source={flow:currentFlowId,delivery:currentDeliveryId};
    if(view.overview)return research({api,esc,analysis:true,source});
-   const {sandbox}=await import('./sandbox.js?v=0.2.3');
+   const {sandbox}=await import('./sandbox.js?v=inline1');
    return sandbox({api,esc,source:{...source,product:options.product||''},delivery:view,goal:options.goal,cleaning:options.cleaning,
     analyze:()=>research({api,esc,analysis:true,source}),save:saveAnalysis});
   }
-  const {workspace}=await import('./processing.js?v=0.2.5');
+  const {workspace}=await import('./processing.js?v=inline1');
   let provider=activeFlow.ai_provider;
   try{provider=provider||localStorage.getItem('mf.ai.provider')||undefined;}catch{}
   await workspace((action,body)=>queryAction(currentFlowId,'analysis/'+action,{...body,delivery_id:currentDeliveryId}),esc,provider,view.can_download===true,activeFlow,options);
@@ -1245,7 +1247,7 @@ function renderResult(){
   overview({host:$('#results'),delivery,flow,api,esc,research,analyze,save:saveAnalysis,resume,revise:reviseResult});
   $("#results").insertAdjacentHTML("afterbegin",providerNotice());
   const line=document.createElement('button');line.className='button small';line.textContent='产品血缘';
-  line.onclick=()=>import('./processing.js?v=0.2.5').then(m=>m.showLineage(view));
+  line.onclick=()=>import('./processing.js?v=inline1').then(m=>m.showLineage(view));
   $("#results").prepend(line);
   if(replay)offerReplay({api,host:$('#results'),source:{flow:currentFlowId,delivery:currentDeliveryId},key:replay,view});
   return;
@@ -1509,7 +1511,7 @@ function renderResult(){
  button('export-skill-html',()=>downloadResultFile(currentFlowId,currentDeliveryId,null,'html'));
  const legacyCleaning=async()=>{
   const dialog=$('#result-cleaning-dialog');
-  const {openResultCleaning}=await import('/static/portal/result-cleaning.js?v=0.1.108');
+  const {openResultCleaning}=await import('/static/portal/result-cleaning.js?v=inline-0.1.108');
   if(!dialog?.isConnected||dialog.open)return;
   await openResultCleaning({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
    esc,label:resultLabel,date,
@@ -1534,7 +1536,7 @@ function renderResult(){
  };
  const openQuality=async(mode,context={})=>{
   const dialog=$('#dataset-quality-dialog');
-  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=138');
+  const {openDatasetQuality}=await import('/static/portal/dataset-quality.js?v=inline1');
   if(!dialog?.isConnected||dialog.open)return;
   await openDatasetQuality({dialog,deliveryId:currentDeliveryId,request:(path,body)=>queryAction(currentFlowId,path,body),
    esc,date,mode,context,build:buildQuality,legacy:delivery.can_clean===true?legacyCleaning:null,
@@ -1781,7 +1783,6 @@ async function renderRoute(askDraft){
   if(params.get('analysis')==='1'){
    const url=new URL(location.href);url.searchParams.delete('analysis');
    history.replaceState(null,'',url);
-   analysisSpace({api,esc,research});
   }
   if(params.has('ticket')){
    const t=await api('/api/portal/data-access/scan',{id:params.get('ticket')});
@@ -1819,6 +1820,7 @@ async function renderRoute(askDraft){
      skill,skillTrial});
   }
   else if (route === 'query') await professional(gen);
+  if(params.get('analysis')==='1'&&gen===routeGeneration)analysisSpace({api,esc,research});
  } catch (error) {
   if (gen !== routeGeneration) return;
   const candidateContext=params.has('candidate')||askDraft?.candidate;

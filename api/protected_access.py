@@ -107,9 +107,13 @@ def decide(rt, admin, body):
         if status == "已批准":
             job = store.require("editable_workflow", r["job"])
             user = rt.account_store.account(r["owner"])
-            if not user or job["version"] != r["revision"]:
+            if not user or (r['channel']!='plan' and job["version"] != r["revision"]):
                 raise DomainError("账户或任务已变化", 409)
-            eligible(rt, user, checked(rt, user, job, r["key"]), r["channel"])
+            if r['channel']=='plan':
+                scope=plan_scope(rt,user,job,r['key'])
+                if scope!=r['scope']:raise DomainError('方案或字段已变化，请重新申请',409)
+            else:
+                eligible(rt, user, checked(rt, user, job, r["key"]), r["channel"])
             r["expires"] = min(
                 r["expires"],
                 (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
@@ -117,7 +121,7 @@ def decide(rt, admin, body):
         return store.save(
             KIND,
             r["id"],
-            dict(r, status=status),
+            dict(r, status=status,reply=str(body.get("message") or r.get("reply",""))[:300]),
             body.get("version"),
             admin["id"],
             "沙箱专项" + status,
@@ -146,3 +150,60 @@ def authorize(rt, user, job, key, channel, binding, audit=False):
                     )
                 return
     raise DomainError("此结果仅可继续加工，查看与下载需要分别申请。", 403)
+
+
+def plan_stamp(job, binding):
+    import hashlib, json
+    payload=[job['goal'],job['steps'],job.get('resume'),sorted(binding['keys']),
+             binding['versions'],binding['sources'],binding['policies'],binding['terms']]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def attach_review(directory, job):
+    allowed={item['stamp'] for r in mine(directory.scope.store,job)
+             if r['channel']=='plan' and r['status']=='已批准'
+             for item in r['scope'].values()}
+    directory.special_review=lambda step,b: plan_stamp(job,b) in allowed
+
+
+def plan_scope(rt,user,job,key):
+    from execution import composer as c
+    if job['status']!='pending':
+        raise DomainError('请从待确认方案申请专项使用',409)
+    d=c.Directory(rt,user)
+    scope={}
+    selected={s['id'] for s in job['steps'] if key=='*' or s['id']==key}
+    for s in reversed(job['steps']):
+        if s['id'] in selected:selected.update(s['deps'])
+    def collect(step,b):
+        if step['id'] in selected:
+            scope[step['id']]=dict(stamp=plan_stamp(job,b),sources=list(b['sources']),
+                                   fields=[d.objects[k]['table']+'.'+d.objects[k]['name'] for k in b['keys']])
+        return True
+    d.special_review=collect
+    c.bind_all(d,job['steps'])
+    if not scope:raise DomainError('当前步骤没有可申请的专项组合，请刷新权限。',409)
+    return scope
+
+
+def plan_request(rt,user,job,body):
+    key=body.get('key','*')
+    purpose=body.get('purpose')
+    if not isinstance(purpose,str) or not 1<=len(purpose.strip())<=300:
+        raise DomainError('请填写专项用途，最多 300 字')
+    store=rt.management.store
+    with store.atomic():
+        current=store.require('editable_workflow',job['id'])
+        if current['version']!=body.get('version') or current['owner']!=user['id']:
+            raise DomainError('方案已变化，请刷新后申请',409)
+        scope=plan_scope(rt,user,current,key)
+        for r in mine(store,current):
+            if r['channel']=='plan' and r['status'] in ('待审批','已批准') and r['scope']==scope:
+                return r
+        data=dict(job=current['id'],revision=current['version'],owner=user['id'],key=key,
+                  channel='plan',scope=scope,operation='方案专项使用 · '+current['goal'],
+                  sources=sorted({v for item in scope.values() for v in item['sources']}),
+                  fields=sorted({v for item in scope.values() for v in item['fields']}),
+                  purpose=purpose.strip(),status='待审批',
+                  expires=(datetime.now(timezone.utc)+timedelta(days=7)).isoformat())
+        return store.save(KIND,new_id('SBR'),data,0,user['id'],'方案专项申请')

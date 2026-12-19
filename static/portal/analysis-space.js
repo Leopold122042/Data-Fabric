@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 const time=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
 const call=(api,action,body={})=>api('/api/portal/my-analysis/'+action,body);
 
@@ -19,7 +20,7 @@ export function analysisSpace({api,esc,research}){
  <p>打开历史版本会复核当前权限。重新取数需确认查询条件。</p>
  <div data-saved-flows></div><div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
  <button class="button small" data-joint>跨机构联合计算</button></div></section><p role="alert"></p>`;
- document.body.append(d);d.showModal();
+ document.body.append(d);inline(d);
  const get=s=>d.querySelector(s), area=get('[data-items]'),note=get('[role=alert]');
  let tab='all',items=[],timer,busy=false;
  d.onclose=()=>{clearTimeout(timer);d.remove()};
@@ -32,7 +33,7 @@ export function analysisSpace({api,esc,research}){
   const {removed}=await import('/static/shared/history.js');
   const hidden=await removed();
   items=(await call(api,'list')).items.filter(t=>!hidden.has('analysis:'+t.delivery));
-  const {savedResults}=await import('./composer.js?v=10');
+  const {savedResults}=await import('./composer.js?v=14');
   await savedResults(get('[data-saved-flows]'));
   draw();
   if(d.open&&items.some(running))timer=setTimeout(()=>safe(refresh),8000);

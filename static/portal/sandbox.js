@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 import {insightHTML} from './insight.js?v=135';
 export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,cleaning,goal,onChange}){
  const dialog=document.createElement('dialog');
@@ -8,7 +9,7 @@ export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,c
  dialog.querySelector('button').onclick=()=>dialog.close();
  dialog.querySelector('[data-save]').onclick=()=>task(async()=>{await save()});
  dialog.querySelector('[data-analysis]').onclick=()=>{dialog.close();analyze()};
- dialog.showModal();
+ inline(dialog);
  const main=dialog.querySelector('section'),alert=dialog.querySelector('[role=alert]');
  const get=s=>main.querySelector(s);
  const key='mf-sandbox:'+source.delivery+':'+(source.product||'');
@@ -49,7 +50,7 @@ export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,c
   if(delivery?.grading?.lineage){
    const lineage=document.createElement('button');lineage.className='button small';lineage.textContent='产品血缘';
    lineage.onclick=async()=>{
-    const {showLineage}=await import('./processing.js?v=0.2.5');
+    const {showLineage}=await import('./processing.js?v=inline1');
     const steps=[],seen=new Set();
     let v=r.versions.find(x=>x.id===parent);
     while(v&&!seen.has(v.id)){seen.add(v.id);steps.unshift(v.label);v=r.versions.find(x=>x.id===v.parent)}

@@ -1,5 +1,6 @@
+import {inline} from './inline.js';
 import {insightHTML} from './insight.js?v=135';
-import {openAnalysis} from './analysis.js?v=134';
+import {openAnalysis} from './analysis.js?v=inline1';
 
 function sheet(title){
  const el=document.createElement('dialog');
@@ -9,7 +10,7 @@ function sheet(title){
  el.querySelector('button').onclick=()=>el.close();
  document.body.append(el);
  el.onclose=()=>el.remove();
- el.showModal();
+ inline(el);
  return el;
 }
 function add(host,label,fn,primary=false){
@@ -213,7 +214,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   if(ctx.full)add(body,'重新核对并查询完整结果',()=>{dialog.close();ctx.full()});
   const revise=document.getElementById('edit-query-plan');
   if(revise)add(body,'调整条件或补充字段后重新取数',()=>{dialog.close();revise.click()});
-  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=6');await openProducts(flow.request_text||'','products','')});
+  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=7');await openProducts(flow.request_text||'','products','')});
   add(body,'源端计算 · 新任务',async()=>{dialog.close();const {launch}=await import('/static/shared/resident.js?v=1');launch(false,flow.request_text||'')});
  });
  async function restore(){
@@ -464,7 +465,7 @@ export function showLineage(delivery,activity={}){
  if(delivery.expires_at)put(root,'small','有效至 '+new Date(delivery.expires_at).toLocaleString('zh-CN'));
 }
 
-function lineageMap(root,info,activity,grid){
+export function lineageMap(root,info,activity,grid){
  const nodes=[],edges=[],ns='http://www.w3.org/2000/svg';
  const wrap=document.createElement('div'),toolbar=document.createElement('div');
  wrap.className='lineage-map';toolbar.className='analysis-actions';
@@ -476,11 +477,19 @@ function lineageMap(root,info,activity,grid){
   for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
   parent.append(el);return el;
  };
- const height=Math.max(170,info.tables.length*84+30);
+ const levels=new Map(),counts=new Map(),positions=new Map()
+ for(const row of info.nodes||[]){
+  const level=Math.max(0,...row.parents.map(id=>(levels.get(id)??-1)+1))
+  levels.set(row.id,level);counts.set(level,(counts.get(level)||0)+1)
+ }
+ const height=Math.max(185,...[...counts.values(),info.tables.length].map(n=>n*86+36));
  const vertex=(name,caption,x,y,parents=[],detail=null)=>{
   const group=make('g',{transform:'translate('+x+' '+y+')',tabindex:0,role:'button'});
-  const node={x,y,group,name};nodes.push(node);
-  make('rect',{width:174,height:64,rx:12,fill:parents.length?'#edebff':'#e4f5f2',stroke:'#c2cdde'},group);
+  const node={x,y,group,name,detail};nodes.push(node);
+  const colors={running:['#e7f2ff','#5599db'],done:['#def3ed','#69afa2'],failed:['#ffe9e6','#dc7062'],partial:['#fff2d8','#dda348'],skipped:['#eff1f4','#bdc6ce']}
+  const palette=colors[detail?.state]
+  if(palette)group.dataset.state=detail.state;
+  make('rect',{width:174,height:64,rx:12,fill:palette?.[0]||(parents.length?'#edebff':'#e4f5f2'),stroke:palette?.[1]||'#c2cdde'},group);
   for(const [n,t] of [name,caption].entries()){
    make('text',{x:12,y:n?45:24,'font-size':n?12:14,fill:n?'#52607b':'#1d2641'},group).textContent=t.length>12?t.slice(0,11)+'…':t;
   }
@@ -503,15 +512,29 @@ function lineageMap(root,info,activity,grid){
   };
   group.onpointercancel=()=>drag=null;
   function focus(){
-   if(detail)detail.open=true;
+   if(info.pick)info.pick(detail)
+   else if(detail)detail.open=true;
+   const downstream=new Set([node])
+   for(const edge of edges)if(downstream.has(edge.parent))downstream.add(edge.node)
    const seen=new Set([node]);
    for(const edge of [...edges].reverse())if(seen.has(edge.node))seen.add(edge.parent);
-   for(const n of nodes)n.group.style.opacity=seen.has(n)?1:.38;
-   for(const edge of edges)edge.line.setAttribute('stroke',seen.has(edge.node)?'#6756ce':'#ced5e2');
+   for(const n of nodes)n.group.style.opacity=seen.has(n)||downstream.has(n)?1:.25;
+   for(const edge of edges)edge.line.setAttribute('stroke',seen.has(edge.node)||downstream.has(edge.parent)?'#6756ce':'#ced5e2');
   }
   group.onkeydown=e=>{if(e.key==='Enter')focus()};
   return node;
  };
+ let width
+ if(info.nodes){
+  const lookup=new Map()
+  for(const n of info.nodes){
+   const col=levels.get(n.id),rank=positions.get(col)||0
+   positions.set(col,rank+1)
+   const y=(height-counts.get(col)*86)/2+rank*86+11
+   lookup.set(n.id,vertex(n.name,n.caption||'',18+col*222,y,n.parents.map(k=>lookup.get(k)),n))
+  }
+  width=210+Math.max(0,...levels.values())*222
+ }else{
  const inputs=info.tables.map((t,i)=>vertex(String(t.source),String(t.table),16,18+i*84,[],grid.children[i]));
  const base=vertex('原始查询','V0 · '+(info.steps||[]).length+' 个执行节点',240,height/2-32,inputs);
  let prev=base;
@@ -525,7 +548,10 @@ function lineageMap(root,info,activity,grid){
   prev=vertex('步骤 '+(i+1)+' · '+step.op,step.fields?.join('、')||'整表',prev.x+220,prev.y,parents);
   frames.push(prev);
  }
- const width=prev.x+200;let zoom=1;
+ width=prev.x+200
+ }
+ let zoom=1;
+ if(info.nodes)add(toolbar,'全屏',()=>document.fullscreenElement?document.exitFullscreen():root.requestFullscreen());
  svg.setAttribute('viewBox','0 0 '+width+' '+height);
  function draw(){
   svg.setAttribute('width',width*zoom);svg.setAttribute('height',height*zoom);
@@ -537,6 +563,7 @@ function lineageMap(root,info,activity,grid){
  for(const [name,delta] of [['缩小',-.15],['放大',.15],['显示全部',0]])add(toolbar,name,()=>{
   zoom=delta?Math.min(2,Math.max(.4,zoom+delta)):Math.min(1,wrap.clientWidth/width);
   for(const n of nodes)n.group.style.opacity=1;
+  for(const edge of edges)edge.line.setAttribute('stroke','#9a9aca');
   draw();
  });
  draw();

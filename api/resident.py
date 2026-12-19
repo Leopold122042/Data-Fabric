@@ -166,7 +166,7 @@ def router(runtime,identity):
                 store.save(POLICY,key,dict(mode=mode,source=resources[key]['source'],**configure(body,resources[key],resources)),body.get('version'),who['id'],'修改出库限制')
             resources=catalog(runtime,who,True)
         audit=[dict(id=j['id'],owner=j['owner'],status=j['status'],plan=j['plan'],at=j['updated_at']) for j in store.list(JOB)]
-        return reply(dict(requests=protected_access.queue(store),resources=resources,modes=MODES,audit=sorted(audit,key=lambda j:j['at'],reverse=True)[:50]))
+        return reply(dict(requests=[r for r in protected_access.queue(store) if r["channel"]!="plan"],resources=resources,modes=MODES,audit=sorted(audit,key=lambda j:j['at'],reverse=True)[:50]))
 
     @routes.post('/api/portal/resident/{action}')
     def handle(action:str,request:Request,body:dict):

@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 const operators = {
  '=':'等于', '!=':'不等于', '>':'大于 / 晚于', '>=':'不少于 / 不早于',
  '<':'小于 / 早于', '<=':'不超过 / 不晚于', in:'属于集合', between:'介于（含边界）', prefix:'开头为',
@@ -254,5 +255,5 @@ export function openQueryRevision({dialog,model,esc,submit}) {
    button.disabled=false;
   }
  };
- dialog.showModal();
+ inline(dialog);
 }

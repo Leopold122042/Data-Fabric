@@ -1,0 +1,46 @@
+﻿dialog.in-page-work[open]{position:relative!important;inset:auto!important;display:block;width:100%!important;max-width:none!important;height:auto!important;max-height:none!important;overflow:visible!important;box-sizing:border-box;margin:22px 0!important;background:transparent!important;padding:0!important;border:0!important;box-shadow:none!important;scroll-margin-top:80px;z-index:auto!important}
+.in-page-work>section,.in-page-work>.content{max-height:none!important;min-width:0;overflow:visible}
+.in-page-work>header,.in-page-work>.fr:first-of-type{padding:14px 0;border-bottom:1px solid #d7e6e2;margin-bottom:15px}
+.flow-visual{background:white;color:#183b39;border:1px solid #d8e5e2;border-radius:16px;padding:18px;margin:16px 0;min-width:0;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.flow-visual:fullscreen{overflow:auto;padding:32px}
+.flow-visual .lineage-map{background:radial-gradient(#dce7e7 .9px,transparent 1px) 0 0/18px 18px,#f7faf9;border-radius:12px;overflow:auto;max-height:480px;min-width:0;touch-action:pan-x pan-y}
+.flow-visual:fullscreen .lineage-map{max-height:75vh}
+.flow-visual .lineage-map svg{display:block;max-width:unset;user-select:none}
+.flow-visual svg g{cursor:pointer;touch-action:none}
+.flow-visual svg g:hover rect,.flow-visual svg g:focus rect{stroke:#0a867a;stroke-width:2}
+.flow-visual svg g[data-state=running] rect{animation:working 1.5s infinite alternate}
+@keyframes working{to{stroke-width:3;stroke:#2572bb}}
+.flow-tabs,.flow-visual .analysis-actions,.flow-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}
+.flow-tabs button,.flow-visual .analysis-actions button{padding:7px 12px;border-radius:8px;font:inherit;border:1px solid #dae5e4;color:#355a57;background:white;cursor:pointer}
+.flow-tabs button[aria-pressed=true],.flow-tabs button:hover{background:#e1f2ef;border-color:#addbd4;color:#065d54}
+.flow-visual .flow-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,24%);gap:16px}
+.flow-layout aside{border-left:1px solid #dce8e4;padding:6px 14px;max-height:440px;overflow:auto}
+.flow-layout aside p{color:#50696a;white-space:pre-line}
+.flow-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:10px;margin:14px 0}
+.flow-kpis div{border:1px solid #dbe7e4;padding:12px 16px;background:#f7faf9;border-radius:12px}
+.flow-kpis b{font-size:23px;display:block;font-variant-numeric:tabular-nums}
+.flow-bar{display:grid;grid-template-columns:minmax(85px,23%) 1fr minmax(50px,auto);align-items:center;gap:12px;margin:10px 0}
+.flow-bar span{height:12px;border-radius:5px;background:#e6efed;overflow:hidden}
+.flow-bar i{display:block;height:100%;background:#228477}
+.flow-visual progress{width:100%;accent-color:#12786e}
+.fc [hidden],.flow-visual [hidden]{display:none!important}
+.fc .flow-edit{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,37%);gap:14px;align-items:start}
+.fc .flow-edit>article{min-width:0;max-height:620px;overflow:auto}
+.fc .flow-edit .flow-layout{display:block}
+.fc .flow-edit .flow-layout aside{border:none;max-height:130px}
+.fc .flow-edit input,.fc .flow-edit select{max-width:100%}
+@media(max-width:940px){.flow-visual .flow-layout,.fc .flow-edit{display:block}.flow-layout aside{border:none;max-height:190px}.flow-visual{padding:10px}}
+@media(prefers-reduced-motion:reduce){.flow-visual svg g[data-state=running] rect{animation:none}}
+
+.qj-ask #main:has(.fc.in-page-work[open]) .ask-workspace{display:block;margin-top:20px}
+.qj-ask #main:has(.fc.in-page-work[open]) .examples{display:none}
+.qj-ask #main:has(.fc.in-page-work[open]) #question{min-height:60px;height:78px}
+.qj-ask #main:has(.fc.in-page-work[open]) .ask-question-label{font-size:0}
+.qj-ask #main:has(.fc.in-page-work[open]) .ask-question-label::before{content:'继续调整当前方案';font-size:16px}
+.fc table{border-collapse:collapse;width:100%;text-align:left}
+.fc :is(td,th){padding:8px;border-bottom:1px solid #d8e6e3}
+.fc .flow-bar small{overflow-wrap:anywhere}
+.fc [data-preview] table button{white-space:nowrap}
+.flow-visual .flow-layout>div{min-width:0}
+.flow-visual .lineage-map svg{max-height:none;}
+

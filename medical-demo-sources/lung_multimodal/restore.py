@@ -125,7 +125,7 @@ if __name__ == "__main__":
         parser.error("找不到管理库，请指定 --control")
     cfg = json.loads(
         (args.control / "directory-jobs" / args.source_id / "config").read_text(
-            encoding="utf-8"
+            encoding=None
         )
     )
     if (

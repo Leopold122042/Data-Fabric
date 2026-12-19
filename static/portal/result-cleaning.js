@@ -1,3 +1,4 @@
+import {inline} from './inline.js';
 /** Configure, preview and confirm cleaning against one authorized delivery. */
 const operations = {
   missing_report:'检查缺失', flag_outliers:'标记范围外数值', trim:'去除首尾空白',
@@ -193,5 +194,5 @@ export async function openResultCleaning({dialog, deliveryId, request, esc, labe
     changed(false);
     renderRules();
   };
-  dialog.showModal();
+  inline(dialog);
 }
