@@ -71,6 +71,9 @@ def inventory(runtime, principal):
             scanned_at=progress['last_success_at']
             if can_manage:
                 imaging=progress
+        elif record.get('directory_job'):
+            kind = 'local'
+            detail = '目录来源 · 在目录任务中查看文件清单、异常和版本'
         elif record.get('managed_connector'):
             kind = record['managed_connector']
             state = store.get('connector_scan', source_id) or {}
@@ -322,6 +325,51 @@ def create_router(runtime, identity):
             raise DomainError('请以 JSON 提交接入配置', 415)
         return await _json(request)
 
+    from management.catalog import directory_jobs as directories
+
+    @router.get('/directories')
+    def directory_list(request: Request):
+        connector_writer(request)
+        return {'items': directories.jobs(catalog)}
+
+    @router.get('/directories/{sid}/files')
+    def directory_files(sid: str, request: Request, offset: int = Query(0, ge=0), issues: bool = False):
+        connector_writer(request)
+        return directories.manifest(catalog, sid, offset, issues)
+
+    @router.post('/directories')
+    async def directory_create(request: Request):
+        actor = connector_writer(request)
+        return directories.create(catalog, await connector_body(request), actor)
+
+    @router.post('/directories/{sid}/batch')
+    async def directory_batch(sid: str, request: Request):
+        connector_writer(request)
+        if request.headers.get('content-type') != 'application/octet-stream':
+            raise DomainError('请使用二进制文件批次', 415)
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 129 * 1024**2:
+                raise DomainError('上传批次过大', 413)
+        size = int.from_bytes(data[:4], 'big')
+        try:
+            meta = json.loads(data[4:4+size])
+            if not isinstance(meta, list) or any(not isinstance(r, list) or len(r)!=2 or
+                   type(r[1])!=int or r[1]<0 for r in meta):
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            raise DomainError('批次文件清单无效') from None
+        return await run_in_threadpool(directories.upload, catalog, sid, meta, memoryview(data)[4+size:])
+
+    @router.post('/directories/{sid}/{operation}')
+    async def directory_operation(sid: str, operation: str, request: Request):
+        actor = connector_writer(request)
+        body = await connector_body(request)
+        if operation == 'scan' and 'expected' in body:
+            directories.complete_upload(catalog, sid, body['expected'])
+        return await run_in_threadpool(directories.action, catalog, sid, operation, actor)
+
     @router.get('/connectors')
     def connector_options(request: Request):
         connector_writer(request)
@@ -393,6 +441,9 @@ def create_router(runtime, identity):
 
     def scan_source(source_id, actor):
         source = source_exists(source_id)
+        if source.get('directory_job'):
+            directories.action(catalog, source_id, 'scan', actor)
+            return {'state':'queued'}
         if source.get('origin'):
             result = catalog.connected.refresh_public(source_id, actor)
             return {'state': 'review' if result.get('pending') else 'ready'}

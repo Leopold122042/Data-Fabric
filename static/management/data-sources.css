@@ -292,3 +292,21 @@
 }
 
 .sources-heading-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px}
+
+#directoryJobs:empty {display:none}
+.source-directory {
+  min-width:0;
+  margin:12px 0;
+  padding:18px 22px;
+  background:#fff;
+  border:1px solid #dce4ec;
+  border-radius:12px;
+  overflow-wrap:anywhere;
+}
+.source-directory summary {cursor:pointer;font-weight:600;line-height:1.7}
+.source-directory label {display:block;margin:12px 0}
+.source-directory input[type=checkbox] {width:auto;min-height:0;margin-right:8px}
+.source-directory :is(input:not([type=checkbox]),select) {box-sizing:border-box;max-width:100%;width:100%;padding:9px}
+.source-directory details {margin:12px 0;max-height:45vh;overflow:auto}
+.source-directory button {margin:10px 10px 0 0}
+.source-directory small {color:#50657b}

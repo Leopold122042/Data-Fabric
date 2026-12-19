@@ -281,6 +281,9 @@ class Catalog:
         for sid,adapter in adapters.items():
             if self.source_removed(sid):
                 continue
+            if sid in registered and (self.store.get('source',sid) or {}).get('directory_job'):
+                # Directory jobs already commit the file manifest and schema together.
+                continue
             try:
                 snapshot = (engine.source_snapshot(sid) if sid not in registered and hasattr(engine, 'source_snapshot')
                             else adapter.snapshot())

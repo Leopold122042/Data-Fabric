@@ -511,6 +511,8 @@ class ConnectedSources:
         self.worker.start()
 
     def refresh_due(self):
+        from management.catalog.directory_jobs import due
+        due(self.catalog)
         for registration in self.store.list('source'):
             if self.stop.is_set():
                 break

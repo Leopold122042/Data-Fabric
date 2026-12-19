@@ -461,6 +461,11 @@ class Queries:
                         connected.credentials(sid)
                         if (self.management.store.get('connector_scan',sid) or {}).get('status') != 'ready':
                             raise DomainError('来源快照最近一次扫描未完成，请在数据源管理刷新后重试',503)
+                if registration and registration.get('directory_job') and fresh:
+                    from management.catalog.directory_jobs import fresh as refresh_directory
+                    if sid not in refreshed:
+                        refreshed[sid]=refresh_directory(self.management.catalog,registration)
+                    registration=refreshed[sid]
                 if registration and registration.get('origin') and fresh:
                     from management.catalog.source_uploads import refresh_public_query
 

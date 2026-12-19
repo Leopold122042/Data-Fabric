@@ -649,6 +649,7 @@ async function reloadInventory({keepMessage = false} = {}) {
     const next = await request();
     if (generation !== inventoryRequest) return;
     inventory = next;
+    if (inventory.can_manage_imaging) refreshDirectories();
     let completed = false;
     for (const item of inventory.items || []) {
       const phase = item.imaging?.phase;
@@ -796,6 +797,7 @@ function connectionView() {
   const view = element('div');
   const kind = element('select');
   const options = [['cloud', '云盘（WebDAV）'], ['github', 'GitHub 文件']];
+  if (inventory.can_manage_imaging) options.push(['githubDir','GitHub 仓库或目录'],['cloudDir','云盘目录扫描'],['remoteDir','SFTP 或对象存储目录']);
   if (inventory.can_manage_imaging) options.unshift(['connector', '数据库、对象存储、SFTP 或 API']);
   for (const [value, label] of options) {
     const option = element('option', label);
@@ -812,6 +814,7 @@ function connectionView() {
   view.append(labeledInput('外部来源类型', kind));
   if (draft.method === 'connector') view.append(connectorConnection());
   else if (draft.method === 'cloud') view.append(cloudConnection());
+  else if (draft.method.endsWith('Dir')) view.append(directoryForm(draft.method.slice(0,-3)));
   else view.append(fileConnection());
   return view;
 }
@@ -824,7 +827,9 @@ function fileConnection() {
   if (!github && inventory.can_upload) {
     const choices = element('fieldset', '', 'source-methods');
     choices.append(element('legend', '文件位置'));
-    for (const [value, title] of [['upload', '上传文件'], ['server', '服务器已有文件']]) {
+    const locations = [['upload','上传文件'],['server','服务器已有文件']];
+    if (inventory.can_manage_imaging) locations.push(['uploadDir','上传文件夹'],['batchDir','多文件'],['serverDir','服务器目录']);
+    for (const [value, title] of locations) {
       const option = element('input');
       option.type = 'radio';
       option.name = 'file-method';
@@ -839,6 +844,11 @@ function fileConnection() {
       choices.append(label);
     }
     form.append(choices);
+  }
+  if (method.endsWith('Dir')) {
+    form.onsubmit=e=>e.preventDefault();
+    form.append(directoryForm(method.slice(0,-3)));
+    return form;
   }
   if (method === 'upload') {
     if (!draft.picker) {
@@ -1261,3 +1271,162 @@ async function initialize() {
 }
 
 initialize();
+
+let directoryTimer;
+async function sendFiles(id,files,status) {
+  let i=0;
+  while (i<files.length) {
+    const chunk=[];
+    let bytes=0;
+    while (i<files.length && chunk.length<200 && (!chunk.length || bytes+files[i].size<8*1024**2)) {
+      const f=files[i++];
+      bytes+=f.size;
+      chunk.push(f);
+    }
+    const meta=new TextEncoder().encode(JSON.stringify(chunk.map(f=>[
+      f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name,f.size
+    ])));
+    const header=new DataView(new ArrayBuffer(4));
+    header.setUint32(0,meta.length);
+    await request('/directories/'+id+'/batch',{method:'POST',
+      body:new Blob([header,meta,...chunk],{type:'application/octet-stream'})});
+    status.textContent='已上传 '+i+' / '+files.length+'，请保持页面打开';
+  }
+}
+
+function directoryForm(kind) {
+  const box=element('div','', 'source-directory');
+  const upload=['upload','batch'].includes(kind);
+  const cfg={kind:upload?'upload':kind,minutes:0};
+  const add=(key,title,placeholder='',type='text',parent=box)=>{
+    const input=makeInput(type,'',value=>{cfg[key]=value;});
+    input.required=false;
+    input.placeholder=placeholder;
+    parent.append(labeledInput(title,input));
+    return input;
+  };
+  const name=add('name','数据源名称','输入便于识别的名称');
+  let picker;
+  if (upload) {
+    picker=element('input');
+    picker.type='file';
+    picker.multiple=true;
+    if (kind==='upload') picker.setAttribute('webkitdirectory','');
+    picker.onchange=()=>{
+      if (!name.value && picker.files.length) name.value=picker.files[0].webkitRelativePath?.split('/')[0]||'批量文件';
+    };
+    box.append(labeledInput(kind==='upload'?'选择整个文件夹':'选择多个文件',picker,'保留相对路径。上传后使用本次文件副本。'));
+  } else {
+    if (kind==='remote') {
+      const select=element('select');
+      box.append(labeledInput('已配置的 SFTP 或 S3 端点',select));
+      request('/connectors').then(({items})=>{
+        for (const item of items.filter(x=>['s3','sftp'].includes(x.kind))) select.add(new Option(item.name,item.id));
+        select.onchange=()=>{cfg.endpoint=select.value;};
+        select.onchange();
+        if (!select.length) select.add(new Option('请先配置 SFTP 或 S3 接入端点',''));
+      }).catch(e=>setMessage('sourceDialogError',e.message,true));
+      add('database','存储桶（仅 S3）');
+    }
+    add('path',kind==='github'?'仓库或目录链接':'相对目录',kind==='github'?'https://github.com/组织/仓库/tree/main/目录':kind==='server'?'数据根目录下的子目录，例如 imports/project':'留空扫描授权根目录');
+    if (kind==='github') add('ref','分支、标签或提交号（可选）','默认使用链接中的版本');
+    if (['cloud','remote'].includes(kind)) {
+      add('username','用户名或访问标识');
+      add('secret','密码或访问密钥','','password');
+    }
+    const cycle=element('select');
+    for (const [n,label] of [[0,'手动检查'],[15,'每 15 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']]) cycle.add(new Option(label,n));
+    cycle.onchange=()=>{cfg.minutes=Number(cycle.value);};
+    box.append(labeledInput('发布后检查更新',cycle));
+  }
+  const extra=element('details');
+  extra.append(element('summary','扫描范围与文件规则'));
+  for (const [key,title] of [['recursive','包含子目录'],['archives','展开 ZIP 和 TAR（最多两层）'],['merge','合并同目录同结构的 CSV / TSV 分片（如 sales_part01），请确保口径、单位一致']]) {
+    const input=element('input');
+    input.type='checkbox';
+    input.checked=cfg[key]=key==='recursive';
+    input.onchange=()=>{cfg[key]=input.checked;};
+    const label=element('label');
+    label.append(input,document.createTextNode(title));
+    extra.append(label);
+  }
+  add('include','只包含（可选）','例如 *.csv,*.xlsx','text',extra);
+  add('exclude','排除（可选）','例如 tmp/*,*.bak','text',extra);
+  box.append(extra,element('small','首次扫描后预览并确认发布。文档、图片等按路径建立文件索引。单文件最大 128 MiB，每次最多 10 万项、4 GiB。'));
+  const status=element('p');
+  const submit=button('测试连接并扫描',async()=>{
+    submit.disabled=true;
+    try {
+      cfg.name=name.value.trim();
+      const files=picker?Array.from(picker.files):[];
+      if (picker && !files.length) throw Error('请选择要上传的文件或目录');
+      if (files.length>100000 || files.some(f=>f.size>128*1024**2) || files.reduce((n,f)=>n+f.size,0)>4*1024**3) throw Error('上传超过限制，请按子目录拆分');
+      const job=await post('/directories',cfg);
+      if (picker) await sendFiles(job.id,files,status);
+      await post('/directories/'+job.id+'/scan',picker?{expected:files.length}:{});
+      get('sourceDialog').close();
+      await refreshDirectories();
+      get('directoryJobs').scrollIntoView({block:'start'});
+    } catch(e) {status.textContent=e.message;refreshDirectories();}
+    finally {submit.disabled=false;}
+  },'mf-button mf-button-primary');
+  box.append(status,button('上一步',()=>showStep(1)),submit);
+  return box;
+}
+
+async function refreshDirectories() {
+  clearTimeout(directoryTimer);
+  const box=get('directoryJobs');
+  try {
+    const {items}=await request('/directories');
+    const nodes=[];
+    for (const s of items) {
+      const card=element('details','','source-directory');
+      card.id='job_'+s.id;
+      card.open=get(card.id)?.open ?? s.phase!=='已发布';
+      card.append(element('summary',s.name+' · '+s.phase+' · '+(s.files??s.uploaded)+' 个文件'));
+      if (s.message || s.current) card.append(element('p',s.message||s.current));
+      if (s.bytes!=null) card.append(element('p',[(s.bytes/1048576).toFixed(2)+' MiB', '异常 '+s.errors, '变动 '+(s.changed??0),'移除 '+(s.removed??0),'移动 '+(s.moved??0)].join(' · ')));
+      if (s.tables?.length) {
+        const list=element('details');
+        list.append(element('summary','查看 '+s.tables.length+' 张逻辑表和文件异常'));
+        for (const t of s.tables) list.append(element('div',t.name+' · '+t.rows+' 行'));
+        for (const [key,state] of s.issues) list.append(element('div',state+' · '+key));
+        if (s.errors>20) list.append(element('p','仅列出前 20 项，完整状态见目录文件索引'));
+        card.append(list);
+      }
+      if (['待发布','已发布'].includes(s.phase)) {
+        const files=element('details');
+        files.hidden=true;
+        const load=async(offset,issues)=>{
+          try {
+            const page=await request('/directories/'+s.id+'/files?offset='+offset+'&issues='+issues);
+            files.replaceChildren(element('summary','文件清单 · 第 '+(offset/100+1)+' 页'));
+            for (const [key,size,state] of page.items) files.append(element('div',key+' · '+size+' B · '+state));
+            if (offset) files.append(button('上一页',()=>load(offset-100,issues)));
+            if (page.more) files.append(button('下一页',()=>load(offset+100,issues)));
+            files.hidden=false;
+            files.open=true;
+          } catch(e) {setMessage('sourceMessage',e.message,true);}
+        };
+        card.append(button('浏览文件',()=>load(0,false)));
+        if (s.errors) card.append(button('查看全部异常',()=>load(0,true)));
+        card.append(files);
+      }
+      const op=(key,title)=>card.append(button(title,async e=>{
+        if (key==='cancel' && !confirm('停止本次扫描或移除未发布任务？已发布版本会保留。')) return;
+        e.currentTarget.disabled=true;
+        try {await post('/directories/'+s.id+'/'+key,{});await reloadInventory();}
+        catch(err) {setMessage('sourceMessage',err.message,true);refreshDirectories();}
+      }));
+      if (s.phase==='待发布') op('publish',s.published?'确认替换已发布版本':'确认发布到目录');
+      if (s.phase==='扫描中') op('pause','暂停');
+      else if (s.phase==='已暂停') op('resume','继续');
+      else if (s.phase!=='待上传') op('scan','重新扫描');
+      if (s.phase!=='已发布') op('cancel',s.phase==='扫描中'?'停止扫描':'取消任务');
+      nodes.push(card);
+    }
+    box.replaceChildren(...nodes);
+    if (items.some(s=>s.phase==='扫描中')) directoryTimer=setTimeout(refreshDirectories,1800);
+  } catch(e) {box.textContent='目录任务加载失败 · '+e.message;}
+}

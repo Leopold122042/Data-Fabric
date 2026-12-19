@@ -104,10 +104,27 @@ def execute(rt,user,j):
     records={}
     with c.LOCK:
         j=store.save(c.KIND,jid,dict(j,status='running',records={}),j['version'],user['id'],'确认执行')
+    directory_versions={}
+    directory_lock=c.threading.Lock()
     def work(s):
         start=time.monotonic()
         key=s['id']
         b=checked(rt,user,j,key)
+        if s['op']=='read':
+            sid=b['plans'][0]['source']
+            reg=store.get('source',sid) or {}
+            if reg.get('directory_job'):
+                from management.catalog.directory_jobs import fresh as refresh_directory
+                from management.catalog.sources import SourceUnavailable
+                with directory_lock:
+                    if sid not in directory_versions:
+                        try:
+                            directory_versions[sid]=(refresh_directory(rt.management.catalog,reg),'实时检查')
+                        except SourceUnavailable:
+                            directory_versions[sid]=(reg,'使用上一次完整版本')
+                    version,mode=directory_versions[sid]
+                b=checked(rt,user,j,key)
+                b=dict(b,directory_version=version,directory_mode=mode)
         if key in reused:
             frame,record=reused[key]
             return frame,dict(record,reused=j['resume'])
@@ -131,6 +148,8 @@ def execute(rt,user,j):
                 if s['op']!='read':
                     rec['columns']=[]
                     rec['lineage']={'受控结果':s['deps']}
+        if b.get('directory_version'):
+            rec.update(directory_revision=b['directory_version']['directory_revision'],directory_mode=b['directory_mode'])
         if s['op']=='impute' and not b.get('protected'):rec['imputation']=df.attrs.get('imputation',{})
         return df,rec
     with ThreadPoolExecutor() as pool:

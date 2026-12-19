@@ -81,9 +81,11 @@ def diff_tables(before, after, *, field_renames=None, table_renames=None):
         rename = (table_renames or {}).get(name)
         if not rename and old_label != new_label:
             rename = {'before':old_label, 'after':new_label}
-        if fields or rows or rename:
+        file_changed = current.get('file_revision') and current.get('file_revision') != previous.get('file_revision')
+        if fields or rows or rename or file_changed:
             output.append({'table': name, 'label': current.get('logical_label', name), 'kind': 'changed_table',
                            'fields': fields, 'rows': rows,
+                           **({'file_changed': True} if file_changed else {}),
                            **({'table_renamed':rename} if rename else {}),
                            'before_rows': previous.get('rows'), 'after_rows': current.get('rows')})
     return output

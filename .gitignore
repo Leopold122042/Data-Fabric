@@ -39,3 +39,7 @@ __pycache__/
 *.py[cod]
 /.data.initialize.lock
 /.data-init-*/
+
+# Directory source materializations and private connection settings
+**/directory-versions/
+**/directory-jobs/
