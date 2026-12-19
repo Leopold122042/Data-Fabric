@@ -1,0 +1,1244 @@
+{
+  "manifest_sha256": "8e131707576529ff26a67cb7e393a2a55bffd7daed45f5d1af209ec49c905e3c",
+  "relations": [
+    {
+      "note": "合成数据全量核验，54000 条对应记录，目标键唯一。须按机构解释编码。",
+      "pair": [
+        [
+          "表格/markers.csv",
+          "code"
+        ],
+        [
+          "表格/体检及编码.xlsx · lab_dictionary",
+          "code"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，2500 条对应记录，目标键唯一。按 owner_type 分别对应 visit 就诊编号、exam 检查编号、specimen 标本编号或 followup 随访编号。",
+      "pair": [
+        [
+          "表格/documents.csv",
+          "owner_key"
+        ],
+        [
+          "表格/临床库.sqlite · specimen",
+          "sample_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，5000 条对应记录，目标键唯一。按 owner_type 分别对应 visit 就诊编号、exam 检查编号、specimen 标本编号或 followup 随访编号。",
+      "pair": [
+        [
+          "表格/documents.csv",
+          "owner_key"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，144314 条对应记录，目标键唯一。须按机构解释编码。",
+      "pair": [
+        [
+          "表格/lab.csv",
+          "code"
+        ],
+        [
+          "表格/体检及编码.xlsx · lab_dictionary",
+          "code"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，6000 条对应记录，目标键唯一。与机构代码联合定位院内患者。跨院通过身份映射匹配主索引。",
+      "pair": [
+        [
+          "表格/临床库.sqlite · encounter",
+          "local_id"
+        ],
+        [
+          "表格/临床库.sqlite · patient",
+          "local_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，6000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/临床库.sqlite · encounter",
+          "site"
+        ],
+        [
+          "表格/facilities.csv",
+          "site"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，6000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/体检及编码.xlsx · checkup",
+          "enc_id"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，3000 条对应记录，目标键唯一。按 owner_type 分别对应 visit 就诊编号、exam 检查编号、specimen 标本编号或 followup 随访编号。",
+      "pair": [
+        [
+          "表格/documents.csv",
+          "owner_key"
+        ],
+        [
+          "表格/followup.csv",
+          "follow_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，16500 条对应记录，目标键唯一。相对于接入目录，与文件索引按完整路径匹配。",
+      "pair": [
+        [
+          "表格/documents.csv",
+          "file"
+        ],
+        [
+          "目录文件索引",
+          "file"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，9000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/tracking.csv",
+          "exam_id"
+        ],
+        [
+          "表格/临床库.sqlite · exam",
+          "exam_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，3000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/followup.csv",
+          "enc_id"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，6000 条对应记录，目标键唯一。按 owner_type 分别对应 visit 就诊编号、exam 检查编号、specimen 标本编号或 followup 随访编号。",
+      "pair": [
+        [
+          "表格/documents.csv",
+          "owner_key"
+        ],
+        [
+          "表格/临床库.sqlite · exam",
+          "exam_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，3569 条对应记录，目标键唯一。与机构代码联合定位院内患者。跨院通过身份映射匹配主索引。",
+      "pair": [
+        [
+          "表格/临床库.sqlite · identity_map",
+          "local_id"
+        ],
+        [
+          "表格/临床库.sqlite · patient",
+          "local_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，54000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/markers.csv",
+          "enc_id"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，144314 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/lab.csv",
+          "enc_id"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，2500 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/临床库.sqlite · specimen",
+          "exam_id"
+        ],
+        [
+          "表格/临床库.sqlite · exam",
+          "exam_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，12000 条对应记录，目标键唯一。相对于接入目录，与文件索引按完整路径匹配。",
+      "pair": [
+        [
+          "表格/images.csv",
+          "file"
+        ],
+        [
+          "目录文件索引",
+          "file"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，6000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/临床库.sqlite · exam",
+          "enc_id"
+        ],
+        [
+          "表格/临床库.sqlite · encounter",
+          "enc_id"
+        ]
+      ]
+    },
+    {
+      "note": "合成数据全量核验，12000 条对应记录，目标键唯一。",
+      "pair": [
+        [
+          "表格/images.csv",
+          "exam_id"
+        ],
+        [
+          "表格/临床库.sqlite · exam",
+          "exam_id"
+        ]
+      ]
+    }
+  ],
+  "source": {
+    "archives": false,
+    "kind": "github",
+    "merge": false,
+    "minutes": 0,
+    "name": "医疗数据",
+    "path": "https://github.com/chenjiale0171/data-fabric-change-demo/tree/main/lung_multimodal",
+    "recursive": true,
+    "ref": ""
+  },
+  "tables": {
+    "目录文件索引": {
+      "fields": {
+        "bytes": {
+          "definition": {
+            "aliases": [
+              "bytes"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件字节数。",
+            "label": "文件字节数",
+            "unit": "B"
+          },
+          "type": "INTEGER"
+        },
+        "file": {
+          "definition": {
+            "aliases": [
+              "file"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件相对路径。相对于接入目录，与文件索引按完整路径匹配。",
+            "label": "文件相对路径",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "folder": {
+          "definition": {
+            "aliases": [
+              "folder"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的所在目录。",
+            "label": "所在目录",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "format": {
+          "definition": {
+            "aliases": [
+              "format"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件扩展名。",
+            "label": "文件扩展名",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "resource_id": {
+          "definition": {
+            "aliases": [
+              "resource_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件资源编号。",
+            "label": "文件资源编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "sha256": {
+          "definition": {
+            "aliases": [
+              "sha256"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件内容摘要。",
+            "label": "文件内容摘要",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "state": {
+          "definition": {
+            "aliases": [
+              "state"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的文件解析状态。",
+            "label": "文件解析状态",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "tables_json": {
+          "definition": {
+            "aliases": [
+              "tables_json"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "多模态文件索引中的来源文件对应逻辑表。",
+            "label": "来源文件对应逻辑表",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "多模态文件索引"
+    },
+    "表格/documents.csv": {
+      "fields": {
+        "doc_type": {
+          "definition": {
+            "aliases": [
+              "doc_type"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "文档与就诊检查归属中的文档类型。",
+            "label": "文档类型",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "file": {
+          "definition": {
+            "aliases": [
+              "file"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "文档与就诊检查归属中的文件相对路径。相对于接入目录，与文件索引按完整路径匹配。",
+            "label": "文件相对路径",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "owner_key": {
+          "definition": {
+            "aliases": [
+              "owner_key"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "文档与就诊检查归属中的文档归属编号。按 owner_type 分别对应 visit 就诊编号、exam 检查编号、specimen 标本编号或 followup 随访编号。",
+            "label": "文档归属编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "owner_type": {
+          "definition": {
+            "aliases": [
+              "owner_type"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "文档与就诊检查归属中的文档归属类型。",
+            "label": "文档归属类型",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "文档与就诊检查归属"
+    },
+    "表格/facilities.csv": {
+      "fields": {
+        "city": {
+          "definition": {
+            "aliases": [
+              "city"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "医疗机构中的城市。",
+            "label": "城市",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "facility": {
+          "definition": {
+            "aliases": [
+              "facility"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "医疗机构中的医疗机构名称。",
+            "label": "医疗机构名称",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "医疗机构中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "医疗机构"
+    },
+    "表格/followup.csv": {
+      "fields": {
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "随访记录中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "follow_id": {
+          "definition": {
+            "aliases": [
+              "follow_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "随访记录中的随访编号。",
+            "label": "随访编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "review_day": {
+          "definition": {
+            "aliases": [
+              "review_day"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "随访记录中的复查日期。",
+            "label": "复查日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "status": {
+          "definition": {
+            "aliases": [
+              "status"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "随访记录中的随访状态。",
+            "label": "随访状态",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "随访记录"
+    },
+    "表格/images.csv": {
+      "fields": {
+        "exam_id": {
+          "definition": {
+            "aliases": [
+              "exam_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像切片中的影像检查编号。",
+            "label": "影像检查编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "file": {
+          "definition": {
+            "aliases": [
+              "file"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像切片中的文件相对路径。相对于接入目录，与文件索引按完整路径匹配。",
+            "label": "文件相对路径",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "series": {
+          "definition": {
+            "aliases": [
+              "series"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像切片中的影像序列编号。",
+            "label": "影像序列编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "slice_no": {
+          "definition": {
+            "aliases": [
+              "slice_no"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像切片中的切片序号。",
+            "label": "切片序号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "影像切片"
+    },
+    "表格/lab.csv": {
+      "fields": {
+        "code": {
+          "definition": {
+            "aliases": [
+              "code"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的检验项目编码。须按机构解释编码。",
+            "label": "检验项目编码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "collected": {
+          "definition": {
+            "aliases": [
+              "collected"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的检验采样日期。",
+            "label": "检验采样日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "test_id": {
+          "definition": {
+            "aliases": [
+              "test_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的检验记录编号。",
+            "label": "检验记录编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "unit": {
+          "definition": {
+            "aliases": [
+              "unit"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的原始检验单位。",
+            "label": "原始检验单位",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "value": {
+          "definition": {
+            "aliases": [
+              "value"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "常规检验中的检验结果数值。单位见同行 unit，按机构及项目编码核对字典，禁止直接混合不同单位。",
+            "label": "检验结果数值",
+            "unit": ""
+          },
+          "type": "REAL"
+        }
+      },
+      "meaning": "常规检验"
+    },
+    "表格/markers.csv": {
+      "fields": {
+        "code": {
+          "definition": {
+            "aliases": [
+              "code"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的检验项目编码。须按机构解释编码。",
+            "label": "检验项目编码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "collected": {
+          "definition": {
+            "aliases": [
+              "collected"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的检验采样日期。",
+            "label": "检验采样日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "test_id": {
+          "definition": {
+            "aliases": [
+              "test_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的检验记录编号。",
+            "label": "检验记录编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "unit": {
+          "definition": {
+            "aliases": [
+              "unit"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的原始检验单位。",
+            "label": "原始检验单位",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "value": {
+          "definition": {
+            "aliases": [
+              "value"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "肿瘤标志物中的检验结果数值。单位见同行 unit，按机构及项目编码核对字典，禁止直接混合不同单位。",
+            "label": "检验结果数值",
+            "unit": ""
+          },
+          "type": "REAL"
+        }
+      },
+      "meaning": "肿瘤标志物"
+    },
+    "表格/tracking.csv": {
+      "fields": {
+        "exam_id": {
+          "definition": {
+            "aliases": [
+              "exam_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "结节追踪中的影像检查编号。",
+            "label": "影像检查编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "prior_exam": {
+          "definition": {
+            "aliases": [
+              "prior_exam"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "结节追踪中的前次检查编号。",
+            "label": "前次检查编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "prior_target": {
+          "definition": {
+            "aliases": [
+              "prior_target"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "结节追踪中的前次检查内结节编号。需与前次检查编号一起匹配。",
+            "label": "前次检查内结节编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "target": {
+          "definition": {
+            "aliases": [
+              "target"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "结节追踪中的检查内结节编号。与检查编号共同定位结节。",
+            "label": "检查内结节编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "结节追踪"
+    },
+    "表格/临床库.sqlite · encounter": {
+      "fields": {
+        "department": {
+          "definition": {
+            "aliases": [
+              "department"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "就诊记录中的就诊科室。",
+            "label": "就诊科室",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "就诊记录中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "local_id": {
+          "definition": {
+            "aliases": [
+              "local_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "就诊记录中的院内患者编号。与机构代码联合定位院内患者。跨院通过身份映射匹配主索引。",
+            "label": "院内患者编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "就诊记录中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "visit_date": {
+          "definition": {
+            "aliases": [
+              "visit_date"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "就诊记录中的就诊日期。",
+            "label": "就诊日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "就诊记录"
+    },
+    "表格/临床库.sqlite · exam": {
+      "fields": {
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像检查中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "exam_date": {
+          "definition": {
+            "aliases": [
+              "exam_date"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像检查中的影像检查日期。",
+            "label": "影像检查日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "exam_id": {
+          "definition": {
+            "aliases": [
+              "exam_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像检查中的影像检查编号。",
+            "label": "影像检查编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "modality": {
+          "definition": {
+            "aliases": [
+              "modality"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "影像检查中的影像检查类型。",
+            "label": "影像检查类型",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "影像检查"
+    },
+    "表格/临床库.sqlite · identity_map": {
+      "fields": {
+        "local_id": {
+          "definition": {
+            "aliases": [
+              "local_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "跨院身份映射中的院内患者编号。与机构代码联合定位院内患者。跨院通过身份映射匹配主索引。",
+            "label": "院内患者编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "master_id": {
+          "definition": {
+            "aliases": [
+              "master_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "跨院身份映射中的跨院患者主索引。仅使用有映射的记录进行跨院人员去重。",
+            "label": "跨院患者主索引",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "跨院身份映射中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "跨院身份映射"
+    },
+    "表格/临床库.sqlite · patient": {
+      "fields": {
+        "age_basis": {
+          "definition": {
+            "aliases": [
+              "age_basis"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的年龄计算依据。",
+            "label": "年龄计算依据",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "age_years": {
+          "definition": {
+            "aliases": [
+              "age_years"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的周岁年龄。平台派生年龄，初检年龄需按初检日另算。",
+            "label": "周岁年龄",
+            "unit": "岁"
+          },
+          "type": "INTEGER"
+        },
+        "birth_date": {
+          "definition": {
+            "aliases": [
+              "birth_date"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的出生日期。",
+            "label": "出生日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "local_id": {
+          "definition": {
+            "aliases": [
+              "local_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的院内患者编号。与机构代码联合定位院内患者。跨院通过身份映射匹配主索引。",
+            "label": "院内患者编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "region": {
+          "definition": {
+            "aliases": [
+              "region"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的居住区域。",
+            "label": "居住区域",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "sex_code": {
+          "definition": {
+            "aliases": [
+              "sex_code"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的性别编码。按机构与性别编码字典联合解码。",
+            "label": "性别编码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "患者基本信息中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "患者基本信息"
+    },
+    "表格/临床库.sqlite · specimen": {
+      "fields": {
+        "collect_date": {
+          "definition": {
+            "aliases": [
+              "collect_date"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "病理标本中的标本采集日期。",
+            "label": "标本采集日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "exam_id": {
+          "definition": {
+            "aliases": [
+              "exam_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "病理标本中的影像检查编号。",
+            "label": "影像检查编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "sample_id": {
+          "definition": {
+            "aliases": [
+              "sample_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "病理标本中的病理标本编号。",
+            "label": "病理标本编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "target": {
+          "definition": {
+            "aliases": [
+              "target"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "病理标本中的检查内结节编号。与检查编号共同定位结节。",
+            "label": "检查内结节编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "病理标本"
+    },
+    "表格/体检及编码.xlsx · checkup": {
+      "fields": {
+        "enc_id": {
+          "definition": {
+            "aliases": [
+              "enc_id"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的就诊编号。",
+            "label": "就诊编号",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "height": {
+          "definition": {
+            "aliases": [
+              "height"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的身高。读取同行 height_unit，原值含米与厘米。",
+            "label": "身高",
+            "unit": ""
+          },
+          "type": "REAL"
+        },
+        "height_unit": {
+          "definition": {
+            "aliases": [
+              "height_unit"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的身高单位。",
+            "label": "身高单位",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "measured": {
+          "definition": {
+            "aliases": [
+              "measured"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的体检日期。",
+            "label": "体检日期",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "weight": {
+          "definition": {
+            "aliases": [
+              "weight"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的体重。单位以同行 weight_unit 为准。",
+            "label": "体重",
+            "unit": ""
+          },
+          "type": "REAL"
+        },
+        "weight_unit": {
+          "definition": {
+            "aliases": [
+              "weight_unit"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "体检记录中的体重单位。",
+            "label": "体重单位",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "体检记录"
+    },
+    "表格/体检及编码.xlsx · lab_dictionary": {
+      "fields": {
+        "canonical_unit": {
+          "definition": {
+            "aliases": [
+              "canonical_unit"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "检验项目字典中的标准检验单位。",
+            "label": "标准检验单位",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "code": {
+          "definition": {
+            "aliases": [
+              "code"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "检验项目字典中的检验项目编码。须按机构解释编码。",
+            "label": "检验项目编码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "meaning": {
+          "definition": {
+            "aliases": [
+              "meaning"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "检验项目字典中的检验项目名称。",
+            "label": "检验项目名称",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "检验项目字典中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "检验项目字典"
+    },
+    "表格/体检及编码.xlsx · sex_dictionary": {
+      "fields": {
+        "code": {
+          "definition": {
+            "aliases": [
+              "code"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "性别编码字典中的性别编码。须按机构解释编码。",
+            "label": "性别编码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "meaning": {
+          "definition": {
+            "aliases": [
+              "meaning"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "性别编码字典中的性别名称。",
+            "label": "性别名称",
+            "unit": ""
+          },
+          "type": "TEXT"
+        },
+        "site": {
+          "definition": {
+            "aliases": [
+              "site"
+            ],
+            "basis": "按合成数据接入说明、源字段及单位列核对",
+            "definition": "性别编码字典中的机构代码。",
+            "label": "机构代码",
+            "unit": ""
+          },
+          "type": "TEXT"
+        }
+      },
+      "meaning": "性别编码字典"
+    }
+  }
+}
