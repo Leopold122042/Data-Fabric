@@ -1,0 +1,111 @@
+.mn-stage .mn-tools,.mn-stage .mn-info {z-index:3}
+.mn-node,.mn-edge,.mn-labels text {transition:opacity .18s ease}
+.mn-glints {pointer-events:none; transition:opacity .2s}
+.mn-glints path {
+  fill:none; stroke:#6755d8; stroke-linecap:round; stroke-width:2.4px; opacity:0;
+  stroke-dasharray:.082 .918; animation:nh-flow 4.6s ease-in-out infinite;
+}
+.mn-glints path:nth-child(odd) {stroke:#03a9ab; animation-duration:5.3s}
+
+.nh-key-root {--mn-color:#5945cc}
+.nh-key-one {--mn-color:#098d8c}
+.nh-key-two {--mn-color:#647ade}
+.mn-node .mn-dot,.mn-node .mn-halo {transform-box:fill-box; transform-origin:center; transition:transform .24s cubic-bezier(.25,1.65,.5,1),fill-opacity .22s}
+.mn-node:hover .mn-dot {transform:scale(1.22)}
+.mn-node:hover .mn-halo {transform:scale(1.23)}
+.mn-wave {fill:none; stroke:var(--mn-color); opacity:0; pointer-events:none; transform-box:fill-box; transform-origin:center}
+.mn-node:is(:hover,:focus-visible) .mn-wave {animation:mn-wave-out 1.5s ease-out infinite}
+.mn-node.mn-source .mn-halo {animation:mn-breathe 4.8s ease-in-out infinite}
+.mn-node.mn-source:nth-child(odd) .mn-halo {animation-delay:-2.4s}
+@keyframes mn-breathe {50%{fill-opacity:.22;transform:scale(1.15)}}
+@keyframes mn-wave-out {from{transform:scale(.8);opacity:.8}to{transform:scale(2.8);opacity:0}}
+.mn-stage .mn-tip {z-index:4; animation:mn-tip-in .16s ease-out}
+.mn-stage .mn-tools button,.mn-full,.nh-actions button,.kg-motion {transition:background-color .2s, color .2s, transform .17s}
+.mn-stage .mn-tools button:active,.mn-full:active,.nh-actions button:active {transform:scale(.91)}
+.kg-is-focus .kg-inspector-heading,.kg-is-focus .kg-related-panel {animation:mn-tip-in .32s ease-out}
+@keyframes mn-tip-in {from {transform:translateY(5px);opacity:0} to {transform:translateY(0);opacity:1}}
+
+.nh {--nh-first:#098d8c; --nh-second:#647ade}
+.mn-expanded-field .mn-map {background:radial-gradient(ellipse at 42% 46%,#7972fb09,transparent 68%)}
+.mn-expanded-field .mn-node.is-dim {opacity:.23}
+.mn-expanded-field .mn-edge.is-dim {opacity:.115; pointer-events:none}
+.mn-expanded-field .mn-node.is-dim:hover {opacity:.85}
+.mn-expanded-field .mn-edge.is-active {stroke-width:1.5px}
+.mn-expanded-field .mn-semantic.is-active {stroke-opacity:.65; stroke-width:1.15px}
+.mn-expanded-field .mn-edge.nh-traced {stroke-opacity:1; stroke-width:2.7px}
+.mn-expanded-field .mn-node[data-depth] .mn-halo {fill-opacity:.14}
+.mn-node[data-depth="0"] {--mn-color:#5945cc}
+.mn-node[data-depth="1"] {--mn-color:#098d8c}
+.mn-node[data-depth="2"] {--mn-color:#647ade}
+.mn-node[data-depth="0"] .mn-wave {animation:mn-wave-out 2.6s ease-out infinite}
+.mn-node[data-depth="0"] .mn-dot {filter:drop-shadow(0 2px 4px #604ad746)}
+.mn-expanded-field .mn-labels text[data-depth] {pointer-events:bounding-box;cursor:pointer; fill:#2c405a; font-weight:550}
+.mn-expanded-field .mn-labels text[data-depth="0"] {font-size:15px; fill:#4934a4; font-weight:750}
+.mn-expanded-field .mn-labels text[data-depth="1"] {fill:#105659; font-weight:650}
+.mn-caption {font-size:11px; font-weight:500; fill:#656789}
+.mn-dragging .mn-map * {cursor:grabbing!important}
+.mn-dragging .mn-node,.mn-dragging .mn-labels text {transition:none}
+.nh-actions,.nh-route {z-index:2;animation:mn-tip-in .25s ease-out}
+
+.nh-actions {
+  display:flex; gap:3px; position:absolute; left:15px; top:13px; padding:3px; border-radius:8px;
+  background:#ffffffed; box-shadow:0 4px 16px #3635780c; border:1px solid #dce0ee;
+}
+.nh-actions button {
+  color:#4a5170; min-height:30px; padding:4px 11px; border-radius:5px; display:inline-flex;
+  align-items:center; justify-content:center; gap:7px; line-height:1.25; font-size:13px;
+}
+.nh-actions b {font-size:12px; font-variant-numeric:tabular-nums; font-weight:650}
+.nh-actions [data-step]::before {content:""; width:8px; height:8px; background:var(--nh-first); border-radius:50%}
+.nh-actions [data-step="2"]::before {background:var(--nh-second)}
+.nh-actions [data-step="1"][aria-pressed=true] {color:#006761; background:#def6f1}
+.nh-actions [data-step="2"][aria-pressed=true] {color:#3e42a0; background:#e9eaff}
+.nh-actions [aria-pressed=true] {font-weight:650}
+.nh-actions button:disabled {opacity:.48; cursor:default; background:transparent}
+.nh-actions .nh-back {font-size:20px; padding:0 7px}
+.nh-back:disabled {display:none}
+.nh-route {
+  position:absolute; bottom:16px; left:16px; max-width:calc(100% - 256px);
+  font:500 12px/1.6 var(--qj-font-ui); color:#565d7a; pointer-events:none;
+  background:#fcfcffdb; border-radius:5px; padding:6px 9px; overflow-wrap:anywhere;
+}
+
+@keyframes nh-flow {0%{stroke-dashoffset:.052;opacity:0} 13%,47%{opacity:.88} 65%,100%{stroke-dashoffset:-1;opacity:0}}
+
+@media (min-width:1101px) and (max-width:1500px) {
+  .qj-world .kg-is-focus .kg-toolbar {gap:8px}
+  .qj-world .kg-is-focus .kg-toolbar .kg-search {max-width:126px}
+  .qj-world .kg-is-focus .kg-toolbar .kg-search-box input {max-width:150px}
+  .qj-world .kg-is-focus .kg-toolbar .kg-modes button {padding-inline:7px}
+  .qj-world .kg-is-focus .kg-toolbar .mn-full {padding-inline:8px}
+}
+@media (max-width:1100px) {
+  .nh-route {left:8px; bottom:8px; padding:3px 6px; font-size:11px}
+  .nh-actions {left:9px; top:9px}
+  .nh-actions button {padding-inline:7px; gap:4px}
+}
+@media (max-width:760px) {
+  .qj-world .kg-is-network .kg-toolbar .kg-motion {display:grid; place-items:center; justify-self:end; grid-area:1 / 1 / 2 / -1; margin:0 42px 0 0}
+  .qj-world .kg-is-network.kg-is-focus .kg-toolbar .kg-command {margin-right:86px; padding-inline:4px}
+  .qj-world .kg-is-network.kg-is-focus .kg-toolbar .kg-modes button {padding-inline:5px}
+  .nh-route {top:51px; bottom:auto; max-width:calc(100% - 16px); padding-block:0}
+  .mn-expanded-field .mn-tools {bottom:6px; right:6px}
+
+}
+@media (max-width:620px) {
+  .mn-overview.mn-expanded-field .mn-info {bottom:0; max-height:30%; padding:9px 12px}
+  .mn-overview.mn-expanded-field .mn-tools {bottom:calc(30% + 4px)}
+  .nh-route {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .mn-expanded-field .mn-tools button {height:28px}
+  .nh-actions {top:6px; left:6px}
+  .nh-actions button {min-height:27px}
+  .nh-route {top:42px}
+  .nh-actions button {font-size:12px; padding-inline:5px; gap:4px}
+}
+@media (max-width:370px) {
+  .qj-world .kg-is-network.kg-is-focus .kg-toolbar .kg-motion {display:none}
+}
+.kg-panel.kg-paused *, .kg-panel.kg-paused *::before,.kg-panel.kg-paused *::after {animation:none!important; transition:none!important}
+@media (prefers-reduced-motion:reduce) {
+  .kg-is-network *, .kg-is-network *::before,.kg-is-network *::after {animation:none!important; transition:none!important}
+}

@@ -71,8 +71,11 @@ class PortalTest(unittest.TestCase):
                             for member in relation['members']))
         for n,names in enumerate([['vitals'],['vitals','visit'],['vitals','visit','patient']],1):
             for table in graph['tables']:
+                # The catalog requires overview and a use right in addition to discovery.
                 self.post('/api/portal/permissions/rule',{'resource':table['id'],'subject':'level:'+str(n),
-                    'mode':'allow' if table['name'] in names else 'deny','actions':['discover'],'reason':'按资源控制可见范围'})
+                    'mode':'allow' if table['name'] in names else 'deny',
+                    'actions':['discover','overview','compute'] if table['name'] in names else ['discover'],
+                    'reason':'按资源控制可见范围'})
         for role, expected in [('requester', {'vitals'}), ('provider', {'vitals', 'visit'}),
                                ('auditor', {'vitals', 'visit', 'patient'})]:
             with self.subTest(role=role):
@@ -89,7 +92,9 @@ class PortalTest(unittest.TestCase):
         public_table = self.m.catalog.objects(source_id='iot', kind='table')[0]
         private_table = self.m.catalog.objects(source_id='his', kind='table')[0]
         self.post('/api/portal/permissions/rule',{'resource':public_table['id'],'subject':'level:1',
-                'mode':'allow','actions':['discover'],'reason':'授权查看本表变化'})
+                'mode':'allow','actions':['discover','overview','compute'],'reason':'授权查看本表变化'})
+        self.post('/api/portal/permissions/rule',{'resource':private_table['id'],'subject':'level:1',
+                'mode':'allow','actions':['discover'],'reason':'仅允许发现，不展示表的字段变化'})
         events = [
             {'id': f'change-{row["id"]}', 'table_id': row['id'], 'table_name': row['name'],
              'source_id': row['source_id'], 'detected_at': '2026-11-30T01:00:00+00:00',
