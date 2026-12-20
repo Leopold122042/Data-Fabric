@@ -197,15 +197,6 @@ def create_router(runtime, identity):
             return False
         return True
 
-    def custom_service_kind(flow):
-        if flow.get('dataset_service'):
-            return 'dataset'
-        shape=flow.get('professional_preview') or {}
-        constraints=(flow.get('draft') or {}).get('execution_constraints') or {}
-        if shape.get('calculation') or constraints.get('output_mode')=='aggregate':
-            return 'analysis'
-        return 'query'
-
     @router.get('/services')
     def services(request:Request):
         principal=user(request);require_resource(principal,'demand')
@@ -331,25 +322,10 @@ def create_router(runtime, identity):
                     'output_fields':service.get('output_fields') or list((tool or {}).get('column_labels',{}).values()),
                     'query_text':service.get('query_text') or (option or {}).get('example') or (option or {}).get('template')})
         custom_cards=[]
-        saved_custom=store.list(custom.KIND)
-        signatures=discovery.DiscoveryCatalog(runtime) if any(
-            service.get('source_signatures') for service in saved_custom) else {}
-        for service in saved_custom:
-            try:
-                require_object_scope(principal,store,service.get('source_objects') or [])
-            except DomainError:
-                continue
-            if not (card:=custom.service_card(store,service,principal)):
-                continue
-            if any(not signatures.matches(oid,digest) for oid,digest in service.get('source_signatures',{}).items()):
-                card['status']='来源已变化 · 运行时重新核对'
-            kind=service.get('kind') or custom_service_kind(store.get('intake_flow',service.get('trial_flow') or '') or {})
-            card.update(owned=card['editable'],kind=kind,
-                        runnable=card['runnable'] and can_prepare and set(service['source_objects'])<=connected_ids,
-                        shared_label='工作台共享' if card['shared'] else '仅自己可用')
-            if card['owned'] and not card['runnable'] and card['status']==card['shared_label']:
-                card['status']='来源暂不可用'
-            if card['owned'] or card['runnable']:
+        for service in store.list(custom.KIND):
+            card=custom.service_card(store,service,principal)
+            if card:
+                card.update(owned=card['editable'],kind='query',runnable=can_prepare,shared_label=card['status'])
                 custom_cards.append(card)
         return {'services':cards+custom_cards,
                 'capabilities':list(CAPABILITIES) if can_prepare and connected_ids else [],
@@ -585,6 +561,11 @@ def create_router(runtime, identity):
             if j['owner']!=principal['id'] or 'recent:'+j['id'] in hidden:continue
             rows.append(dict(id=j['id'],request_text=j['goal'],query_mode='composer',updated_at=j['updated_at'],
                              state={'done':'query_completed','pending':'待确认','partial':'部分完成','running':'执行中'}.get(j['status'],j['status'])))
+        for job in store.list('training_progress'):
+            if job['owner']!=principal['id'] or 'recent:'+job['id'] in hidden:continue
+            rows.append(dict(id=job['id'],request_text=job.get('goal') or '训练集加工',
+                             query_mode='training',updated_at=job['updated_at'],
+                             state={'done':'query_completed','failed':'query_failed'}.get(job['status'],'query_running')))
         rows.sort(key=lambda r:r['updated_at'],reverse=True)
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date()
         trend=[]
@@ -1070,17 +1051,6 @@ def create_router(runtime, identity):
                 require_table_scope(principal,(updated.get('professional_preview') or {}).get('tables',[]))
         return {'flow':updated}
 
-    async def prepare_custom(context, principal, provider, decisions=()):
-        from management.intake.semantic_query import prepare, requests_complete_result
-
-        available,tools=planning_inputs(principal,context)
-        flow=await run_in_threadpool(prepare,runtime,context['description'],principal['id'],available,
-                                     provider=provider,permission_context=query_permission_context(principal,available),
-                                     clarifications=decisions,tools=tools,custom_service=context,
-                                     complete_dataset=requests_complete_result(context['description']))
-        require_table_scope(principal,(flow.get('professional_preview') or {}).get('tables',[]))
-        return {'flow':flow}
-
     def discovery_access(principal):
         tools=available_tools(runtime,principal)
         allowed={table['id'] for table in store.list('object') if table.get('kind')=='table'
@@ -1363,65 +1333,20 @@ def create_router(runtime, identity):
         user(request,'demand.create')
         raise DomainError('请在可用服务中打开候选，生成查询方案后核对执行。',409)
 
-    @router.post('/custom-services/preview')
-    async def preview_custom_service(request:Request):
-        principal=user(request,'demand.create');require_action(principal,'demand.understand')
-        body=await request.json()
-        context=custom.trial_context(store,body,principal)
-        return await prepare_custom(context,principal,body.get('provider'))
-
-    @router.post('/custom-services/{service_id}/prepare')
-    async def prepare_custom_service(service_id:str,request:Request):
-        principal=user(request,'demand.create');require_action(principal,'demand.understand')
-        body=await request.json()
-        if not isinstance(body,dict):
-            raise DomainError('请填写本次服务条件')
-        service=store.require(custom.KIND,service_id)
-        custom.require_service_scope(store,service,principal)
-        if type(body.get('expected_version')) is not int or body['expected_version']!=service['version']:
-            raise DomainError('服务说明已更新，请刷新后再运行',409)
-        conditions=custom.text_value(body,'conditions','补充条件',800,optional=True)
-        context={key:service[key] for key in ('id','version','name','description','shared')}
-        context.update(trial=False,conditions=conditions)
-        decisions=list(service.get('decisions',[]))
-        if conditions:
-            decisions.append({'question':'本次调用追加的筛选条件（与服务说明同时满足）',
-                              'answer':conditions,'decision_key':'custom.run_conditions'})
-        return await prepare_custom(context,principal,body.get('provider'),decisions)
-
-    @router.post('/queries/{flow_id}/custom-service')
-    async def save_custom_service(flow_id:str,request:Request):
-        principal=user(request,'demand.create');require_action(principal,'delivery.read')
+    @router.post('/custom-services')
+    async def save_custom_service(request:Request):
+        principal=user(request,'demand.create')
         body=await request.json()
         with store.atomic():
-            flow=owned(flow_id,principal)
-            context=flow.get('custom_service') or {}
-            if not context.get('trial') or flow.get('created_by')!=principal['id']:
-                raise DomainError('请从自己成功试运行的查询保存服务',403)
-            existing=store.get(custom.KIND,context['id'])
-            if existing and existing.get('trial_flow')==flow_id:
-                return {'service':custom.service_card(store,existing,principal)}
-            if not isinstance(body,dict) or type(body.get('expected_version')) is not int or body['expected_version']!=flow['version']:
-                raise DomainError('试运行记录已更新，请刷新后保存',409)
-            custom.current_service(store,context,principal)
-            job=runtime.execution.store.get('job',flow.get('job_id') or '')
-            if (flow.get('state')!='query_completed' or not job or job.get('state')!='success'
-                    or job.get('actor')!=principal['id'] or not job.get('delivery_id')):
-                raise DomainError('完成试运行后才能保存自定义服务',409)
-            plan=runtime.execution.store.require('plan',job['plan_id'],job['plan_version'])
-            require_plan_scope(principal,runtime,plan)
-            source_ids=sorted(table_ids_for_fields(store,[item['id'] for item in flow['resources']]))
-            if not source_ids:
-                raise DomainError('试运行没有可核对的数据来源，无法保存服务',409)
-            signatures=discovery.DiscoveryCatalog(runtime).signatures
-            service=store.save(custom.KIND,context['id'],{
-                **{key:context[key] for key in ('name','description','shared')},
-                'owner':principal['id'],'source_objects':source_ids,'trial_flow':flow_id,
-                'source_signatures':{oid:signatures[oid] for oid in source_ids if oid in signatures},
-                'decisions':flow.get('clarification_answers',[]),
-                'kind':custom_service_kind(flow),
-            },context['version'],principal['id'],'保存已成功试运行的自定义服务')
+            service=custom.save_query(store,body,principal)
         return {'service':custom.service_card(store,service,principal)}
+
+    @router.get('/custom-services/{service_id}')
+    def saved_query(service_id:str,request:Request):
+        principal=user(request,'demand.create')
+        card=custom.service_card(store,store.require(custom.KIND,service_id),principal)
+        if not card:raise DomainError('该服务不可用',404)
+        return {'text':card['description']}
 
     @router.post('/queries')
     async def ask(request:Request):

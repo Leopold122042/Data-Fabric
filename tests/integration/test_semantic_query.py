@@ -351,58 +351,23 @@ class SemanticQueryTest(PortalTest):
         self.assertTrue(flow['professional_preview']['distinct'])
         self.assertEqual(self.run_analysis(flow)['rows'],[['A',1.0],['A',3.0]])
 
-    def test_custom_service_replans_with_the_saved_business_meaning(self):
-        preview='/api/portal/custom-services/preview'
-        meaning='取 A 组的数值，按数值降序，最多返回两条'
-        definition={'name':'A 组数值查询','description':meaning,'shared':True}
-        with patch('management.intake.semantic_query.interpret',return_value=self.intent()) as model:
-            trial=self.post(preview,definition)['flow']
-        self.assertEqual(model.call_args.args[0],meaning)
-        self.assertEqual(trial['state'],'waiting_manual_spec_confirmation')
-        self.assertTrue(trial['custom_service']['trial'])
-        self.assertFalse(self.e.store.list('job'))
+    def test_custom_service_saves_text_without_running(self):
+        url='/api/portal/custom-services'
         headers={'X-Demo-Role':'platform'}
-        flow_url='/api/portal/queries/'+trial['id']
-        save_url=flow_url+'/custom-service'
-        premature=self.client.post(save_url,json={'expected_version':trial['version']},headers=headers)
-        self.assertEqual(premature.status_code,409)
-        self.assertEqual(self.run_analysis(trial)['rows'],[[2.0],[1.0]])
-        complete=self.client.get(flow_url,headers=headers).json()['flow']
-        saved=self.post(save_url,{'expected_version':complete['version']})['service']
-        self.assertEqual(saved['description'],meaning)
+        definition={'name':'按组查询','description':'统计 A 组的记录数。\n按日期分组'}
+        with patch('management.intake.semantic_query.interpret') as model:
+            saved=self.post(url,definition)['service']
+            path=url+'/'+saved['id']
+            self.assertEqual(self.client.get(path,headers=headers).json()['text'],definition['description'])
+            model.assert_not_called()
+        self.assertFalse(self.e.store.list('job'))
+        self.assertFalse(saved['shared'])
+        self.assertEqual(self.client.get(path,headers={'X-Demo-Role':'requester'}).status_code,404)
+        edit=dict(definition,id=saved['id'],expected_version=saved['version'],description='统计 B 组')
+        self.assertEqual(self.post(url,edit)['service']['description'],edit['description'])
+        self.assertEqual(self.client.post(url,json=edit,headers=headers).status_code,409)
         cards=self.client.get('/api/portal/services',headers=headers).json()['services']
-        saved_card=next(card for card in cards if card['id']==saved['id'])
-        self.assertTrue(saved_card['owned'] and saved_card['runnable'])
-        self.assertEqual(saved_card['shared_label'],'工作台共享')
-        self.assertEqual(saved_card['kind'],'query')
-
-        run_url='/api/portal/custom-services/'+saved['id']+'/prepare'
-        scoped_intent=self.intent(filters=[{'field':'observations.cohort','op':'=','value':'A'},
-                                          {'field':'observations.value','op':'>','value':1}])
-        run_payload={'expected_version':saved['version'],'conditions':'只查数值大于 1 的记录'}
-        with patch('management.intake.semantic_query.interpret',return_value=scoped_intent) as model:
-            run=self.post(run_url,run_payload)['flow']
-        self.assertEqual(model.call_args.args[0],meaning)
-        self.assertEqual(model.call_args.kwargs['clarifications'][-1]['answer'],run_payload['conditions'])
-        self.assertEqual(run['state'],'waiting_manual_spec_confirmation')
-        self.assertFalse(run['custom_service']['trial'])
-        self.assertEqual(self.run_analysis(run)['rows'],[[3.0],[2.0]])
-        denied=self.client.post(run_url,json=run_payload,headers={'X-Demo-Role':'requester'})
-        self.assertEqual(denied.status_code,403)
-
-        edited={**definition,'description':'查询 A 组至多两条数值','id':saved['id'],
-                'expected_version':saved['version']}
-        with patch('management.intake.semantic_query.interpret',return_value=self.intent()):
-            trial=self.post(preview,edited)['flow']
-        self.run_analysis(trial)
-        edit_url='/api/portal/queries/'+trial['id']
-        latest=self.client.get(edit_url,headers=headers).json()['flow']
-        new=self.post(edit_url+'/custom-service',{'expected_version':latest['version']})['service']
-        self.assertEqual(new['id'],saved['id'])
-        self.assertEqual(new['version'],saved['version']+1)
-        self.assertEqual(new['description'],edited['description'])
-        stale=self.client.post(run_url,json=run_payload,headers=headers)
-        self.assertEqual(stale.status_code,409)
+        self.assertTrue(any(c.get('owned') and c['id']==saved['id'] for c in cards))
 
     def test_scheduled_service_discovery_checks_changed_fields_and_reuses_the_candidate(self):
         from datetime import datetime

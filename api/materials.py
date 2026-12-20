@@ -5,6 +5,16 @@ from platform_core.storage import DomainError,new_id,now
 from platform_core.access import require_action
 from execution.materials import DOMAINS,example,parse,build,digest,require
 
+def log_failure(action,exc,task=None,phase=None):
+    # Exception messages can include document text, URLs and credentials.
+    import logging,traceback
+    chain=[]
+    while exc is not None and len(chain)<10:
+        frames=traceback.extract_tb(exc.__traceback__)
+        chain.append((type(exc).__name__,[(os.path.basename(f.filename),f.lineno,f.name) for f in frames]))
+        exc=exc.__cause__ or exc.__context__
+    logging.getLogger(__name__).error('material=%s task=%s phase=%s trace=%s',action,task,phase,chain)
+
 def today():
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -93,9 +103,18 @@ def handle(rt,user,action,b,reply):
         try:
             result=run(rt,user,b,persist,progress)
         except Exception as exc:
+            phase=row['phase']
+            log_failure(action,exc,key,phase)
+            hints={'source':'原始文件读取失败，请核对目录版本和归档读取权限。',
+                   'features':'特征提取失败，请核对字段类型和日期。',
+                   'fusion':'多模态融合失败，请检查病理识别、病历和影像文件。',
+                   'split':'划分或打包失败，请检查样本分布、PyArrow 和 openpyxl。',
+                   'pack':'结果保存失败，请检查磁盘空间、运行库和加密配置。'}
+            message=str(exc) if isinstance(exc,DomainError) else hints.get(phase,'加工环境初始化失败，请检查平台依赖。')
             progress('failed',row['count'],row['total'],row['excluded'],status='failed',
-                error=str(exc) if isinstance(exc,DomainError) else '加工失败，请核对目录版本和输入文件。')
-            raise
+                     error=message,failed_phase=phase)
+            if isinstance(exc,DomainError):raise
+            raise DomainError(message,500) from exc
         report=result['report']
         progress('done',report['accepted'],report['total'],report['total']-report['accepted'],status='done',product=result['id'])
         return reply(result)

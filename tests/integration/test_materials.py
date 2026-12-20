@@ -28,12 +28,16 @@ class MaterialTest(unittest.TestCase):
             self.assertIn(b['task'],[r['id'] for r in self.post('list')['running']])
             return save('product',dict(lung={'sid':'sample'},report=dict(total=100,accepted=90)),b'demo')
         with patch('api.lung_training.run',run):
-            first=self.post('lung',task='TRAIN-001',confirmed=True)
+            first=self.post('lung',task='TRAIN-001',confirmed=True,goal='训练多模态模型')
             second=self.post('lung',task='TRAIN-002',confirmed=True,parent=first['id'])
         self.assertEqual(second['edition'],2)
         self.assertEqual(self.post('training-status',task='TRAIN-002')['product'],second['id'])
         self.assertEqual(self.post('list')['running'],[])
+        recent=self.c.get('/api/portal/overview').json()['recent']
+        item=next(r for r in recent if r['id']=='TRAIN-001')
+        self.assertEqual((item['query_mode'],item['request_text'],item['state']),('training','训练多模态模型','query_completed'))
         other=self.login('other_analyst')
+        self.assertFalse(any(r['id']=='TRAIN-001' for r in other.get('/api/portal/overview').json()['recent']))
         self.assertEqual(other.post('/api/portal/resident/material-training-status',json={'task':'TRAIN-001'}).status_code,403)
 
     def test_all(self):
@@ -78,3 +82,18 @@ class MaterialTest(unittest.TestCase):
         self.assertEqual(self.post('list')['items'][0]['id'],p['id'])
         self.post('remove',id=p['id'])
         self.assertEqual(len(self.post('list')['items']),3)
+
+    def test_training_failure_records_stage_without_document_text(self):
+        from unittest.mock import patch
+        def fail(rt,user,b,save,progress):
+            progress('fusion',100,500)
+            raise RuntimeError('private-document-content')
+        with patch('api.lung_training.run',fail),self.assertLogs('api.materials') as logs:
+            r=self.c.post('/api/portal/resident/material-lung',json={'task':'TRAIN-validation'})
+        self.assertEqual(r.status_code,500)
+        state=self.post('training-status',task='TRAIN-validation')
+        self.assertEqual(state['failed_phase'],'fusion')
+        self.assertEqual(state['count'],100)
+        self.assertIn('融合',state['error'])
+        self.assertIn('RuntimeError',str(logs.output))
+        self.assertNotIn('private-document-content',str(logs.output)+str(state)+r.text)

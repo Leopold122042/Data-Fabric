@@ -1,3 +1,4 @@
+import {editQuery} from './saved-query.js';
 import {icon} from '/static/shared/icons.js?v=0.1.50';
 
 const main=document.querySelector('#main');
@@ -21,50 +22,8 @@ async function portalRequest(path,body) {
   return data;
 }
 
-function showCustomService(service={},trial=true) {
-  const dialog=main.querySelector('#custom-service-dialog');
-  const title=!trial?'运行自定义服务':service.version?'修改自定义服务':'新建自定义服务';
-  dialog.innerHTML=`<form>
-    <h2 id="custom-service-title">${title}</h2>
-    ${trial?`<label>服务名称<input class="field-input" name="name" maxlength="100" value="${esc(service.name)}" required></label>
-      <label>业务说明<textarea class="field-input" name="description" rows="6" maxlength="3000" required placeholder="例如：找出做过血肌酐检验的患者，返回患者 ID、性别和科室，按整行去重。">${esc(service.description)}</textarea></label>
-      <label class="mini-check"><input type="checkbox" name="shared" ${service.shared?'checked':''}>向具备来源数据权限的工作台用户共享此服务</label>`
-    :`<p><strong>${esc(service.name)}</strong></p><p class="custom-service-description">${esc(service.description)}</p>
-      <label>本次补充条件（选填）<textarea class="field-input" name="conditions" rows="3" maxlength="800" placeholder="例如：仅查 2025 年 1 月至 6 月的内分泌科记录。">${esc(service.conditions)}</textarea></label>`}
-    <label>AI 接口<select class="field-input" name="provider"><option value="">系统默认</option></select></label>
-    <p role="alert"></p>
-    <div class="result-code-actions"><button type="button" class="button" data-close>取消</button>
-      <button type="submit" class="button primary">生成方案</button></div>
-  </form>`;
-  const form=dialog.querySelector('form'),status=form.querySelector('[role="alert"]');
-  const submit=form.querySelector('[type="submit"]');
-  form.querySelector('[data-close]').onclick=()=>dialog.close();
-  form.onsubmit=async event=>{
-    event.preventDefault();
-    submit.disabled=true;
-    status.textContent='正在根据业务说明生成方案…';
-    const fields=new FormData(form),provider=fields.get('provider');
-    const body=trial?{name:fields.get('name'),description:fields.get('description'),shared:fields.has('shared'),
-      ...(service.version?{id:service.id,expected_version:service.version}:{})}
-      :{conditions:fields.get('conditions'),expected_version:service.version};
-    try{
-      const path=trial?'custom-services/preview':'custom-services/'+encodeURIComponent(service.id)+'/prepare';
-      const result=await portalRequest(path,{...body,...(provider?{provider}:{})});
-      if(dialog.open&&form.isConnected)location.assign('/user?page=ask&flow='+encodeURIComponent(result.flow.id));
-    }catch(error){
-      status.textContent=error.message;
-    }finally{
-      submit.disabled=false;
-    }
-  };
-  dialog.showModal();
-  portalRequest('ai/providers').then(data=>{
-    if(!form.isConnected)return;
-    const picker=form.elements.provider;
-    for(const option of data.providers||[]){
-      if(option.configured)picker.add(new Option([option.name,option.model].filter(Boolean).join(' · '),option.id));
-    }
-  }).catch(()=>{});
+function showCustomService(service={}){
+  editQuery(service,()=>location.assign('/user/services?view=mine'));
 }
 
 function definitionList(lines){
@@ -101,11 +60,10 @@ function serviceCard(service){
     <h2>${esc(service.name)}</h2><p class="service-summary">${esc(service.description)}</p>
     ${status?`<p class="service-state">${esc(status)}</p>`:''}
     <div class="service-card-actions">
-      ${service.runnable?`<button type="button" class="button small primary" data-custom-service="${esc(service.id)}">运行服务</button>`:''}
+      ${service.runnable?`<button type="button" class="button small primary" data-custom-service="${esc(service.id)}">使用</button>`:''}
       ${service.editable&&directory.can_prepare_custom_service?`<button type="button" class="button small" data-custom-service="${esc(service.id)}"
-        data-mode="edit">修改说明</button>`:''}
+        data-mode="edit">编辑</button>`:''}
     </div>
-    <details><summary data-press-feedback><span class="qj-hover-label">服务详情</span></summary>${definitionList([['说明',service.description]])}</details>
   </article>`;
 }
 
@@ -215,7 +173,8 @@ main.addEventListener('click', event => {
   const action=event.target.closest('[data-custom-service]');
   if(action){
     const service=directory.services.find(item=>item.id===action.dataset.customService);
-    if(service)showCustomService(service,action.dataset.mode==='edit');
+    if(service&&action.dataset.mode==='edit')showCustomService(service);
+    else if(service)location.assign('/user?page=ask&saved_query='+encodeURIComponent(service.id));
   }
   if(event.target.closest('#reload-service-discovery'))loadDiscovery();
 
@@ -306,7 +265,7 @@ function renderCards(){
       (candidateState==='all'||item.status===candidateState)&&[item.name,item.description]
         .some(value=>normalize(value).includes(search)));
     const processing=candidateState==='all'?[['table','清洗与合并'],['training','训练数据集构建'],['forecast','随机森林分类评估'],['rag','文档切片与检索索引']].filter(([,name])=>normalize(name).includes(search)).map(([mode,name])=>
-      `<article class="service-card"><span class="service-kind">数据加工</span><h2>${name}</h2><p class="service-summary">使用已保存的查询结果，核对字段后运行。</p><div class="service-card-actions"><button class="button small primary" data-processing="${mode}">运行服务</button></div></article>`).join(''):'';
+      `<article class="service-card"><span class="service-kind">数据加工</span><h2>${name}</h2><p class="service-summary">使用已保存的查询结果，核对字段后运行。</p><div class="service-card-actions"><button class="button small primary" data-processing="${mode}">使用</button></div></article>`).join(''):'';
     const entries=common+processing+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
     const empty=candidateState==='needs_context'&&!search
       ?'当前账户暂无查询推荐。':'没有匹配的服务。';
@@ -391,20 +350,10 @@ async function load(){
     </div>
     <section id="service-panel" role="tabpanel" tabindex="0"></section>
     <p id="service-error" class="notice error" role="alert" hidden></p>
-    <dialog id="custom-service-dialog" class="result-code-dialog dataset-service-dialog custom-service-dialog" aria-labelledby="custom-service-title"></dialog>`;
+    ` ;
   switchView(currentView(),false);
   window.addEventListener('popstate',()=>switchView(currentView(),false));
-  const resume=new URLSearchParams(location.search).get('trial');
-  if(directory.can_prepare_custom_service&&resume){
-    try{
-      const {flow}=await portalRequest('queries/'+encodeURIComponent(resume));
-      if(flow?.custom_service)showCustomService(flow.custom_service,flow.custom_service.trial);
-    }catch(error){
-      const status=main.querySelector('#service-error');
-      status.textContent=error.message;
-      status.hidden=false;
-    }
-  }
+
 }
 
 load().catch(error => {

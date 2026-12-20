@@ -14,14 +14,11 @@ def text_value(body, key, label, maximum, *, optional=False):
     return raw.strip()
 
 
-def trial_context(store, body, principal):
+def save_query(store, body, principal):
     if not isinstance(body,dict):
-        raise DomainError('请填写自定义服务说明')
+        raise DomainError('请填写服务名称和查询语句')
     name = text_value(body,'name','服务名称',100)
-    description = text_value(body,'description','业务说明',3000)
-    shared = body.get('shared',False)
-    if type(shared) is not bool:
-        raise DomainError('请选择是否共享服务')
+    description = text_value(body,'description','查询语句',4000)
     service_id = body.get('id')
     version = 0
     if service_id is not None:
@@ -33,14 +30,15 @@ def trial_context(store, body, principal):
         version = body.get('expected_version')
         if type(version) is not int or version != service['version']:
             raise DomainError('服务说明已更新，请刷新后再修改',409)
-    return {'id':service_id or new_id('CUSTOM'),'version':version,'name':name,
-            'description':description,'shared':shared,'trial':True}
+    return store.save(KIND,service_id or new_id('CUSTOM'),dict(owner=principal['id'],
+                      name=name,description=description),version,principal['id'],'保存查询语句')
 
 
 def require_service_scope(store, service, principal):
-    if service['owner'] != principal['id'] and not service['shared']:
+    if service['owner'] != principal['id'] and not service.get('shared'):
         raise DomainError('当前账户无法使用这项自定义服务',403)
-    require_object_scope(principal,store,service['source_objects'])
+    if service.get('source_objects'):
+        require_object_scope(principal,store,service['source_objects'])
 
 
 def current_service(store, context, principal):
@@ -59,14 +57,13 @@ def current_service(store, context, principal):
 
 def service_card(store, service, principal):
     owner = service['owner']==principal['id']
-    try:
-        require_service_scope(store,service,principal)
-        runnable = True
-    except DomainError:
-        if not owner:
+    if not owner:
+        try:
+            require_service_scope(store,service,principal)
+        except DomainError:
             return None
-        runnable = False
-    return {key:service[key] for key in ('id','version','name','description','shared')} | {
-        'category':'自定义服务','custom_service':True,'editable':owner,'runnable':runnable,
-        'status':'工作台共享' if service['shared'] else '仅自己可用',
+    shared=bool(service.get('shared'))
+    return {key:service[key] for key in ('id','version','name','description')} | {
+        'category':'自定义服务','custom_service':True,'editable':owner,'shared':shared,
+        'status':'工作台共享' if shared else '仅自己可用',
     }

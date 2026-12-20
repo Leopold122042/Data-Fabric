@@ -67,8 +67,39 @@ def note(data,path,expected):
     if expected not in txt:return ''
     return '\n'.join(x.strip() for x in txt.splitlines() if x.strip() and not re.search(r'机构|模拟|合成|医院|就诊号|报告号|病理|良性|恶性|腺癌|随访|\d{4}-\d{2}-\d{2}',x))
 
-def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress=lambda *args:None):
+def training_tables(db,tables,archive):
     t=read_tables(db,tables)
+    if any(not v.empty for k,v in t.items() if k!='index'):
+        return t
+    # A metadata-only publication retains the verified index but no business rows.
+    import tempfile
+    from management.catalog.directory_index import build as index_files
+    hashes=dict(zip(t['index'].file,t['index'].sha256))
+    files={LABELS[k].split(' · ')[0] for k in USED if k!='index'}
+    with tempfile.TemporaryDirectory() as tmp,zipfile.ZipFile(archive) as src:
+        def entries():
+            for key in sorted(files):
+                data=src.read(key)
+                if sha(data)!=hashes.get(key):
+                    raise DomainError('结构化文件与登记版本不一致，请重新扫描。',409)
+                yield key,data
+        path=Path(tmp)/'tables.sqlite'
+        snapshot,summary=index_files(path,'training',entries())
+        names={v['logical_label']:name for name,v in snapshot['tables'].items()}
+        with closing(sqlite3.connect(path)) as con:
+            for key in USED:
+                if key=='index':continue
+                name=names.get(LABELS[key])
+                if not name or not re.fullmatch(r'dir_[a-zA-Z0-9_]+',name):
+                    raise DomainError('原始归档未能恢复所需逻辑表，请核对来源版本。',409)
+                frame=pd.read_sql_query('SELECT * FROM "'+name+'"',con)
+                if list(frame.columns)!=list(t[key].columns):
+                    raise DomainError('原始归档与登记字段不一致，请重新扫描。',409)
+                t[key]=frame
+    return t
+
+def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress=lambda *args:None):
+    t=training_tables(db,tables,archive)
     progress('features',len(t['specimen']),len(t['specimen']))
     df,units,labs=features(t)
     progress('fusion',0,len(df))

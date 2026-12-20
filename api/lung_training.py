@@ -118,18 +118,14 @@ def run(rt,user,b,save,progress=lambda *args:None):
     archive=root/('lung-'+product.CONFIG['manifest_sha256']+'.zip')
     with lock:
         progress('source',0,0)
-        if not archive.exists():
-            with tempfile.TemporaryDirectory(dir=root) as tmp:
-                path=Path(tmp)/'source.zip'
-                expected=product.read_tables(db,tables)['index']
-                hashes=dict(zip(expected.file,expected.sha256))
-                with zipfile.ZipFile(path,'w') as z:
-                    for name,data in github(cfg):
-                        if name in hashes:
-                            if product.sha(data)!=hashes.pop(name):raise DomainError('文件版本已变化，请重新扫描目录')
-                            z.writestr(name,data)
-                if hashes:raise DomainError('目录中缺少已登记文件')
-                os.replace(path,archive)
+        from execution.lung_reports import reader
+        try:
+            import pyarrow,openpyxl,sklearn
+        except ImportError as exc:
+            raise DomainError('训练集打包或划分依赖加载失败，请在平台环境执行 python -m pip install -r requirements.txt 后重启。',503) from exc
+        reader()
+        expected=product.read_tables(db,tables)['index']
+        ensure_archive(archive,cfg,dict(zip(expected.file,expected.sha256)))
         raw,report=product.build(db,tables,archive,root/'lung-ocr',ratios,minimum,size,progress)
         from api.composer import fresh
         authorize(rt,fresh(rt,user),plan)
@@ -141,3 +137,33 @@ def run(rt,user,b,save,progress=lambda *args:None):
         return save('product',dict(name=NAME,lung=ref,plan=plan,report=report,rows=report['accepted'],
                     sha=product.sha(raw),refs=[],goal=str(b.get('goal',''))[:1500]),raw)
 
+
+def ensure_archive(archive,cfg,hashes):
+    """Verify the complete registered inventory even on a warm start."""
+    import tarfile,time,uuid
+    if archive.exists():
+        try:
+            with zipfile.ZipFile(archive) as src:
+                if (len(src.filelist)==len(hashes) and set(src.namelist())==hashes.keys()
+                        and all(product.sha(src.read(k))==v for k,v in hashes.items())):
+                    return
+        except (zipfile.BadZipFile,EOFError):
+            pass
+        archive.rename(archive.with_suffix('.invalid-'+uuid.uuid4().hex))
+    for attempt in range(2):
+        try:
+            with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+                path=Path(tmp)/'source.zip'
+                remaining=dict(hashes)
+                with zipfile.ZipFile(path,'w') as z:
+                    for name,data in github(cfg):
+                        if name not in remaining or product.sha(data)!=remaining.pop(name):
+                            raise DomainError('源文件版本与目录不一致，请重新扫描并核对来源版本。',409)
+                        z.writestr(name,data)
+                if remaining:raise DomainError('目录中缺少已登记文件，请重新扫描并核对来源版本。',409)
+                os.replace(path,archive)
+                return
+        except (httpx.TransportError,tarfile.TarError,EOFError) as exc:
+            if attempt:
+                raise DomainError('GitHub 原始归档下载中断或不完整，请检查 codeload.github.com 的网络和证书后重试。',503) from exc
+            time.sleep(1)

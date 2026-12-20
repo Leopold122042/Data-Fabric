@@ -1,3 +1,4 @@
+import {editQuery} from './saved-query.js';
 import {mountSuggestions} from './recommendations.js?v=0.2.1';
 import {insightHTML} from './insight.js?v=135';
 import {arrangeTools} from './processing.js?v=inline1';
@@ -81,7 +82,7 @@ function recentTable(rows) {
  if (!rows.length) return '<div class="empty">还没有查询记录。从上方选择一种方式，开始第一次查询。</div>';
  const records = rows.map(row => {
   const professional = row.query_mode === 'professional';
-  const href = row.query_mode==='composer'?'?page=ask&amp;workflow='+encodeURIComponent(row.id):`?page=${professional ? 'query' : 'ask'}&amp;flow=${encodeURIComponent(row.id)}`;
+  const href = row.query_mode==='training'?'?page=ask&amp;training='+encodeURIComponent(row.id):row.query_mode==='composer'?'?page=ask&amp;workflow='+encodeURIComponent(row.id):`?page=${professional ? 'query' : 'ask'}&amp;flow=${encodeURIComponent(row.id)}`;
   const title = esc((row.request_text || '未命名查询').split('\n')[0]);
   return `<tr>
    <td><a class="query-title" href="${href}"><span>${icon(professional ? 'sliders' : 'spark')}</span><span>${title}</span></a></td>
@@ -210,7 +211,7 @@ function metricNotice(columns=[]){
 }
 function reviseAsk(f){
  if(f.custom_service){
-  location.assign('/user/services?trial='+encodeURIComponent(f.id));
+  go('ask',null,{text:f.custom_service.description});
   return;
  }
  const text=(f.request_text||'').split(/\n(?:用户(?:补充：|针对)|本次输入框所选口径)/)[0];
@@ -251,7 +252,7 @@ function ask(initial='',initialService='',datasetDraft={}){
     <small id="query-service-status" class="query-service-status" role="status" hidden></small>`:''}
    </div>
    <div class="composer-foot">${enabled?'':'<small>当前身份不能新建查询，可返回总览查看已有记录。</small>'}
-    <div class="composer-actions">${voiceControls}<button type="button" class="button small" id="compose-flow">编辑操作</button><button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
+    <div class="composer-actions">${voiceControls}${enabled?'<button type="button" class="button small" id="save-query">保存自定义服务</button>':''}<button type="button" class="button small" id="compose-flow">编辑操作</button><button class="button primary" id="ask-submit" disabled type="submit">生成查询方案 ${icon('send')}</button></div>
    </div>
    ${enabled?`<div id="ask-voice-feedback"><p id="voice-status" class="voice-status" role="status"></p>
    <button id="voice-local-hints" class="voice-dictation" type="button" hidden>启用本地词汇提示</button>
@@ -385,6 +386,7 @@ function ask(initial='',initialService='',datasetDraft={}){
  const taskId=new URLSearchParams(location.search).get('training')
  if(taskId)import('./composer.js?v=14').then(m=>m.openFlow('','',false,'ollama',taskId)).catch(e=>toast(e.message,true))
  if(savedFlow&&!taskId)import('./composer.js?v=14').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
+ button('save-query',()=>editQuery({description:question.value},()=>toast('已保存到我的服务')));
  $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=14');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
@@ -1358,7 +1360,6 @@ function renderResult(){
     ${!dataset||delivery.can_download===true?`<button id="copy-result" class="button small">${icon('copy')}复制</button>`:''}
     ${canSelectImages?`<button id="imaging-export-selected" class="button small" disabled>${icon('download')}下载所选影像</button>`:''}
     ${delivery.can_download===true?`<button id="export-result" class="button small" title="下载本次授权交付的结果">${icon('download')}下载 XLSX</button>`:''}
-    ${flow.custom_service?.trial&&flow.created_by===currentAccess().principal?.id?'<button id="save-custom-service" class="button primary">保存自定义服务</button>':''}
     ${delivery.can_process||delivery.can_research?'<button id="research-create" class="button small">保存整个查询结果</button>':''}
     <button id="open-analysis" class="button small">复杂分析</button>
     <button id="open-result-cleaning"   type="button" class="button small"${hasCleaning?'':' disabled aria-describedby="dataset-quality-note"'}>数据清洗</button>
@@ -1568,10 +1569,7 @@ function renderResult(){
  button('open-result-cleaning',()=>hasQuality?openQuality('manual'):legacyCleaning());
  button('open-dataset-quality',()=>openQuality('auto'));
  button('export-result',()=>downloadResultFile(flow.id,delivery.delivery_id));
- button('save-custom-service',async()=>{
-  await queryAction(flow.id,'custom-service',{expected_version:flow.version});
-  location.assign('/user/services?view=mine');
- });
+
 }
 const quote=value=>'"'+String(value).replaceAll('"','""')+'"';
 function builderTables(){return [catalog.find(t=>t.id===builder.table),catalog.find(t=>t.id===builder.join)].filter(Boolean);}
@@ -1792,6 +1790,13 @@ async function renderRoute(askDraft){
   if (id) await loadFlow(id, gen);
   else if (route === 'home') await home(gen);
   else if (route === 'ask') {
+   if(params.has('saved_query')){
+    const {text}=await api('/api/portal/custom-services/'+encodeURIComponent(params.get('saved_query')));
+    if(gen!==routeGeneration)return;
+    ask(text);
+    $('#question').focus();
+    return;
+   }
    const id=askDraft?.candidate?.id??params.get('candidate');
    let candidate;
    if(id){

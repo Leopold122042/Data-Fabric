@@ -180,7 +180,10 @@ def router(runtime,identity):
             from api.materials import handle as material
             try:return material(runtime,who,action[9:],body,reply)
             except DomainError:raise
-            except Exception as exc:raise DomainError('文件解析或加工失败，请核对文件格式、字段类型和模型连接。') from exc
+            except Exception as exc:
+                from api.materials import log_failure
+                log_failure(action,exc)
+                raise DomainError('文件处理失败，请检查运行环境和平台日志。') from exc
         if action.startswith('flow-'):
             from api.composer import handle as compose
             return compose(runtime,who,action[5:],body,reply)
