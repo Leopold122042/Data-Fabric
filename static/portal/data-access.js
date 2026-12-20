@@ -184,14 +184,14 @@ export function accessDialog({api,esc,source,mode,project,countAvailable=false,o
  });
 }
 
-import {requestUse} from './permission-needs.js?v=0.1.146';
-import {mountWorkbench} from './sandbox-workbench.js?v=0.1.144';
+import {requestUse} from './permission-needs.js?v=weave1';
+import {mountWorkbench} from './sandbox-workbench.js?v=compact2';
 export function overview({host,delivery,flow,api,esc,research,analyze,save,resume,revise}){
  const g=delivery.grading,o=delivery.overview,source={flow:flow.id,delivery:delivery.delivery_id};
  const names={view:'申请查看明细',mask:'申请脱敏预览',compute:'申请统计计算',sandbox:'申请受控分析',summary:'申请查看汇总',product:'申请下载汇总产品'};
  const product=o.access?.choices?.find(c=>c.action==='product');
  const options=[...(o.access?.choices||[])].filter(c=>c.action!=='product').sort((a,b)=>Number(b.action===g.decision?.action)-Number(a.action===g.decision?.action));
- const progress=async()=> (await import('./permissions.js?v=6')).permissions({requests:true});
+ const progress=async()=> (await import('./permissions.js?v=weave1')).permissions({requests:true});
  const display=name=>esc(o.schema.find(c=>c.name===name)?.label||name);
  const partial=o.partial;
  const visible=partial?`<section aria-label="已授权结果">

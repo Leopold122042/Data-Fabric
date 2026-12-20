@@ -229,7 +229,7 @@ function serviceEditor(host, model, esc) {
 }
 
 export function openQueryRevision({dialog,model,esc,submit}) {
- dialog.innerHTML=`<header><div><h2 id="query-revision-title">修改查询方案</h2>
+ dialog.innerHTML=`<header><div><h2 id="query-revision-title">调整编织方案</h2>
   <p>更新预览后，确认当前方案才会执行查询。</p></div>
   <form method="dialog"><button type="submit" class="button small">关闭</button></form></header>
   <form class="query-revision-form"><div data-revision-editor></div>

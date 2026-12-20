@@ -90,7 +90,7 @@ export async function permissions(context={}){
   main.onclick=null;
   if(ctx.required){
    const fields={},all=Object.keys(ctx.required);
-   if(all.some(k=>!items[k])){main.textContent='字段范围已变化，请重新核对查询方案。';return}
+   if(all.some(k=>!items[k])){main.textContent='字段范围已变化，请重新核对编织方案。';return}
    for(const k of all){
     const owned=items[k].rights;
     const missing=ctx.required[k].filter(a=>!owned.includes(a)&&!(a==='summary'&&owned.includes('view')));

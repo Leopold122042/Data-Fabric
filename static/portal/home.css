@@ -406,3 +406,9 @@
 @media (max-width: 370px) {
   .qj-home .topbar-right .connection {font-size: 0; gap: 0}
 }
+
+.qj-home .entry-note {
+  display:block; margin-top:7px; font:500 13px/1.5 var(--qj-font-ui);
+  letter-spacing:normal; text-wrap:pretty;
+}
+.qj-home .entry-grid .entry .entry-caption {overflow-wrap:anywhere;white-space:normal}

@@ -3,7 +3,7 @@ import {insightHTML} from './insight.js?v=135';
 export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,cleaning,goal,onChange}){
  const dialog=document.createElement('dialog');
  dialog.className='research-dialog analysis-modal';
- dialog.innerHTML='<header><strong>进一步分析</strong><button class="button small">关闭</button></header><section></section><details class="details"><summary>原查询的其他操作</summary><p>以下操作使用原查询结果，不包含后续版本的修改。</p><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-analysis>更多统计方法</button></div></details><p role="alert"></p>';
+ dialog.innerHTML='<header><strong>进一步分析</strong><button class="button small">关闭</button></header><section></section><details class="details"><summary>原查询的其他操作</summary><p>以下操作使用原编织成果，不包含后续版本的修改。</p><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-analysis>更多统计方法</button></div></details><p role="alert"></p>';
  document.body.append(dialog);
  dialog.onclose=()=>dialog.remove();
  dialog.querySelector('button').onclick=()=>dialog.close();
@@ -50,7 +50,7 @@ export function sandbox({api,esc,source,delivery,analyze,save,mode,permissions,c
   if(delivery?.grading?.lineage){
    const lineage=document.createElement('button');lineage.className='button small';lineage.textContent='产品血缘';
    lineage.onclick=async()=>{
-    const {showLineage}=await import('./processing.js?v=inline1');
+    const {showLineage}=await import('./processing.js?v=weave1');
     const steps=[],seen=new Set();
     let v=r.versions.find(x=>x.id===parent);
     while(v&&!seen.has(v.id)){seen.add(v.id);steps.unshift(v.label);v=r.versions.find(x=>x.id===v.parent)}

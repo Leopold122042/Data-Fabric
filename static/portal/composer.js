@@ -1,5 +1,5 @@
 import {inline} from './inline.js';
-import {panels,editor,searchable} from './flow-panels.js';
+import {panels,editor,searchable} from './flow-panels.js?v=weave1';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const opt=(v,n,x)=>`<option value="${esc(v)}" ${String(v)===String(x)?'selected':''}>${esc(n)}</option>`;
 const btn=(a,n,i='',p=false)=>`<button type="button" class="button small ${p?'primary':''}" data-do="${a}" data-i="${i}">${n}</button>`;
@@ -84,14 +84,14 @@ export async function savedResults(root){
  root.classList.add('fc');
  try{
   const {items}=await call('saved');
-  root.innerHTML=style+'<h3>已保存的查询结果</h3>'+(items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${j.outputs} 张结果表 · ${esc(new Date(j.saved_at).toLocaleString())}</small>${btn('view','查看结果与血缘',i)}${btn('delete','删除结果',i)}</article>`).join('')||'<p>查询完成后可在方案中保存整套结果。</p>');
+  root.innerHTML=style+'<h3>已保存的编织成果</h3>'+(items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${j.outputs} 张结果表 · ${esc(new Date(j.saved_at).toLocaleString())}</small>${btn('view','查看结果与血缘',i)}${btn('delete','删除结果',i)}</article>`).join('')||'<p>编织完成后可在方案中保存整套结果。</p>');
   const results=document.createElement('div');root.append(results);
-  import('./materials.js?v=4').then(m=>m.renderProducts(results));
+  import('./materials.js?v=weave1').then(m=>m.renderProducts(results));
   root.onclick=async e=>{
    const b=e.target.closest('[data-do]');if(!b)return;
    const id=items[b.dataset.i].id;
    if(b.dataset.do==='view')return openFlow('',id);
-   if(!confirm('删除这套已保存的全部结果表？此操作无法撤销，原查询方案和血缘记录仍保留。'))return;
+   if(!confirm('删除这套已保存的全部结果表？此操作无法撤销，原编织方案和血缘记录仍保留。'))return;
    try{await call('delete-saved',{id,confirmed:true});await savedResults(root)}catch(err){alert(err.message)}
   };
  }catch(e){root.textContent=e.message}
@@ -101,14 +101,14 @@ export async function history(root){
  const hidden=await removed();
  const items=(await call('list')).items.filter(j=>!hidden.has('recent:'+j.id));
  root.classList.add('fc');
- root.innerHTML=style+`<details ${items.length?'open':''}><summary>自主方案与血缘 · ${items.length}</summary>${items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>V${Number(j.edition||1)} · ${esc(j.at.slice(0,10))} · ${({pending:'待确认',running:'执行中',done:'已完成',partial:'部分未完成'})[j.status]}</small>${btn('view','查看方案',i)}${btn('delete','删除',i)}</article>`).join('')}</details>`;
+ root.innerHTML=style+`<details ${items.length?'open':''}><summary>编织历史 · ${items.length}</summary>${items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>V${Number(j.edition||1)} · ${esc(j.at.slice(0,10))} · ${({pending:'待确认',running:'执行中',done:'已完成',partial:'部分未完成'})[j.status]}</small>${btn('view','查看方案',i)}${btn('delete','删除',i)}</article>`).join('')}</details>`;
  root.onclick=async e=>{const el=e.target.closest('[data-do]');if(!el)return;
   const id=items[el.dataset.i].id;
   if(el.dataset.do==='view')return openFlow('',id);
   if(await erase('recent:'+id))await history(root);
  }
 }
-export async function openFlow(goal='',id='',auto=false,provider='ollama',trainingTask=''){
+export async function openFlow(goal='',id='',auto=false,provider='ollama',trainingTask='',beforeTraining=null){
  const host=document.querySelector('#main')||document.body
  const page=host.querySelector('#ask-form')
  const existing=host.querySelector('dialog.fc[open]')
@@ -123,14 +123,15 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
  let failure='';
  if(auto){try{const suggestion=await call('suggest',{goal,provider});trainingPlan=suggestion.training;predicted=suggestion.steps;if(!trainingPlan&&!predicted?.length)throw Error('请补充需求或手动选择数据表。')}
  catch(e){failure=e.message}}
+ if(trainingPlan&&beforeTraining)await beforeTraining(trainingPlan);
  if(!host.isConnected||page&&!page.isConnected)return
  const d=document.createElement('dialog');d.className='fc';
- d.innerHTML=style+`<div class="fr"><strong style="font-size:20px">查询与加工方案</strong>${btn('close','关闭')}</div><div role="status"></div><div class="content"></div>`;
+ d.innerHTML=style+`<div class="fr"><strong style="font-size:20px">数据编织方案</strong>${btn('close','关闭')}</div><div role="status"></div><div class="content"></div>`;
  document.body.append(d);inline(d)
  const composer=page?.closest('.ask-workspace')
  if(composer){
   composer.before(d)
-  d.querySelector('[data-do="close"]').textContent='新建查询'
+  d.querySelector('[data-do="close"]').textContent='新建编织'
   d.querySelector('[data-do="close"]').onclick=()=>{d.close();page.querySelector('#question')?.focus()}
  }
  d.onclose=()=>{if(!host.querySelector('dialog.fc[open]')&&page?.isConnected)remember(null);d.remove()}
@@ -240,12 +241,8 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
     <label><input data-k="deliver" type="checkbox" ${s.deliver?'checked':''}> 交付这一步的结果</label></article>`
   }).join('')}
   <div class="fr">${btn('add','＋ 添加操作')}${btn('read','＋ 添加数据表')}</div>
-  <label>用自然语言调整现有方案<input data-change placeholder="例如，保留原始数据集，再增加一份缺失率报告"></label>
-  <div class="fr fp">${btn('change','应用修改')}${btn('save','保存并核对方案','',true)}</div>`
-  if(page){
-   box.querySelector('[data-change]').closest('label').hidden=true
-   box.querySelector('[data-do="change"]').hidden=true
-  }
+  ${page?'':'<label>用自然语言调整现有方案<input data-change placeholder="例如，保留原始数据集，再增加一份缺失率报告"></label>'}
+  <div class="fr fp">${page?'':btn('change','应用修改')}${btn('save','保存并核对方案','',true)}</div>`
   editor(box,steps,catalog,selected,i=>selected=i)
  }
  let signature='',checking=false;
@@ -302,13 +299,12 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
    return (item?'<small>'+title+esc(item.status)+'</small>':'')+btn('apply-'+channel,'申请'+title,i);
   };
   return '<p>可继续加工，原始内容受保护。'+(rule?.dimensions?'安全分组为 '+esc(rule.dimensions.join('、'))+'，每组至少 '+b.minimum+' 个独立主体。':'本步骤未满足自动交付条件。')+'</p>'+
-   (s.op==='read'?'<details><summary>查看模拟样例 · 非真实记录</summary><div class="ft"><table><tr>'+s.fields.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr><tr>'+s.fields.map((x,n)=>'<td>示例值 '+(n+1)+'</td>').join('')+'</tr></table></div></details>':'')+
    (ready?'<div class="fr">'+btn('continue','进一步分析',i)+'<small>修改方案并确认后将重新取数</small>'+(b.review?choice('preview')+(b.raw_export?choice('download'):'')+btn('reload','刷新审批状态',i):'<small>提供方未开放专项申请</small>')+'</div><div data-preview="'+i+'"></div>':'');
  }
  function show(j){
   if(!d.open||!d.isConnected)return
   remember(j.id);parent=j.id;job=j;goal=j.goal;steps=j.steps;resume=j.status==='partial'?j.id:j.resume;
-  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released))?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div class="fr">${steps.map(s=>'<span class="tag">'+esc((s.deps.length?s.deps.join(' + ')+' → ':'')+s.id+' '+catalog.methods[s.op])+'</span>').join('')}</div>${steps.map((s,i)=>{
+  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released))?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div data-flow-summary></div>${steps.map((s,i)=>{
    const b=j.bindings[s.id],r=j.records[s.id],t=catalog.tables[s.table];
    const fields=catalog.roots.includes(s.op)&&s.op!=='read'?b.fields:s.fields.length?s.fields:b.fields;
    return `<article><div class="fr"><strong>${esc(s.id)} · ${esc(catalog.methods[s.op])}</strong><span class="tag">${esc(b.location)}</span>${s.deliver?esc(b.protected&&!b.visible&&!b.released?'仅可计算':!b.visible?'需申请查看':b.download?'可查看和下载':'仅查看'):''}</div>
@@ -319,9 +315,9 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
     ${s.aliases?'<p>'+esc(Object.entries(s.aliases).map(([k,v])=>k+' → '+v).join('、'))+'</p>':''}
     ${s.metrics?'<p>'+s.metrics.map(m=>esc(m.name+' = '+catalog.metrics[m.op]+'('+m.fields.join('、')+')'+(m.percent!=null?' P'+m.percent:'')+(m.digits!=null?' · '+m.digits+' 位小数':''))).join(' · ')+'</p>':''}
     ${r?.imputation?'<small>'+esc(Object.entries(r.imputation).map(([k,v])=>k+' · '+v.method+' 填补 '+v.rows+' 行').join('、')||'无需填补')+'</small>':''}
-    ${j.issues?.[s.id]?'<p role="alert">'+esc(j.issues[s.id])+'</p>':r?.error?'<p>'+esc(r.error)+'</p>':r?.status==='running'?'<small>正在执行…</small>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small><details><summary>字段血缘</summary>${Object.entries(r.lineage).map(([k,v])=>'<p>'+esc(v.join(' + '))+' → '+esc(catalog.methods[s.op])+' → '+esc(k)+'</p>').join('')}</details>`:''}
+    ${j.issues?.[s.id]?'<p role="alert">'+esc(j.issues[s.id])+'</p>':r?.error?'<p>'+esc(r.error)+'</p>':r?.status==='running'?'<small>正在执行…</small>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small>`:''}
     ${r?.status==='done'&&s.deliver&&b.visible?`<div class="fr">${btn('preview','查看结果',i)}${b.download?btn('download','下载 CSV',i):''}</div><div data-preview="${i}"></div>`:''}</article>`
-  }).join('')}<div class="fr fp">${j.saved&&j.steps.some(s=>s.deliver&&j.bindings[s.id].download)?btn('process','继续加工'):''}${['done','partial'].includes(j.status)?btn('adapt','根据执行反馈调整方案'):''}${btn('edit',j.status==='partial'?'修改后继续':'修改方案')}${j.status==='pending'?(steps.some(s=>s.op==='join'&&j.issues?.[s.id])?'请先修改上述关联字段':btn('execute','确认并执行','',true)):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存整个查询结果','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
+  }).join('')}<div class="fr fp">${j.saved&&j.steps.some(s=>s.deliver&&j.bindings[s.id].download)?btn('process','继续加工'):''}${['done','partial'].includes(j.status)?'<details class="adjust-plan"><summary>调整编织方案</summary><div class="fr">'+btn('edit','手动修改')+btn('adapt','按执行反馈调整')+'</div></details>':btn('edit','调整编织方案')}${j.status==='pending'?(steps.some(s=>s.op==='join'&&j.issues?.[s.id])?'请先修改上述关联字段':btn('execute','确认并执行','',true)):j.status==='running'?'正在执行…':j.status==='partial'?'部分步骤未完成，可修改后继续':j.saved?(Object.values(j.bindings).some(x=>x.protected)?'结果保留 7 天 · 可在产品血缘中查看':'已保存全部结果 · 可在产品血缘中查看'):j.status==='done'?btn('persist','保存为数据产品','',true)+'<small>未保存结果临时保留 1 小时</small>':'部分步骤未完成，请修改后继续。'}</div>`
   panels(box,j,catalog,i=>{selected=i;edit()},key=>openFlow('',key))
   if(j.status==='done'){
    const view=box.querySelector('article:not([hidden]) [data-do="preview"]')
@@ -406,10 +402,10 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
   if(a==='process'){
    let panel=box.querySelector('[data-processing]');
    if(!panel){panel=document.createElement('div');panel.dataset.processing='';box.append(panel)}
-   return import('./materials.js?v=4').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
+   return import('./materials.js?v=weave1').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
   }
   if(a==='refresh')return recheck(true);
-  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=8');
+  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=weave1');
    const index=el.dataset.i===''?undefined:i,ctx=permissionContext(job,catalog,index);
    if(job.status==='pending'&&ctx.notes.some(n=>n.includes('专项')))ctx.applySpecial=async purpose=>{
     const r=await call('request',{id:job.id,version:job.version,key:index===undefined?'*':steps[index].id,channel:'plan',purpose});
@@ -470,7 +466,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
    }else if(['preview','download'].includes(a)){
     const offset=Number(el.dataset.offset||0),key=steps[i].id;
     const data=await call(a,{id:job.id,key,offset});
-    if(a==='download'){const link=document.createElement('a');link.href=URL.createObjectURL(data);link.download='查询结果-'+key+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);return}
+    if(a==='download'){const link=document.createElement('a');link.href=URL.createObjectURL(data);link.download='编织成果-'+key+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);return}
     const step=steps[i],x=data.columns.indexOf(step.fields[0]),y=data.columns.indexOf(step.fields[1]);
     const chart=step.op==='chart'?data.data.map(r=>'<div class="fr"><span>'+esc(r[x])+'</span><meter min="0" max="'+Math.max(1,...data.data.map(t=>Math.abs(Number(t[y]))))+'" value="'+Math.abs(Number(r[y]))+'"></meter>'+esc(r[y])+'</div>').join(''):'';
     box.querySelector('[data-preview="'+i+'"]').innerHTML=chart+`<div class="ft"><table><thead><tr>${data.columns.map(c=>'<th>'+esc(c)+'</th>').join('')}</tr></thead><tbody>${data.data.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>${data.data.length?'':job.bindings[key].protected?'当前没有能交付的分组，可能没有匹配记录或分组未达到要求。':'没有符合条件的记录'}${offset?btn('preview','上一页',i).replace('<button','<button data-offset="'+(offset-100)+'"'):''}${offset+100<job.records[key].rows&&(!job.bindings[key].protected||offset===0)||job.bindings[key].protected&&!job.bindings[key].visible&&offset===0&&data.data.length===100?btn('preview','下一页',i).replace('<button','<button data-offset="'+(offset+100)+'"'):''}`;searchable(box.querySelector('[data-preview="'+i+'"]'));return

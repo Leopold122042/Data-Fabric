@@ -3,9 +3,9 @@ import {icon} from '/static/shared/icons.js?v=0.1.50';
 
 const main=document.querySelector('#main');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const tabs={available:'可用服务',mine:'我的服务',skills:'技能',products:'数据产品',tasks:'我的任务'};
+const tabs={available:'可用服务',mine:'我的服务',products:'我的产品',tasks:'我的任务'};
 const personalStates={owned:'我创建的',shared:'共享给我'};
-const candidateStates={all:'全部',ready:'可查询',needs_context:'查询推荐',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
+const candidateStates={all:'全部',ready:'可查询',needs_context:'编织推荐',restricted:'需授权',offline:'来源离线',needs_review:'待复核'};
 let directory;
 let view='available';
 let personalState='owned';
@@ -71,7 +71,7 @@ function discoveryCard(item,canRun) {
   const plan=item.plan||{};
   const runnable=item.status==='ready',canComplete=item.status==='needs_context';
   const status=runnable?(item.sandbox_only&&!plan.metrics?.length?'受控分析':'可查询'):item.status==='restricted'?'需授权':candidateStates[item.status];
-  const queryLabel=canComplete?'编辑问题':'查询';
+  const queryLabel=canComplete?'补充需求':'开始编织';
   const params=new URLSearchParams({page:'ask',candidate:item.id,candidate_version:item.version});
   const detail=canComplete?[['推荐依据',item.reason],['参考来源',item.sources?.join('、')]]:[
     ['交付范围',item.grading_hint],
@@ -163,6 +163,7 @@ main.addEventListener('click', event => {
   if(tab){switchView(tab.dataset.view);return;}
   const filter=event.target.closest('[data-filter]');
   if(filter){
+    if(view==='skills'){candidateState=filter.dataset.filter;switchView('available');return;}
     if(view==='available')candidateState=filter.dataset.filter;
     else if(view==='mine')personalState=filter.dataset.filter;
     updateFilterState();
@@ -199,7 +200,7 @@ const normalize=value=>String(value??'').normalize('NFKC').trim().toLowerCase();
 
 function updateFilterState(){
   for(const button of main.querySelectorAll('[data-filter]')){
-    button.setAttribute('aria-pressed',String(button.dataset.filter===(view==='mine'?personalState:candidateState)));
+    button.setAttribute('aria-pressed',String(view!=='skills'&&button.dataset.filter===(view==='mine'?personalState:candidateState)));
   }
 }
 
@@ -208,7 +209,7 @@ function skillCard(item){
   return `<article class="service-card"><h2>${esc(item.name)}</h2>
     <p class="service-summary">${esc(item.description)}</p><p>已发布 · v${esc(item.version)}</p>
     ${item.source?`<small>SkillHub · ${esc(item.source.coordinate)} · ${esc(item.source.version)}</small>`:''}
-    <div class="service-card-actions"><a class="button small" href="${href}">开始查询</a></div>
+    <div class="service-card-actions"><a class="button small" href="${href}">开始编织</a></div>
     </article>`;
 }
 
@@ -223,7 +224,7 @@ async function loadSkills(){
 
 function renderFilters(){
   const host=main.querySelector('#service-filters');
-  const choices=view==='skills'?{}:view==='mine'?personalStates:candidateStates;
+  const choices=view==='mine'?personalStates:candidateStates;
   host.hidden=!Object.keys(choices).length;
   host.innerHTML=Object.entries(choices).map(([key,label])=>{
     const candidates=discoveryData?.candidates;
@@ -235,6 +236,11 @@ function renderFilters(){
       ?` <span>${key==='all'?candidates.length:candidates.filter(item=>item.status===key).length}</span>`:'';
     return `<button type="button" data-filter="${key}" data-press-feedback><span class="qj-hover-label">${label}${count}</span></button>`;
   }).join('');
+  if(view!=='mine'){
+    host.insertAdjacentHTML('beforeend','<button type="button" data-skill-filter>分析技能</button>');
+    host.lastElementChild.onclick=()=>switchView('skills');
+    host.lastElementChild.setAttribute('aria-pressed',String(view==='skills'));
+  }
   updateFilterState();
 }
 
@@ -265,20 +271,20 @@ function renderCards(){
       (candidateState==='all'||item.status===candidateState)&&[item.name,item.description]
         .some(value=>normalize(value).includes(search)));
     const processing=candidateState==='all'?[['table','清洗与合并'],['training','训练数据集构建'],['forecast','随机森林分类评估'],['rag','文档切片与检索索引']].filter(([,name])=>normalize(name).includes(search)).map(([mode,name])=>
-      `<article class="service-card"><span class="service-kind">数据加工</span><h2>${name}</h2><p class="service-summary">使用已保存的查询结果，核对字段后运行。</p><div class="service-card-actions"><button class="button small primary" data-processing="${mode}">使用</button></div></article>`).join(''):'';
+      `<article class="service-card"><span class="service-kind">数据加工</span><h2>${name}</h2><p class="service-summary">使用已保存的编织成果，核对字段后运行。</p><div class="service-card-actions"><button class="button small primary" data-processing="${mode}">使用</button></div></article>`).join(''):'';
     const entries=common+processing+candidates.map(item=>discoveryCard(item,discoveryData.can_run)).join('');
     const empty=candidateState==='needs_context'&&!search
-      ?'当前账户暂无查询推荐。':'没有匹配的服务。';
+      ?'当前账户暂无编织推荐。':'没有匹配的服务。';
     host.innerHTML=entries?`<div class="service-grid">${entries}</div>`:
       discoveryData?`<p class="service-empty" role="status">${empty}</p>`:'';
     host.querySelectorAll('[data-processing]').forEach(b=>b.onclick=async()=>{
       let area=host.querySelector('[data-operation]');
       if(!area){area=document.createElement('div');area.dataset.operation='';host.prepend(area)}
-      const m=await import('./materials.js?v=4');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
+      const m=await import('./materials.js?v=weave1');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
     });
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
-      const {permissions}=await import('./permissions.js?v=6');
+      const {permissions}=await import('./permissions.js?v=weave1');
       await permissions({apply:true,candidate:{id:item.id,version:item.version},...item.permission_request});
     });
     return;
@@ -300,20 +306,30 @@ function switchView(next,updateUrl=true){
     history.pushState(null,'',url);
   }
   for(const tab of main.querySelectorAll('[data-view]')){
-    const active=tab.dataset.view===view;
+    const active=tab.dataset.view===(view==='skills'?'available':view);
     tab.setAttribute('aria-selected',String(active));
     tab.tabIndex=active?0:-1;
   }
   const panel=main.querySelector('#service-panel');
-  panel.setAttribute('aria-labelledby','service-tab-'+view);
+  panel.setAttribute('aria-labelledby','service-tab-'+(view==='skills'?'available':view));
   const products=view==='products'||view==='tasks';
   main.querySelector('.service-tools').style.display=products?'none':'';
   if(products){
     const host=document.createElement('div');panel.replaceChildren(host);
     const target=view;
-    const flows=document.createElement('div');panel.prepend(flows);
-    import('./composer.js?v=14').then(m=>m.history(flows)).catch(()=>{});
-    import('./weave.js?v=7').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
+    if(target==='tasks'){
+      const running=document.createElement('div');
+      panel.prepend(running);
+      import('./materials.js?v=weave1').then(m=>m.renderProducts(running,'tasks')).catch(()=>running.textContent='任务加载失败，请刷新。');
+    }
+    if(target==='products'){
+      const saved=document.createElement('div');
+      saved.className='product-library';
+      panel.prepend(saved);
+      saved.innerHTML='<div class="library-links"><a class="button small" href="/user?page=ask&analysis=1">交付版本与科研项目</a><a class="button small" href="/static/portal/knowledge-graph.html?view=history">编织历史与血缘</a></div><div>正在读取产品…</div>';
+      import('./composer.js?v=weave1').then(m=>m.savedResults(saved.lastElementChild)).catch(()=>saved.lastElementChild.textContent='产品加载失败，请刷新。');
+    }
+    import('./weave.js?v=weave1').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }
   panel.innerHTML=`
@@ -329,7 +345,7 @@ function switchView(next,updateUrl=true){
 
 function currentView(){
   const next=new URLSearchParams(location.search).get('view');
-  return Object.hasOwn(tabs,next)?next:'available';
+  return next==='skills'||Object.hasOwn(tabs,next)?next:'available';
 }
 
 async function load(){

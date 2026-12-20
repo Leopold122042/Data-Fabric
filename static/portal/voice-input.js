@@ -168,7 +168,7 @@ export function mountVoiceInput(form) {
         if (snapshot.length - length + text.length > input.maxLength) {
           selected[index] = previous;
           select.value = String(previous);
-          display('idle', '这项候选超出了查询字数上限。');
+          display('idle', '这项候选超出了需求字数上限。');
           return;
         }
         input.setRangeText(text, start, start + length, 'preserve');
@@ -193,7 +193,7 @@ export function mountVoiceInput(form) {
     const separator = end && !/\s$/.test(input.value) ? ' ' : '';
     const available = input.maxLength - end - separator.length;
     if (available < 1) {
-      display('idle', '查询已达到字数上限，请编辑后再继续。');
+      display('idle', '需求描述已达到字数上限，请编辑后再继续。');
       input.focus();
       return;
     }
@@ -316,7 +316,7 @@ export function mountVoiceInput(form) {
       if (!Recognition) {
         useDictation('当前浏览器使用系统听写输入。');
       } else if (input.value.length >= input.maxLength) {
-        display('idle', '查询已达到字数上限，请编辑后再继续。');
+        display('idle', '需求描述已达到字数上限，请编辑后再继续。');
       } else {
         clearCandidates();
         start();

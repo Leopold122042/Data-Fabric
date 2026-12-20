@@ -9,9 +9,9 @@ const groups=[
   ['services','数据服务','/user/services','database'],
   ['graph','数据世界','/static/portal/knowledge-graph.html','network'],
  ]},
- {label:'查询方式',links:[
-  ['ask','自然语言查询','/user?page=ask','spark'],
-  ['query','专业查询','/user?page=query','sliders'],
+ {label:'编织方式',links:[
+  ['ask','智能编织','/user?page=ask','spark'],
+  ['query','自主编织','/user?page=query','sliders'],
  ]},
 ];
 const path=location.pathname;
@@ -87,12 +87,12 @@ if(aside){
  });
 }
 
-document.querySelector('#role')?.closest('label')?.remove();
+
 const topbar=document.querySelector('.topbar-right');
-if(topbar&&!document.querySelector('#research-projects')){
+if(topbar){
  const link=document.createElement('a');
- link.className='button small';link.href='/user?page=ask&analysis=1';
- link.textContent='我的数据产品';topbar.append(link);
+ link.className='button small';link.href='/user/services?view=products';
+ link.textContent='我的产品';topbar.append(link);
 }
 if(topbar){const badge=document.createElement('button');badge.type='button';badge.className='permission-pill';badge.id='permission-pill';badge.textContent='核对账户权限…';topbar.prepend(badge);}
 
@@ -116,7 +116,7 @@ document.querySelector('#logout-button')?.addEventListener('click',async()=>{
 
 const permissionEntry=document.querySelector('#permission-pill')||document.querySelector('.profile');
 if(permissionEntry){
- const open=async(ctx={})=>(await import('./permissions.js?v=6')).permissions(ctx);
+ const open=async(ctx={})=>(await import('./permissions.js?v=weave1')).permissions(ctx);
  permissionEntry.style.cursor='pointer';
  permissionEntry.onclick=()=>open();
  const refresh=async()=>{

@@ -1,4 +1,4 @@
-﻿import {lineageMap} from './processing.js?v=inline1'
+﻿import {lineageMap} from './processing.js?v=weave1'
 const labels={done:'已完成',running:'执行中',partial:'需核对',failed:'失败',skipped:'未执行'}
 const el=(root,tag,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cls;root.append(e);return e}
 export function tabs(root,names,paint,initial=0){

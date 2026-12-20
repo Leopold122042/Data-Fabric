@@ -129,7 +129,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   const {product,item}=activity;
   const note=document.createElement('p');
   if(delivery.can_download){
-   note.textContent=(delivery.is_aggregate?'汇总产品':'查询结果')+' · L'+delivery.release_level+
+   note.textContent=(delivery.is_aggregate?'汇总产品':'编织成果')+' · L'+delivery.release_level+
     (delivery.is_aggregate?' · 仅包含允许展示的统计结果。':'')+(delivery.qr_reason||'');
    body.append(note);
    if(delivery.download_sources?.length){
@@ -140,7 +140,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   }
   function save(value,ext){
    const a=document.createElement('a');
-   a.href=URL.createObjectURL(new Blob([value]));a.download=(current()?'当前版本':'查询结果')+'.'+ext;
+   a.href=URL.createObjectURL(new Blob([value]));a.download=(current()?'当前版本':'编织成果')+'.'+ext;
    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
   }
   const fetchTable=format=>item?call('analysis/export',{product,run_id:item.id,revision:item.revision,confirmed:true,format}):call('version-table',{product,export:true});
@@ -214,7 +214,7 @@ export function arrangeTools(host,delivery,flow,ctx){
   if(ctx.full)add(body,'重新核对并查询完整结果',()=>{dialog.close();ctx.full()});
   const revise=document.getElementById('edit-query-plan');
   if(revise)add(body,'调整条件或补充字段后重新取数',()=>{dialog.close();revise.click()});
-  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=7');await openProducts(flow.request_text||'','products','')});
+  add(body,'独立数据产品 · 另选来源',async()=>{dialog.close();const {openProducts}=await import('./weave.js?v=weave1');await openProducts(flow.request_text||'','products','')});
   add(body,'源端计算 · 新任务',async()=>{dialog.close();const {launch}=await import('/static/shared/resident.js?v=1');launch(false,flow.request_text||'')});
  });
  async function restore(){

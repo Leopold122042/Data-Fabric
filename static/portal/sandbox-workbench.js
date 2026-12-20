@@ -95,7 +95,7 @@ export function mountWorkbench(root,{delivery,source,api,esc,save,analyze,resume
    <div class="actions"><button class="button" data-plan>生成分析方案</button>${r.methods[smart]?'<button class="button primary" data-smart>直接运行智能综合分析</button>':''}</div></div>
    <div data-config hidden><label>分析方法<select data-method>${Object.entries(r.methods).map(([k,v])=>opt(k,v)).join('')}</select></label>
    <div data-fields></div><button class="button primary" data-run>确认并运行</button></div>
-   <details class="details"><summary>原查询的其他操作</summary><div class="actions"><button class="button" data-save>保存到我的分析</button><button class="button" data-more>更多统计方法</button></div></details>`);
+   <details class="details"><summary>原查询的其他操作</summary><div class="actions"><button class="button" data-save>保存到我的产品</button><button class="button" data-more>更多统计方法</button></div></details>`);
   const q=s=>editor.querySelector(s),method=q('[data-method]'),fields=q('[data-fields]'),input=q('textarea');
   input.value=goal;
   input.oninput=()=>{goal=input.value;q('[data-config]').hidden=true};

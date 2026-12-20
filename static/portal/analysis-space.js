@@ -12,13 +12,13 @@ export async function bookmark(api,source,title=''){
 export function analysisSpace({api,esc,research}){
  const d=document.createElement('dialog');
  d.className='research-dialog personal-analysis';
- d.setAttribute('aria-label','我的数据产品');
- d.innerHTML=`<header><strong>我的数据产品</strong><button class="button small">关闭</button></header>
+ d.setAttribute('aria-label','交付版本与科研项目');
+ d.innerHTML=`<header><strong>交付版本与科研项目</strong><button class="button small">关闭</button></header>
  <section><div class="actions"><button class="button small" data-tab="all">最近分析</button>
  <button class="button small" data-tab="raw">原始查询</button><button class="button small" data-tab="derived">加工产品</button><button class="button small" data-tab="soon">即将过期</button><button class="button small" data-tab="saved">已保存</button><button class="button small" data-tab="jobs">进行中</button>
  <button class="button small" data-refresh>刷新</button></div>
  <p>打开历史版本会复核当前权限。重新取数需确认查询条件。</p>
- <div data-saved-flows></div><div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
+ <div data-items></div><div class="actions"><button class="button small" data-old>历史科研项目</button>
  <button class="button small" data-joint>跨机构联合计算</button></div></section><p role="alert"></p>`;
  document.body.append(d);inline(d);
  const get=s=>d.querySelector(s), area=get('[data-items]'),note=get('[role=alert]');
@@ -33,8 +33,6 @@ export function analysisSpace({api,esc,research}){
   const {removed}=await import('/static/shared/history.js');
   const hidden=await removed();
   items=(await call(api,'list')).items.filter(t=>!hidden.has('analysis:'+t.delivery));
-  const {savedResults}=await import('./composer.js?v=14');
-  await savedResults(get('[data-saved-flows]'));
   draw();
   if(d.open&&items.some(running))timer=setTimeout(()=>safe(refresh),8000);
  }
@@ -45,7 +43,6 @@ export function analysisSpace({api,esc,research}){
   finally{busy=false}
  }
  function draw(){
-  get('[data-saved-flows]').hidden=!['all','saved'].includes(tab);
   d.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('primary',b.dataset.tab===tab);b.setAttribute('aria-pressed',String(b.dataset.tab===tab))});
   const previous=new Map([...area.querySelectorAll('article')].map(c=>[c.dataset.task,c.querySelector('select')?.value]));
   area.innerHTML=items.map((t,i)=>{
@@ -127,20 +124,20 @@ export function offerReplay({api,host,source,key,tools,view}){
  button.className='button primary';
  button.textContent='核对并复用上次步骤';
  status.setAttribute('role','status');
- status.textContent=view.data_read?.mode==='fallback'?'实时读取失败。本次使用历史快照，继续将按该快照处理。':'新查询已完成。可检查上次的分析步骤后再执行。';
+ status.textContent=view.data_read?.mode==='fallback'?'实时读取失败。本次使用历史快照，继续将按该快照处理。':'新编织已完成。可检查上次的分析步骤后再执行。';
  box.append(status,button);host.prepend(box);
  let parent='',product='',completed=0;
  button.onclick=async()=>{
   button.disabled=true;
   try{
    const ref=JSON.parse(sessionStorage.getItem('mf-replay:'+key));
-   if(!ref)throw Error('找不到上次的步骤，请从「我的数据产品」重新选择。');
+   if(!ref)throw Error('找不到上次的步骤，请从「我的产品」重新选择。');
    const recipe=await call(api,'recipe',{...ref,target:source.flow,target_delivery:source.delivery});
    const path='/api/portal/queries/'+encodeURIComponent(source.flow)+'/';
    const names=recipe.controlled.map(s=>s.label);
    if(recipe.automatic)names.unshift('按当前规则自动清洗');
    if(recipe.steps.length)names.push('打开 '+recipe.steps.length+' 步分析方案供核对');
-   if(!confirm('使用本次查询结果继续？\n'+names.join(' → ')))return;
+   if(!confirm('使用本次编织成果继续？\n'+names.join(' → ')))return;
    if(recipe.automatic&&!product){
     product=(await api(path+'dataset-quality/auto',{delivery_id:source.delivery})).id;
     await tools?.select(product);
@@ -161,7 +158,7 @@ export function offerReplay({api,host,source,key,tools,view}){
    if(recipe.steps.length)await tools.start({product,item:null,steps:recipe.steps});
    status.textContent=recipe.steps.length?'方案已带入，请核对步骤后确认运行。':'已按本次结果生成新版本。';
    button.remove();
-  }catch(e){status.textContent=(completed?'已完成 '+completed+' 步，可从「我的数据产品」继续。':'')+e.message}
+  }catch(e){status.textContent=(completed?'已完成 '+completed+' 步，可从「我的产品」继续。':'')+e.message}
   finally{button.disabled=false}
  };
 }

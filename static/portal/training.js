@@ -118,7 +118,7 @@ export function training(box,msg,plan,escape,panel){
  }
  if(panel)panel.followup=update
  if(plan.missing.length){
-  q('[data-rights]').onclick=async()=>{const m=await import('./permissions.js?v=8');await m.permissions({apply:true,reason:plan.goal.slice(0,300),notes:[],required:plan.required})}
+  q('[data-rights]').onclick=async()=>{const m=await import('./permissions.js?v=weave1');await m.permissions({apply:true,reason:plan.goal.slice(0,300),notes:[],required:plan.required})}
   q('[data-check]').onclick=async()=>{try{await update()}catch(e){msg.textContent=e.message}}
  }
  q('form').onsubmit=async e=>{

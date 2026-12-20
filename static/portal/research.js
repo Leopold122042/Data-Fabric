@@ -26,13 +26,13 @@ export function research({api,esc,source,analysis=false,joint=false}){
   const {items}=await call('list');
   main.innerHTML=`<div class="research-actions">
    <button type="button" class="button primary" data-federation>跨机构联合计算</button>
-  </div><p>保留以前创建的项目。新分析可在查询结果中保存到「我的分析」。</p>
+  </div><p>保留以前创建的项目。新分析可在编织成果中保存到「我的产品」。</p>
    ${items.map((r,i)=>`<article><div><b>${esc(r.name)}</b><small>${Date.parse(r.expires)<=Date.now()?'已到期':'有效至 '+esc(expiry(r.expires))}</small></div><button class="button small" data-open="${i}" ${Date.parse(r.expires)<=Date.now()?'disabled':''}>打开</button><button class="button small" data-remove="${i}">移除</button></article>`).join('')||'<p>暂无项目</p>'}`;
 
   get('[data-federation]').addEventListener('click',()=>task(federate));
   main.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>task(async()=>show(await call('open',{id:items[b.dataset.open].id}))));
   main.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>task(async()=>{
-   if(!confirm('移除这个科研项目引用？原始查询结果会保留。'))return;
+   if(!confirm('移除这个科研项目引用？原始编织成果会保留。'))return;
    await call('archive',{id:items[b.dataset.remove].id});await list();
   }));
  }

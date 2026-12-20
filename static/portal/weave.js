@@ -62,14 +62,14 @@ function historyCard(item){
  <div>${esc(names||'暂无可展示的来源字段')} · 查看血缘图</div></summary>
  <section></section>
  ${tables.length&&!t.pinned?'<small>旧记录未保存目录版本，字段信息按现有目录解析。</small>':''}
- <p>原始查询 · ${esc(item.delivery||"旧记录未保存查询编号")}${item.parent&&item.parent!==item.delivery?'<br>直接上游 · '+esc(item.parent):''}
+ <p>原始查询 · ${esc(item.delivery||"旧记录未保存编织编号")}${item.parent&&item.parent!==item.delivery?'<br>直接上游 · '+esc(item.parent):''}
  ${item.kind!=='delivery'?'<br>本次加工 · '+esc(item.id):''}
  </p>`;
  row.ontoggle=async()=>{
   if(!row.open||row.dataset.drawn)return;
   const container=row.querySelector('section');
   try{
-   const {showLineage}=await import('./processing.js?v=inline1');
+   const {showLineage}=await import('./processing.js?v=weave1');
    container.replaceChildren();
    showLineage({grading:{lineage:t}},{container,sandbox:item.path||[]});
    row.dataset.drawn='1';
@@ -80,7 +80,7 @@ function historyCard(item){
 async function mountHistory(root){
  const {removed,erase}=await import('/static/shared/history.js');
  const hidden=await removed();
- root.insertAdjacentHTML('afterbegin',`<section><h3>我的查询与加工</h3><p>按执行时间倒序排列，点击记录查看血缘图。</p>
+ root.insertAdjacentHTML('afterbegin',`<section><h3>编织与加工记录</h3><p>按执行时间倒序排列，点击记录查看血缘图。</p>
  <div data-events></div><button type="button" class="button small">加载更多</button>
  <p role="status"></p></section><h3>其他数据产品</h3>`);
  const panel=root.firstElementChild,button=panel.querySelector('button'),msg=panel.querySelector('[role=status]');
@@ -118,7 +118,7 @@ async function mountHistory(root){
     del.onclick=async()=>{if(await erase(key))row.remove()};
     row.append(del);panel.querySelector('[data-events]').append(row);
    }
-   offset+=items.length;button.hidden=!more;msg.textContent=offset?'':'暂无已完成的查询或加工';
+   offset+=items.length;button.hidden=!more;msg.textContent=offset?'':'暂无已完成的编织记录';
   }catch(e){msg.textContent=e.message;button.textContent='重新加载'}finally{button.disabled=false}
  };
  await button.onclick();
@@ -130,13 +130,16 @@ export async function openProducts(goal='',mode='products',skill=''){
 }
 export async function mount(root,mode='products',goal='',modal=false,skill=''){
  root.classList.add('weave');
- root.innerHTML=css+(modal?'<button type="button" class="button small" style="float:right" data-close>关闭</button>':'')+`<h3>${mode==='tasks'?'我的加工任务':mode==='graph'?'产品血缘':'数据产品'}</h3><div role="status" class="wp-alert">正在核对目录与权限…</div><div data-content></div>`;
+ root.innerHTML=css+(modal?'<button type="button" class="button small" style="float:right" data-close>关闭</button>':'')+`<h3>${mode==='tasks'?'我的加工任务':mode==='graph'?'产品血缘':'产品加工'}</h3><div role="status" class="wp-alert">正在核对目录与权限…</div><div data-content></div>`;
  if(modal)root.querySelector('[data-close]').onclick=()=>root.close();
  if(mode==='graph'){
   const history=document.createElement('div');
   root.insertBefore(history,root.querySelector('[role=status]'));
-  const saved=document.createElement('section');history.before(saved);
-  import('./composer.js?v=14').then(m=>m.savedResults(saved));
+  const plans=document.createElement('section'),saved=document.createElement('section');history.before(plans,saved);
+  import('./composer.js?v=weave1').then(m=>{
+   m.history(plans).catch(()=>plans.textContent='编织历史加载失败，请刷新。');
+   m.savedResults(saved);
+  });
   void mountHistory(history);
  }
  const box=root.querySelector('[data-content]'),status=root.querySelector('[role=status]'),q=s=>box.querySelector(s);
@@ -167,7 +170,7 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   if(skill&&!['renew','discover'].includes(skill)){
    info.sources=info.sources.map(s=>({...s,choices:Object.fromEntries(Object.entries(s.choices).filter(([,v])=>v.steps.includes(info.skills[skill])))})).filter(s=>Object.keys(s.choices).length)
   }
-  const jobs=info.jobs.map((j,i)=>({j,i})).filter(({j})=>mode==='tasks'||j.status==='ready').sort((a,b)=>Number(!!b.j.favorite)-Number(!!a.j.favorite));
+  const jobs=info.jobs.map((j,i)=>({j,i})).filter(({j})=>mode==='tasks'?j.status!=='ready'||j.daily||j.paused:j.status==='ready').sort((a,b)=>Number(!!b.j.favorite)-Number(!!a.j.favorite));
   const opts=info.sources.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
   box.innerHTML=`<div data-planner></div><div data-out></div><div class="wp-grid">${jobs.map(({j,i})=>card(j,i)).join('')||'<p class="wp-empty">暂无记录</p>'}</div><div data-recipes></div>`;
   if(mode==='graph')box.querySelectorAll('[data-editions]').forEach(el=>{
@@ -190,6 +193,13 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   <label>研究目标<textarea id="wp-goal" rows="2" maxlength="600" placeholder="例如，生成空气质量与呼吸系统就诊关联分析报告">${esc(goal)}</textarea></label>
   <details><summary>设置质量验收条件</summary><div class="wp-row">${[['coverage','最低有效率 / 覆盖率 %'],['repeat','最大重复率 %'],['days','最少有效天数']].map(([k,n])=>`<label>${n}<input type="number" min="0" id="wp-${k}"></label>`).join('')}</div><small>质量报告按各表最差值验收。融合按区日覆盖率验收。预测与周报仅支持有效天数。</small></details>
   ${button('plan','智能生成方案','auto',true)} <small>仅向本机模型发送目标和模板说明。选择固定模板时仅使用上方数值条件和周期。</small></section>`;
+  if(!modal&&!goal&&!skill){
+   const fold=document.createElement('details');
+   fold.className='product-builder';
+   fold.innerHTML='<summary>创建产品或设置定期更新</summary>';
+   box.prepend(fold);
+   fold.append(q('[data-planner]'),q('[data-recipes]'));
+  }
   if(skill==='renew')q('#wp-period').value='1';
   if(source&&info.sources.some(s=>s.id===source))q('#wp-source').value=source;
   function discover(){

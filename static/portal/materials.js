@@ -1,4 +1,10 @@
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+function cell(value){
+ if(value==null)return '<small>—</small>'
+ if(typeof value!=='object')return esc(value)
+ const entries=Object.entries(value)
+ return '<details><summary>'+entries.length+' 项</summary>'+entries.map(([k,v])=>'<div>'+esc(k)+' · '+cell(v)+'</div>').join('')+'</details>'
+}
 async function call(op,b={}){
  const r=await fetch('/api/portal/resident/material-'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})
  if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||e.detail||'操作失败，请检查平台版本')}
@@ -7,11 +13,11 @@ async function call(op,b={}){
 const opt=x=>`<option value="${esc(x)}">${esc(x)}</option>`
 const button=(op,t,id='')=>`<button type="button" class="button small" data-job="${op}" data-id="${esc(id)}">${t}</button>`
 export async function renderProducts(d,mode="",goal="",source=""){
- const products=!mode;d.hidden=false;d.classList.add('mat')
+ const tasks=mode==='tasks',products=!mode||tasks;d.hidden=false;d.classList.add('mat')
  d.innerHTML=`<style>
  .mat{font-size:14px;line-height:1.7;min-width:0}.mat section{background:white;border:1px solid #dce8e4;border-radius:14px;padding:16px;margin:12px 0}
  .mat h2,.mat h3{margin:0 0 8px}.mat .row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.mat input:not([type=checkbox]),.mat select,.mat textarea{padding:8px;border:1px solid #ccdcd7;border-radius:7px;background:white;max-width:100%;color:inherit}
- .mat textarea{width:100%;box-sizing:border-box}.mat article{padding:10px 0;border-top:1px solid #e1eae6;overflow-wrap:anywhere}.mat small{color:#53726c}.mat pre{max-height:300px;overflow:auto;font-size:13px;white-space:pre-wrap}.mat label{display:inline-flex;align-items:center;gap:5px}.mat [role=status]{position:sticky;top:0;background:#fff1db;color:#704612;z-index:2;padding:6px}.mat [role=status]:empty{display:none}
+ .mat textarea{width:100%;box-sizing:border-box}.mat article{padding:10px 0;border-top:1px solid #e1eae6;overflow-wrap:anywhere}.mat small{color:#53726c}.mat label{display:inline-flex;align-items:center;gap:5px}.mat [role=status]{position:sticky;top:0;background:#fff1db;color:#704612;z-index:2;padding:6px}.mat [role=status]:empty{display:none}
  </style><div role="status"></div>
  <section><h3>输入数据</h3>
  <div class="row" id=existing></div><div id=assets></div></section>
@@ -21,7 +27,7 @@ export async function renderProducts(d,mode="",goal="",source=""){
  <label>关联 / 分组键<select id=key></select></label><label>标签<select id=label></select></label><label>最低完整率 % <input id=coverage type=number min=0 max=100 value=95 style="width:68px"></label></div>
  <p id=reason></p><div class=row><label>数值字段（逗号分隔）<input id=numeric placeholder="例如 temp_c,humidity"></label><label>日期字段<input id=dates placeholder="例如 observed_at"></label><label><input type=checkbox id=mask>遮盖文本中的手机号、身份证号和邮箱</label></div><b>输出字段 / 模型特征</b><div class=row id=fields></div>
  <div class=row data-weights>实体划分权重 ${['训练','验证','测试'].map((label,i)=>`<label>${label}<input type=number data-weight min=1 style="width:65px" value="${[70,20,10][i]}"></label>`).join('')}</div>
- <p>按勾选顺序取数 → 去重 → 有键左关联，无键纵向追加 → 隔离缺失样本 → 生成产品 → 质量验收。训练按所选权重分配独立实体，预测只接受数值特征。请确认特征在预测时点已知。</p>
+ <details><summary>加工规则</summary><p>按勾选顺序取数 → 去重 → 有键左关联，无键纵向追加 → 隔离缺失样本 → 生成产品 → 质量验收。训练按所选权重分配独立实体，预测只接受数值特征。请确认特征在预测时点已知。</p></details>
  <button class="button primary" data-job=run>确认执行并保存</button></section>
  <section id=output><h3>加工成果</h3><div id=results></div></section>`
  if(products)d.querySelectorAll('section:not(#output)').forEach(x=>x.remove());else d.querySelector('#mode').value=mode
@@ -46,14 +52,15 @@ export async function renderProducts(d,mode="",goal="",source=""){
  }
  async function load(){
   catalog=await call('list');assets=catalog.items.filter(i=>i.kind==='asset')
+  if(tasks)q("#output h3").textContent="正在加工";
   if(!products){catalog.flows.sort((a,b)=>Number(b.id===source)-Number(a.id===source))
-  q('#existing').innerHTML=catalog.flows.length?'<select>'+catalog.flows.map((f,i)=>`<option value="${i}">${esc(f.name)} · 步骤 ${esc(f.step)}</option>`).join('')+'</select>'+button('import','使用查询结果'):'请先在原查询中保存允许下载的结果，或选择下方已有数据。'
-  q('#assets').innerHTML=assets.map(a=>`<article><div class=row><label><input type=checkbox value="${a.id}" ${chosen.has(a.id)?'checked':''}>${esc(a.name)} · ${a.rows} 行</label><small>${esc(a.at.slice(0,16))}</small>${button('preview','预览',a.id)}${button('annotate','人工标注',a.id)}${a.fields.includes('text')?button('extract','模型抽取',a.id):''}${button('remove','删除',a.id)}</div><small>${esc(a.fields.join(' · '))}</small><pre hidden></pre></article>`).join('')
+  q('#existing').innerHTML=catalog.flows.length?'<select>'+catalog.flows.map((f,i)=>`<option value="${i}">${esc(f.name)} · 步骤 ${esc(f.step)}</option>`).join('')+'</select>'+button('import','使用编织成果'):'请先在原查询中保存允许下载的结果，或选择下方已有数据。'
+  q('#assets').innerHTML=assets.map(a=>`<article><div class=row><label><input type=checkbox value="${a.id}" ${chosen.has(a.id)?'checked':''}>${esc(a.name)} · ${a.rows} 行</label><small>${esc(a.at.slice(0,16))}</small>${button('preview','数据预览',a.id)}${button('annotate','人工标注',a.id)}${a.fields.includes('text')?button('extract','模型抽取',a.id):''}${button('remove','删除',a.id)}</div><small>${esc(a.fields.join(' · '))}</small><div class="sample-grid" hidden></div></article>`).join('')
   }
-  q('#results').innerHTML=(catalog.running||[]).map(r=>'<article><b>'+esc(r.goal)+'</b> · 加工中 '+button('watch','查看进度',r.id)+'<div data-graph></div></article>').join('')+catalog.items.filter(i=>i.kind==='product').map(i=>`<article><b>${esc(i.name)}</b> · ${i.report.passed?'达到完整率要求':'未达标，待复核'} · ${i.report.accepted} / ${i.report.total} 行 · ${i.report.coverage}% <small>${esc(i.at.slice(0,16))}</small>
+  q('#results').innerHTML=(catalog.running||[]).map(r=>'<article><b>'+esc(r.goal)+'</b> · 加工中 '+button('watch','查看进度',r.id)+'<div data-graph></div></article>').join('')+catalog.items.filter(i=>!tasks&&i.kind==='product').map(i=>`<article><b>${esc(i.name)}</b> · ${i.report.passed?'达到完整率要求':'未达标，待复核'} · ${i.report.accepted} / ${i.report.total} 行 · ${i.report.coverage}% <small>${esc(i.at.slice(0,16))}</small>
   <div>V${Number(i.edition||1)} · ${i.plan.sources.length} 个输入 · ${i.plan.operations.length} 项加工操作</div>
   ${button('graph','数据血缘',i.id)} ${i.lung?button('openProduct','查看产品',i.id):''}<div data-graph></div>
-  ${button('preview','预览',i.id)} ${button('download','下载 ZIP',i.id)} ${button('remove','删除',i.id)}<pre hidden></pre></article>`).join('')||'暂无已保存产品'
+  ${button('preview','数据预览',i.id)} ${button('download','下载 ZIP',i.id)} ${button('remove','删除',i.id)}<div class="sample-grid" hidden></div></article>`).join('')||'暂无已保存产品'
  }
  if(!products) q('#assets').onchange=e=>{const t=e.target;t.checked?chosen.add(t.value):chosen.delete(t.value);fields()}
  d.onclick=async e=>{
@@ -75,11 +82,18 @@ export async function renderProducts(d,mode="",goal="",source=""){
     msg.textContent='';target.scrollIntoView({block:'nearest'});return
    }
    if((job==='plan'||job==='run')&&/肺结节|肺部结节|肺腺癌/.test(goal)&&q('#mode').value==='training'){
-    const m=await import('./composer.js?v=14');
+    const m=await import('./composer.js?v=weave1');
     msg.textContent='';await m.openFlow(goal+'\n构建多模态训练数据集','',true);return
    }
    if(job==='preview'){
-    const pre=el.closest('article').querySelector(':scope > pre');pre.textContent=JSON.stringify(await call(job,{id}),null,2);pre.hidden=false
+    const grid=el.closest('article').querySelector(':scope > .sample-grid')
+    if(grid.hidden){
+     const rows=await call(job,{id})
+     const keys=[...new Set(rows.flatMap(row=>Object.keys(row)))]
+     grid.innerHTML=rows.length?`<table><caption>数据预览 · ${rows.length} 行</caption><thead><tr>${keys.map(k=>'<th scope="col">'+esc(k)+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>'<tr>'+keys.map(k=>'<td>'+cell(Object.hasOwn(row,k)?row[k]:null)+'</td>').join('')+'</tr>').join('')}</tbody></table>`:'暂无可预览数据'
+    }
+    grid.hidden=!grid.hidden
+    el.textContent=grid.hidden?'数据预览':'收起预览'
    }else if(job==='annotate'){
     const column=prompt('新标签字段名')
     if(column){

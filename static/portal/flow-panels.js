@@ -5,14 +5,14 @@ export function editor(box,steps,catalog,current,onselect){
  if(!cards.length)return
  const stage=area('flow-edit'),map=area()
  cards[0].before(stage);stage.append(map,...cards)
- const focus=i=>{cards.forEach((card,k)=>card.hidden=k!==i);onselect(i)}
- focus(Math.max(0,Math.min(current,cards.length-1)))
+ const focus=i=>{cards.forEach((card,k)=>card.hidden=k!==i);Array.from(nav.children).forEach((b,k)=>b.setAttribute('aria-pressed',String(i===k)));onselect(i)}
  graph(map,workflow(steps,catalog),n=>focus(n.i))
  const nav=area('flow-tabs')
  cards.forEach((card,i)=>{
   const b=document.createElement('button');b.type='button';b.textContent=steps[i].id+' '+catalog.methods[steps[i].op];b.onclick=()=>focus(i);nav.append(b)
  })
  stage.before(nav)
+ focus(Math.max(0,Math.min(current,cards.length-1)))
 }
 export function panels(box,j,catalog,edit,open){
  const steps=j.steps,cards=[...box.querySelectorAll(':scope > article')]
@@ -20,7 +20,7 @@ export function panels(box,j,catalog,edit,open){
  const summary=area('flow-visual'),panel=area()
  const ready=['done','partial'].includes(j.status)
  const n=nodes.filter(n=>n.state==='done').length
- box.children[1]?.replaceWith(summary)
+ box.querySelector('[data-flow-summary]').replaceWith(summary)
  summary.append(panel)
  const title=document.createElement('strong')
  title.textContent='V'+(j.edition||1)+' · '+(ready?'执行结果':j.status==='running'?'正在执行':'待确认方案')
@@ -32,10 +32,10 @@ export function panels(box,j,catalog,edit,open){
  const metricsBox=area()
  panel.before(metricsBox)
  metrics(metricsBox,{'输入表':new Set(steps.map(s=>s.table).filter(Boolean)).size,'已完成步骤':n+' / '+steps.length,'交付项':steps.filter(s=>s.deliver).length,'待处理':nodes.filter(n=>['partial','failed'].includes(n.state)).length})
- const names=ready?['查询结果','加工流程','数据血缘','质量与耗时']:['加工流程','步骤明细']
+ const names=ready?['编织成果','加工流程','数据血缘','质量与耗时']:['加工流程','步骤明细']
  tabs(panel,names,(body,k)=>{
   const mode=names[k]
-  cards.forEach((c,i)=>c.hidden=mode==='步骤明细'?false:mode==='查询结果'?!steps[i].deliver&&nodes[i].state==='done':!['partial','failed'].includes(nodes[i].state))
+  cards.forEach((c,i)=>c.hidden=mode==='步骤明细'?false:mode==='编织成果'?!steps[i].deliver&&nodes[i].state==='done':!['partial','failed'].includes(nodes[i].state))
   if(mode==='加工流程'){
    if(j.status==='pending')body.append('选择节点可修改字段和参数。')
    graph(body,nodes,node=>{

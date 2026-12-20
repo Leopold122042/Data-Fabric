@@ -6,9 +6,9 @@ export async function requestUse({api,flow,delivery,goal,onSent}){
  d.className='research-dialog';
  d.innerHTML='<header><strong></strong><button class="button">关闭</button></header><section>正在逐项核对权限…</section>';
  const get=s=>d.querySelector(s),body=get('section'),progress=async()=>{
-  d.close();return (await import('./permissions.js?v=6')).permissions({requests:true});
+  d.close();return (await import('./permissions.js?v=weave1')).permissions({requests:true});
  };
- get('strong').textContent=titles[goal]||'下载查询结果';
+ get('strong').textContent=titles[goal]||'下载编织成果';
  get('button').onclick=()=>d.close();d.onclose=()=>d.remove();
  document.body.append(d);d.showModal();
  const call=extra=>api('/api/portal/queries/'+encodeURIComponent(flow.id)+'/permission-needs',{delivery_id:delivery.delivery_id,...extra});
@@ -18,7 +18,7 @@ export async function requestUse({api,flow,delivery,goal,onSent}){
   body.replaceChildren();
   if(exportable.length&&['files','download'].includes(goal)){
    const form=document.createElement('form');
-   form.innerHTML='<details open><summary>可下载字段 · 原始查询结果</summary><div style="max-height:12rem;overflow:auto">'+exportable.map(n=>'<label style="display:inline-flex;margin:8px"><input type="checkbox" name="col" checked value="'+esc(n)+'">'+esc(n)+'</label>').join('')+'</div></details><button class="button primary">下载选中字段 · JSON</button><p role="alert"></p>';
+   form.innerHTML='<details open><summary>可下载字段 · 原始编织成果</summary><div style="max-height:12rem;overflow:auto">'+exportable.map(n=>'<label style="display:inline-flex;margin:8px"><input type="checkbox" name="col" checked value="'+esc(n)+'">'+esc(n)+'</label>').join('')+'</div></details><button class="button primary">下载选中字段 · JSON</button><p role="alert"></p>';
    body.append(form);
    form.onsubmit=async e=>{
     e.preventDefault();const columns=new FormData(form).getAll('col');
@@ -27,7 +27,7 @@ export async function requestUse({api,flow,delivery,goal,onSent}){
     try{
      const result=await call({columns});
      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(result)],{type:'application/json'}));
-     a.download='查询结果-选中字段.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+     a.download='编织成果-选中字段.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
     }catch(err){form.querySelector('p').textContent=err.message}
     finally{form.inert=false}
    };
