@@ -1,5 +1,5 @@
 import {editQuery} from './saved-query.js';
-import {mountSuggestions} from './recommendations.js?v=0.2.1';
+import {mountSuggestions} from './recommendations.js?v=insert1';
 import {insightHTML} from './insight.js?v=135';
 import {arrangeTools} from './processing.js?v=weave1';
 import {analysisSpace,bookmark,offerReplay} from './analysis-space.js?v=weave1';
@@ -263,7 +263,21 @@ function ask(initial='',initialService='',datasetDraft={}){
  const question=$('#question'),serviceSelect=$('#query-service'),serviceStatus=$('#query-service-status');
  const serviceHint=$('#query-service-hint'),serviceTemplate=$('#query-service-template');
  const parameterFields=$('#dataset-parameters'),providerSelect=$('#ai-provider'),submit=$('#ask-submit');
- if(recommendation&&enabled)mountSuggestions($('#question-suggestions'),question,recommendation.suggestions);
+ if(recommendation&&enabled){
+  mountSuggestions($('#question-suggestions'),question,recommendation,api,next=>{
+    if(generation!==routeGeneration||busy)return;
+    const url=new URL('/user?page=ask',location.origin);
+    url.searchParams.set('candidate',next.id);
+    url.searchParams.set('candidate_version',next.version);
+    history.pushState(null,'',url);
+    routeGeneration++;
+    ask(question.value,'',{candidate:next});
+   });
+  const form=$('#ask-form');
+  form.classList.add('rec-form');
+  form.querySelector('.composer-foot').prepend($('#ask-model-picker'));
+  $('#ask-model-picker label').textContent='模型';
+ }
  const editor=mountTemplateOptions(question,$('#template-options'));
  let candidateDraft=datasetDraft.candidate?.editor_options||candidate?.composer?.initial_values;
  let candidateManual=Boolean(datasetDraft.candidate?.manual);
@@ -393,8 +407,11 @@ function ask(initial='',initialService='',datasetDraft={}){
  const taskId=new URLSearchParams(location.search).get('training')
  if(taskId)import('./composer.js?v=weave1').then(m=>m.openFlow('','',false,'ollama',taskId)).catch(e=>toast(e.message,true))
  if(savedFlow&&!taskId)import('./composer.js?v=weave1').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
- button('save-query',()=>editQuery({description:question.value},()=>toast('已保存到我的服务')));
- $('#compose-flow').onclick=async()=>{const m=await import('./composer.js?v=weave1');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
+ button('save-query',()=>{
+  if(recommendation&&!$('#ask-form').reportValidity())return;
+  editQuery({description:question.value.trim()},()=>toast('已保存到我的服务'));
+ });
+ $('#compose-flow').onclick=async()=>{if(recommendation&&!$('#ask-form').reportValidity())return;const m=await import('./composer.js?v=weave1');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
@@ -1830,7 +1847,7 @@ async function renderRoute(askDraft){
     if(!skill)throw Error('所选技能已不可用，请返回技能列表重新选择。');
    }
    if(candidate?.mode==='recommendation'){
-    ask(askDraft?.text??candidate.text,'',{candidate});
+    ask(askDraft?.text??'','',{candidate});
     return;
    }
    ask(askDraft?.text??candidate?.text??params.get('question')??'',askDraft?.serviceId??params.get('service')??'',

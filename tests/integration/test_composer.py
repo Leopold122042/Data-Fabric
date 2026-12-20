@@ -11,13 +11,44 @@ class ComposerTest(unittest.TestCase):
     def test_no_legacy_fallback(self):
         from types import SimpleNamespace
         from api.composer import propose
-        d=SimpleNamespace(tables={'t':dict(source='test',name='weather',fields={})})
+        d=SimpleNamespace(tables={'t':dict(source='test',name='weather',fields={'temperature':{'access':'明细'}})})
         with patch('management.intake.ollama.IntakeLLM') as client:
             complete=client.return_value.complete_json
             complete.return_value={'ordinary':True}
             with self.assertRaises(DomainError):propose(d,'查询',[],'qwen')
             complete.return_value={'steps':[dict(id='1',op='read',table=0,fields=['temperature'])]}
             self.assertEqual(propose(d,'查询',[],'qwen')[0]['table'],'t')
+
+    def test_branch_read_projection(self):
+        from api.composer import align_reads
+        from execution.composer import apply_step
+        tables={'w':dict(source='demo',name='observations',fields=dict.fromkeys(['area','temp','humidity','other']))}
+        steps=[dict(id='1',op='read',table='w',fields=['area','other','temp','unit','aqi_sim']),
+               dict(id='2',op='aggregate',input='1',fields=['area'],metrics=[dict(op='rows',name='记录数')],deliver=True),
+               dict(id='3',op='quality',input='1',fields=['temp','humidity'],deliver=True)]
+        self.assertIsNone(align_reads(steps,tables))
+        self.assertEqual(steps[0]['fields'],['area','temp','humidity'])
+        normalized=normalize(steps)
+        frame=pd.DataFrame(dict(area=['A','A','B'],temp=[20,None,18],humidity=[55,60,70]))
+        for step in normalized[1:]:
+            result=apply_step(step,[frame])
+            self.assertEqual(len(result),2)
+        steps[2]['fields'].append('missing')
+        self.assertIn('missing',align_reads(steps,tables))
+
+    def test_model_field_retry(self):
+        from types import SimpleNamespace
+        from api.composer import propose
+        d=SimpleNamespace(tables={'t':dict(source='demo',name='orders',fields={'amount':{'access':'明细'}})})
+        def draft(col):
+            return {'steps':[dict(id='1',op='read',table=0,fields=[col],deliver=True)]}
+        with patch('management.intake.ollama.IntakeLLM') as client:
+            complete=client.return_value.complete_json
+            complete.side_effect=[draft('bad'),draft('amount')]
+            self.assertEqual(propose(d,'金额',[],'qwen')[0]['fields'],['amount'])
+            complete.side_effect=[draft('bad'),draft('bad')]
+            with self.assertRaisesRegex(DomainError,'orders.*bad'):propose(d,'金额',[],'qwen')
+            self.assertEqual(complete.call_count,4)
 
     def test_bridge(self):
         from execution.composer import input_issues,bridge_inputs

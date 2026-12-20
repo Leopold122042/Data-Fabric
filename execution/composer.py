@@ -79,7 +79,9 @@ class Directory:
                 location=plan['location']
             else:
                 if op in ('local_count','local_forecast'):fs=list(table['fields'])
-                if not fs or not set(fs)<=table['fields'].keys():raise DomainError('请选择该表中的有效字段')
+                if not fs:raise DomainError(f"步骤 {step['id']} 请至少选择一个字段")
+                invalid=[k for k in fs if k not in table['fields']]
+                if invalid:raise DomainError(f"步骤 {step['id']} 的 {table['name']} 没有可用字段 {'、'.join(invalid)}，请重新选择。")
                 keys=[table['fields'][f]['id'] for f in fs]
                 if op=='read':
                     guarded='protected' in self.modes(keys)

@@ -10,7 +10,45 @@ from platform_core.storage import DomainError,new_id
 from execution import composer as c
 from api import query_archive as archive, protected_access as access
 
-def propose(d,goal,previous,provider='ollama'):
+def align_reads(steps,tables):
+    """Resolve explicit branch dependencies before showing a model draft."""
+    for read in steps:
+        if read['op']!='read':
+            continue
+        table=tables[read['table']]
+        available=table['fields']
+        fields=list(dict.fromkeys(read.get('fields',[])))
+        uses=[s for s in steps if str(s.get('input'))==str(read['id'])
+              or (s['op']=='join' and str(s.get('right'))==str(read['id']))]
+        needed=[]
+        narrow=bool(uses) and not read.get('deliver') and not table.get('summary')
+        for step in uses:
+            if step['op'] not in ('aggregate','count','distinct_count','report','quality','select'):
+                narrow=False
+                continue
+            cols=list(step.get('fields',[]))
+            if step['op']=='aggregate':
+                for metric in step.get('metrics',[]):
+                    if metric['op']=='rows':
+                        metric['fields']=[]
+                    else:
+                        cols.extend(metric.get('fields',[]))
+            if not cols and step['op'] in ('quality','report'):
+                narrow=False
+            needed.extend(cols)
+        if narrow and needed:
+            fields=[f for f in fields if f in needed]
+        fields=list(dict.fromkeys(fields+needed))
+        missing=[f for f in fields if f not in available]
+        if missing or not fields:
+            name=table['source']+' / '+table['name']
+            issue='没有字段 '+ '、'.join(missing) if missing else '未选择读取字段'
+            return f"步骤 {read['id']} 的 {name} {issue}。请核对来源和字段。"
+        read['fields']=fields
+    return None
+
+
+def propose(d,goal,previous,provider='ollama',*,correction=''):
     tables=list(d.tables)
     labels={i:[d.tables[t]['source'],d.tables[t].get('label') or d.tables[t]['name'],[k if f['access']=='明细' else k+'('+f['access']+')' for k,f in d.tables[t]['fields'].items()]] for i,t in enumerate(tables)}
     spec={k:[v,c.ops.OPS[k][3] if k in c.ops.OPS else ''] for k,v in c.METHODS.items()}
@@ -24,6 +62,9 @@ read 选表编号和实际列。local_ 为源端计算，product_ 为已有产�
     prompt+=' 普通数据优先用aggregate一步多指标，fields仅为分组维度，全局为[]，metrics必填如[{"op":"distinct","fields":["id"],"name":"人数"},{"op":"mean","fields":["age"],"name":"平均年龄","digits":2}]。支持'+','.join(c.flexible_stats.LABELS)+'，统计记录数、行数、次数必须使用 {"op":"rows","fields":[],"name":"记录数"} 以包含空值行；count仅统计某字段非空数。distinct可联合多个字段，quantile设置percent。不同结果用并列步骤deliver=true。select可带aliases映射。join字段左右键成对重复。partition按所选字段输出valid完整行或missing缺失行，impute填补方法auto数值中位数其他众数、median、mean、mode、constant，均使用method。沙箱固定汇总仍用原授权规则。'
     spec['split']=['按对象划分数据集','一个对象标识字段，value为验证集百分比，默认20']
     prompt+=' 同一输入同一维度统计多个指标只生成一个aggregate步骤，不能拆开再join。aggregate的输出列是分组字段和metrics中的name，不含原始明细。未要求不添加报告、质量检查或排序。示例：按类别统计客户数、记录数和均价，读取分类、编号、价格后直接返回{"id":"2","op":"aggregate","input":"1","fields":["分类"],"metrics":[{"op":"distinct","fields":["编号"],"name":"客户数"},{"op":"rows","fields":[],"name":"记录数"},{"op":"mean","fields":["价格"],"name":"均价","digits":1}],"deliver":true}。'
+    prompt+=' 中间读取步骤必须设deliver=false，只有用户明确要求同时交付原始明细时才将read设为deliver=true。每个read只选该表目录中下游需要的原始列，不要混入其他表的字段。若同时需要分组记录数和指定字段质量报告，aggregate与quality都直接引用同一个read，quality.fields只填指定的检查列，两个分支均交付。'
+    if correction:
+        prompt+=' 上次草案的字段校验失败，请根据目录重新规划，保留全部需求。'+correction
     current=[]
     for s in previous:
         current.append({**s,'table':tables.index(s['table']) if s.get('table') in tables else None})
@@ -50,7 +91,12 @@ read 选表编号和实际列。local_ 为源端计算，product_ 为已有产�
                 idx=int(s['table'])
                 if idx<0:raise ValueError()
                 s['table']=tables[idx]
-        return c.bridge_inputs(steps,getattr(d,'links',[]),d.tables)
+        steps=c.bridge_inputs(steps,getattr(d,'links',[]),d.tables)
+        issue=align_reads(steps,d.tables)
+        if issue:
+            if correction:raise DomainError(issue)
+            return propose(d,goal,previous,provider,correction=issue)
+        return steps
     except DomainError:raise
     except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         raise DomainError('模型未返回可编辑方案，请重试或手动组合操作。') from None
