@@ -44,7 +44,7 @@ function paint(){
   rows=Object.entries(data.templates).map(([k,v])=>[k,labels(v),'']);
  }else if(tab==='requests'){
   headers=['申请人','资源与用途','操作范围','状态','操作'];
-  rows=data.requests.filter(r=>!hidden.has('admin_permission:'+r.id)).reverse().map(r=>[r.owner,(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,(r.status==='已批准'?scopeNames[r.scope||'resource']+' · ':'')+labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):(r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'')+button('erase','删除记录','admin_permission:'+r.id)]);
+  rows=data.requests.filter(r=>!hidden.has('admin_permission:'+r.id)).reverse().map(r=>[r.owner,r.datasets?r.datasets.filter(g=>!r.approved||g.fields.some(k=>r.approved.includes(k))).map(g=>g.name).join('、'):(names(r.approved||r.resources)||'按用途指定资源')+' · '+r.reason,(r.status==='已批准'?scopeNames[r.scope||'resource']+' · ':'')+labels(r.actions||r.requested),r.status+(r.expired?' · 已过期':r.expires?' · '+date(r.expires):'')+' '+(r.reply||''),r.status==='待审批'?button('review','审批',r.id):(r.status==='已批准'&&!r.expired?button('revoke','撤销',r.id):'')+button('erase','删除记录','admin_permission:'+r.id)]);
  }else if(tab==='rules'){
   headers=['对象','资源','权限','有效至','操作'];
   rows=data.rules.filter(r=>!hidden.has('admin_rule:'+r.id)).map(r=>[r.subject,names([r.resource]),(r.mode==='deny'?'禁止 ':'允许 ')+labels(r.actions),date(r.expires),button('rule','调整或撤销',r.id)+(r.expired?button('erase','删除记录','admin_rule:'+r.id):'')]);
@@ -112,10 +112,32 @@ function edit(id,subject){
  if(subject)select.value=subject;
  select.onchange=redraw;redraw();
 }
-const scopeNames={query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'};
+const scopeNames={training:'指定训练服务与目录版本',query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'};
+function datasetReview(r,base,init){
+ const groups=r.datasets
+ const choices=groups.map((g,i)=>box('dataset',String(i),g.name,true)).join('')
+ const details=groups.map(g=>'<p><b>'+esc(g.name)+'</b></p>'+g.fields.map(k=>'<div>'+esc(index[k]?.name||k)+' · '+esc(labels(r.requested_fields[k]))+'</div>').join('')).join('')
+ form('肺结节分类训练 · '+r.owner,`<div style="display:grid;gap:12px;margin:16px 0">${choices}</div>
+ <details><summary>授权详情</summary><p>${esc(r.reason)}</p><p>目录版本 ${esc(r.training.revision)}</p>${duration(r.days)}${details}</details>`,async v=>{
+  const selected=[...f.querySelectorAll('[name=dataset]:checked')].flatMap(b=>groups[Number(b.value)].fields)
+  if(!reject&&!selected.length)throw Error('请勾选要批准的数据')
+  const grants=Object.fromEntries(selected.map(k=>[k,r.requested_fields[k]]))
+  await call('review',{...base,approve:!reject,scope:'training',binding:init.binding,
+   reason:v.reason.trim()||(reject?'未通过训练专项审批':'同意所选数据用于本次训练'),days:v.days,
+   resources:selected,grants,actions:[...new Set(Object.values(grants).flat())]})
+ })
+ const f=dialog.querySelector('form'),note=f.querySelector('textarea'),approve=f.querySelector('footer .mf-button-primary')
+ note.required=false;note.placeholder='审批意见（选填）';f.querySelector('details').append(note)
+ let reject=false
+ approve.textContent='批准'
+ const no=document.createElement('button');no.type='button';no.className='mf-button';no.textContent='拒绝'
+ approve.before(no)
+ no.onclick=()=>{reject=true;f.requestSubmit();reject=false}
+}
 async function reviewGrant(r){
  const base={id:r.id,version:r.version};
  const init=await call('preview',base);
+ if(r.training&&r.datasets?.length)return datasetReview(r,base,init);
  const resources=r.resources.length?r.resources:Object.keys(index);
  const all=Object.keys(data.actions),basic=['discover','overview'];
  const analysis=[...basic,'sandbox','compute','summary'];
@@ -177,6 +199,7 @@ async function reviewGrant(r){
   const picked=selection(),ops=reject?[]:picked.actions;
   snapshot=null;save.disabled=!reject;preview.textContent='正在核对权限…';old.replaceChildren();
   el.querySelector('[data-description]').textContent=reject?'拒绝本次申请不会撤销已有授权。':{
+   training:'仅供当前目录版本的肺结节训练服务使用，不开放病理原文。请按申请批准或缩小范围。',
    query:'仅对当前查询结果生效。重新查询后不继承。',
    service:'仅同一版本、未修改方案的服务查询可复用。版本更新后需重新申请。',
    resource:'勾选资源可在其他查询和服务中复用，直至到期或撤销。'

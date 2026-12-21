@@ -34,7 +34,7 @@ export async function permissions(context={}){
   main.innerHTML='<div><button data-tab="owned">已拥有</button><button data-tab="requests">我的申请</button><button data-grants>访问凭证</button></div>'+
    (tab==='owned'?'<p>账户等级 A'+data.level+' · 当前有效范围</p>'+owned:
    '<button data-special>查看和使用专项授权</button><div data-special-list>正在核对专项申请…</div><h3>资源申请</h3>'+
-   (requests.map((r,i)=>'<article><b>'+esc(r.status==='已批准'&&r.expired?'已过期':r.status)+'</b> · '+esc(r.reason)+'<small>'+esc((r.approved||r.resources).map(k=>items[k]?.name||'当前不可见').join('、'))+' · '+esc((r.status==='已批准'?({query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'}[r.scope||'resource']+' · '):'')+labels(r.actions||r.requested))+' · '+esc(r.reply||(r.status==='待审批'?'等待管理员处理':''))+(r.status==='已批准'?' · '+esc(date(r.expires)):'')+'</small>'+
+   (requests.map((r,i)=>'<article><b>'+esc(r.status==='已批准'&&r.expired?'已过期':r.status)+'</b> · '+esc(r.reason)+'<small>'+esc((r.approved||r.resources).map(k=>items[k]?.name||'当前不可见').join('、'))+' · '+esc((r.status==='已批准'?({training:'指定训练服务与目录版本',query:'仅本次查询',service:'指定服务版本',resource:'指定数据资源'}[r.scope||'resource']+' · '):'')+labels(r.actions||r.requested))+' · '+esc(r.reply||(r.status==='待审批'?'等待管理员处理':''))+(r.status==='已批准'?' · '+esc(date(r.expires)):'')+'</small>'+
    ((r.granted_fields||r.requested_fields)?'<details><summary>各资源的权限</summary>'+Object.entries(r.granted_fields||r.requested_fields).map(([k,v])=>'<small>'+esc(items[k]?.name||'当前不可见')+' · '+esc(labels(v))+'</small>').join('')+'</details>':'')+
    (r.status==='待审批'?'<button data-withdraw="'+i+'">撤回申请</button>':'')+
    (r.status==='已批准'&&!r.expired&&(r.flow||r.draft||r.candidate)?'<button data-resume="'+i+'">继续原查询</button>':'')+(r.status==='已批准'?'<button data-renew="'+i+'">申请续期</button>':'')+(r.status==='待审批'?'':'<button data-erase="permission:'+esc(r.id)+'">删除记录</button>')+'</article>').join('')||'暂无资源申请'));
@@ -104,6 +104,36 @@ export async function permissions(context={}){
    ctx={...ctx,review,fields,resources:Object.keys(fields),actions:[...new Set(Object.values(fields).flat())]};
   }
   const selected=new Set((ctx.resources||[]).filter(k=>items[k])),actions=ctx.actions||['discover','overview',ctx.operation||'compute'];
+  if(ctx.compact&&ctx.required&&(!ctx.review||ctx.applySpecial)){
+   const groups=new Map()
+   for(const id of selected){
+    const parent=items[id].parent||id
+    if(!groups.has(parent))groups.set(parent,[])
+    groups.get(parent).push(id)
+   }
+   const title=d.querySelector('h2')
+   title.textContent='申请权限'
+   title.nextElementSibling.hidden=true
+   const entries=[...groups]
+   main.innerHTML='<form>'+entries.map(([id,keys],i)=>'<div><label><input type="checkbox" value="'+i+'" checked '+(ctx.applySpecial?'disabled':'')+'> '+esc(items[id]?.name||items[keys[0]].name)+'</label></div>').join('')+'<p><button type="button">取消</button><button class="primary">提交申请</button></p></form>'
+   get('button').onclick=()=>d.close()
+   get('form').onsubmit=async e=>{
+    e.preventDefault()
+    const ids=[...main.querySelectorAll(':checked')].flatMap(c=>entries[Number(c.value)][1])
+    if(!ids.length){msg.textContent='请勾选数据';return}
+    main.inert=true
+    try{
+     const reason=ctx.reason?.trim()||'编织方案加工'
+     if(ctx.applySpecial)await ctx.applySpecial(reason)
+     if(!ctx.review){
+      const mapped=Object.fromEntries(ids.map(k=>[k,ctx.fields[k]]))
+      await call('apply',{resources:ids,requested_fields:mapped,actions:[...new Set(Object.values(mapped).flat())],days:7,reason})
+     }
+     d.close();ctx.onSubmitted?.()
+    }catch(err){msg.textContent=err.message}finally{main.inert=false}
+   }
+   return
+  }
   main.innerHTML='<form><h3>申请资源使用权限</h3><p>可合并申请多项资源。找不到资源时请说明用途，由管理员指定范围。</p><input type="search" placeholder="搜索资源"><div style="max-height:160px;overflow:auto" id="choices"></div><h3>数据使用范围</h3><select id="scope"><option value="use">受控分析（产品按等级查看）</option><option value="mask">增加脱敏预览</option><option value="view">增加明细查看</option><option value="product">申请汇总产品下载</option><option value="custom">自定义范围</option></select><details><summary>查看或调整细项</summary>'+
     Object.entries(data.actions).map(([k,v])=>'<label><input name="actions" type="checkbox" value="'+k+'" '+(actions.includes(k)?'checked':'')+'> '+esc(v)+'</label>').join('')+
     '</details><p><label>有效天数 <input name="days" type="number" min="0" max="3650" value="'+(ctx.days??7)+'" required></label> 0 为长期</p><textarea name="reason" placeholder="说明研究目的和数据范围" rows="3" maxlength="300" required>'+esc(ctx.reason||'')+'</textarea>'+

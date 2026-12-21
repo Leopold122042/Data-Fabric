@@ -77,7 +77,8 @@ read 选表编号和实际列。local_ 为源端计算，product_ 为已有产�
             from management.intake.ollama import IntakeLLM
             parsed=IntakeLLM(provider=provider).complete_json(messages)
         else:
-            with httpx.Client(timeout=120,trust_env=False) as client:
+            from platform_core.model_queue import slot as model_slot
+            with model_slot(), httpx.Client(timeout=120,trust_env=False) as client:
                 result=client.post('http://127.0.0.1:11434/api/chat',json={'model':os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),
                     'format':'json','think':False,'stream':False,'options':{'temperature':0,'num_ctx':max(8192,len(data)+1600)},
                     'messages':[{'role':'system','content':prompt},{'role':'user','content':data}]})
@@ -127,15 +128,11 @@ def checked(rt,user,j,key,d=None,bindings=None):
 def execute(rt,user,j):
     store=rt.management.store
     jid=j['id']
-    # Confirming one's own protected calculation is separate from approving a demand.
-    outputs=[s for s in j['steps'] if s['deliver']]
-    guarded=outputs and all(j['bindings'][s['id']].get('protected') for s in outputs)
-    if guarded:
-        needed={s['id'] for s in outputs}
-        for step in reversed(j['steps']):
-            if step['id'] in needed:needed.update(step['deps'])
-        guarded=len(needed)==len(j['steps'])
-    require_action(user,'demand.sandbox' if guarded and j['owner']==user['id'] else 'demand.confirm')
+    # Confirmation executes only the caller's own plan. Each step is rebound
+    # against current grants by checked() before it can read or release data.
+    if j['owner']!=user['id']:raise DomainError('只能执行自己的编织方案',403)
+    require_action(user,'demand.create')
+    require_action(user,'demand.sandbox')
     pending={s['id']:s for s in j['steps']}
     frames={}
     reused={}
@@ -150,6 +147,10 @@ def execute(rt,user,j):
                     if (k in previous and old.get(k)==s and prior['bindings'][k]==j['bindings'][k]
                         and all(a in reused for a in s['deps'])):
                         reused[k]=(previous[k],prior['records'][k])
+    if j.get('auto_resume'):
+        completed={k for k,r in prior['records'].items() if r['status']=='done'}
+        if not completed<=reused.keys():
+            raise DomainError('已完成分支的版本或权限已变化，请重新确认方案',409)
     records={}
     with c.LOCK:
         j=store.save(c.KIND,jid,dict(j,status='running',records={}),j['version'],user['id'],'确认执行')
@@ -162,13 +163,15 @@ def execute(rt,user,j):
         if s['op']=='read':
             sid=b['plans'][0]['source']
             reg=store.get('source',sid) or {}
-            if reg.get('directory_job'):
+            if reg.get('directory_job') or reg.get('origin'):
                 from management.catalog.directory_jobs import fresh as refresh_directory
+                from management.catalog.source_uploads import refresh_public_query
                 from management.catalog.sources import SourceUnavailable
+                refresh=refresh_directory if reg.get('directory_job') else refresh_public_query
                 with directory_lock:
                     if sid not in directory_versions:
                         try:
-                            directory_versions[sid]=(refresh_directory(rt.management.catalog,reg),'实时检查')
+                            directory_versions[sid]=(refresh(rt.management.catalog,reg),'实时检查')
                         except SourceUnavailable:
                             directory_versions[sid]=(reg,'使用上一次完整版本')
                     version,mode=directory_versions[sid]
@@ -198,7 +201,7 @@ def execute(rt,user,j):
                     rec['columns']=[]
                     rec['lineage']={'受控结果':s['deps']}
         if b.get('directory_version'):
-            rec.update(directory_revision=b['directory_version']['directory_revision'],directory_mode=b['directory_mode'])
+            rec.update(directory_revision=b['directory_version'].get('directory_revision') or b['directory_version'].get('origin_digest'),directory_mode=b['directory_mode'])
         if s['op']=='impute' and not b.get('protected'):rec['imputation']=df.attrs.get('imputation',{})
         return df,rec
     with ThreadPoolExecutor() as pool:
@@ -301,8 +304,31 @@ def handle(rt,user,action,b,reply):
         if b.get('confirmed') is not True:raise DomainError('请确认删除保存的结果')
         with c.LOCK:c.CACHE.pop(j['id'],None)
         return reply(archive.remove(rt.execution.store,owner,j['id']))
-    if action=='execute':
-        if j['status']!='pending' or j['version']!=b.get('version') or b.get('confirmed') is not True:raise DomainError('请重新确认当前方案',409)
+    if action=='continue':
+        if j['status']!='partial' or b.get('version')!=j['version']:
+            raise DomainError('任务已变化，请重新打开',409)
+        old=j['bindings']
+        waiting={k for k,v in old.items() if v.get('blocked')}
+        if not waiting or any(k not in waiting and r['status']!='done' for k,r in j['records'].items()):
+            raise DomainError('请先检查未完成步骤',409)
+        d=c.Directory(rt,user)
+        bindings=c.bind_all(d,j['steps'])
+        if any(bindings[k]!=v for k,v in old.items() if k not in waiting):
+            raise DomainError('已完成分支的版本或权限已变化，请重新确认方案',409)
+        if not any(not bindings[k].get('blocked') for k in waiting):
+            return reply({'waiting':True})
+        # Keep the original delivery and its approval history intact.
+        with store.atomic():
+            prior=store.require(c.KIND,j['id'])
+            if prior['version']!=j['version']:raise DomainError('任务已变化，请重新打开',409)
+            if prior.get('continuation'):return handle(rt,user,'get',dict(id=prior['continuation']),reply)
+            child=store.save(c.KIND,new_id('FLOW'),dict(owner=owner,steps=j['steps'],goal=j['goal'],
+                parent=j['id'],edition=j.get('edition',1)+1,resume=j['id'],auto_resume=True,
+                bindings=bindings,status='pending',records={},issues=c.input_issues(j['steps'])),0,owner,'按原方案继续已授权分支')
+            store.save(c.KIND,j['id'],dict(j,continuation=child['id']),j['version'],owner,'关联续执行版本')
+        j=child
+    if action in ('execute','continue'):
+        if action=='execute' and (j['status']!='pending' or j['version']!=b.get('version') or b.get('confirmed') is not True):raise DomainError('请重新确认当前方案',409)
         issues=c.input_issues(j['steps'])
         for step in j['steps']:
             if step['op']=='join' and step['id'] in issues:
@@ -311,7 +337,7 @@ def handle(rt,user,action,b,reply):
         j=store.require(c.KIND,j['id'])
         if j['status'] in ('done','partial') and any(j['bindings'][s['id']].get('protected') and s['deliver'] and j['records'].get(s['id'],{}).get('status')=='done' for s in j['steps']):
             archive.persist(rt,user,j,c.CACHE,checked)
-    if action in ('get','execute'):
+    if action in ('get','execute','continue'):
         d=c.Directory(rt,user)
         verified={}
         for k,info in j['bindings'].items():

@@ -64,10 +64,16 @@ class Semantics(unittest.TestCase):
         self.worker.restore_confirmations()
         self.assertNotIn(row['id'],self.library.confirmed())
 
-    def test_identical_error_does_not_create_versions(self):
+    def test_repeat_failure_goes_to_review_once_across_restarts(self):
         from unittest.mock import patch
         self.worker.process(lambda *_:{})
-        previous=self.library.items()
+        SemanticWorker(self.store).process(lambda *_:self.fail('cooldown was lost'))
         with patch('management.catalog.semantic_worker.time.time',return_value=1e11):
-            self.worker.process(lambda *_:{})
+            SemanticWorker(self.store).process(lambda *_:{})
+        previous=self.library.items()
+        self.assertTrue(all(r['status']=='review_required' and r['semantic_state']=='review' for r in previous))
+        SemanticWorker(self.store).process(lambda *_:self.fail('review should not retry'))
         self.assertEqual(previous,self.library.items())
+        self.scan('TIMESTAMP')
+        self.worker.process(self.generate)
+        self.assertEqual(len(self.library.confirmed()),1)

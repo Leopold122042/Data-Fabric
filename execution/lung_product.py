@@ -32,11 +32,14 @@ def read_tables(db,tables):
     if h.hexdigest()!=CONFIG['manifest_sha256']:raise DomainError('目录版本变化，请重新核对病理与影像归属。')
     return out
 
-def features(t):
+def features(t,progress=lambda *args:None):
+    patient=t['patient'].merge(t['identity_map'],on=['site','local_id'],how='outer',validate='1:1')
+    progress('link',0,len(t['specimen']))
     cohort=t['specimen'].merge(t['tracking'][['exam_id','target']].drop_duplicates(),how='left',indicator=True,on=['exam_id','target'],validate='m:1')
-    for name,keys in [('exam',['exam_id']),('encounter',['enc_id']),('identity_map',['site','local_id']),('patient',['site','local_id']),('checkup',['enc_id'])]:
-        cohort=cohort.merge(t[name],how='left',on=keys,validate='m:1')
+    for table,keys in [(t['exam'],['exam_id']),(t['encounter'],['enc_id']),(patient,['site','local_id']),(t['checkup'],['enc_id'])]:
+        cohort=cohort.merge(table,how='left',on=keys,validate='m:1')
     cohort['tracked']=cohort.pop('_merge').eq('both')
+    progress('clinical',0,len(cohort))
     cohort=cohort.merge(t['sex_dictionary'].rename(columns={'code':'sex_code','meaning':'sex'}),on=['site','sex_code'],how='left',validate='m:1')
     def date(col):return pd.to_datetime(cohort[col],errors='coerce')
     cohort['age']=((date('exam_date')-date('birth_date')).dt.days/365.2425).floordiv(1)
@@ -46,6 +49,7 @@ def features(t):
     cohort['bmi']=(weight/height.pow(2)).where((date('measured')<=date('exam_date')) & height.between(.5,2.6))
     cohort['bmi']=cohort.bmi.where(cohort.bmi.between(8,90))
     cohort['age']=cohort.age.where(cohort.age.between(0,120))
+    progress('labs',0,len(cohort))
     lab=pd.concat([t['lab'],t['markers']]).drop_duplicates()
     lab=lab.merge(cohort[['enc_id','site','exam_date']].drop_duplicates(),on='enc_id')
     lab=lab.merge(t['lab_dictionary'],on=['site','code'],validate='m:1')
@@ -101,7 +105,7 @@ def training_tables(db,tables,archive):
 def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress=lambda *args:None):
     t=training_tables(db,tables,archive)
     progress('features',len(t['specimen']),len(t['specimen']))
-    df,units,labs=features(t)
+    df,units,labs=features(t,progress)
     progress('fusion',0,len(df))
     idx=dict(zip(t['index'].file,t['index'].sha256))
     docs=defaultdict(list)
@@ -109,6 +113,7 @@ def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress
     images=defaultdict(list)
     for r in t['images'].itertuples():images[r.exam_id].append((r.slice_no,r.file))
     rows=[];rejected=[];seen=set()
+    audit=Counter(mapped=int(df.master_id.fillna('').ne('').sum()),tracked=int(df.tracked.sum()))
     buf=io.BytesIO()
     with zipfile.ZipFile(archive) as src,zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
         def read(path):
@@ -127,6 +132,7 @@ def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress
             try:
                 text,label,confidence=pathology(read(paths[0]),cache)
                 if r.sample_id not in text or label is None:reject('病理不确定或标本号无法核验');continue
+                audit['labels']+=1
                 reports=docs['exam',r.exam_id,'影像报告']
                 if len(reports)!=1:reject('缺少唯一影像报告');continue
                 report=pdf_text(read(reports[0]))
@@ -138,6 +144,7 @@ def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress
                         v=note(read(p),p,r.enc_id)
                         if v:notes.append(v)
                 if not notes:reject('缺少可核验病历');continue
+                audit['texts']+=1
                 clinical='\n'.join(notes+[finding[1]])
                 if re.search('病理结论|恶性|良性|肺腺癌|炎性结节',clinical):reject('文本存在标签提示');continue
                 pics=sorted(images[r.exam_id])
@@ -149,6 +156,7 @@ def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress
                         a=ImageOps.pad(im.convert('L'),(size,size),method=Image.Resampling.BILINEAR)
                         tmp=io.BytesIO();a.save(tmp,'PNG',compress_level=1)
                         processed.append(tmp.getvalue())
+                audit['pairs']+=1
                 hashes={sha(x) for x in processed}
                 if len(hashes)!=2 or hashes&seen:reject('影像重复');continue
             except (ValueError,KeyError,IndexError,OSError,zipfile.BadZipFile,RuntimeError) as exc:
@@ -164,11 +172,11 @@ def build(db,tables,archive,cache,ratios=(70,15,15),minimum=95,size=224,progress
                 z.writestr(info['image'+str(i)],content)
             rows.append({**info,**values})
         progress('split',len(rows),len(df),len(rejected))
-        report=finish(z,rows,rejected,units,labs,t,ratios,minimum,size)
+        report=finish(z,rows,rejected,units,labs,t,ratios,minimum,size,audit)
     progress('pack',len(rows),len(df),len(rejected))
     return buf.getvalue(),report
 
-def finish(z,rows,rejected,units,labs,t,ratios,minimum,size):
+def finish(z,rows,rejected,units,labs,t,ratios,minimum,size,audit=None):
     from sklearn.model_selection import train_test_split
     frame=pd.DataFrame(rows)
     if len(frame)<10:raise DomainError('可核验样本不足，无法划分三组。')
@@ -209,7 +217,7 @@ def finish(z,rows,rejected,units,labs,t,ratios,minimum,size):
     dictionary=pd.DataFrame(dict(unit=units,fill=med,mean=mean,std=std,missing=features.isna().sum()))
     book=io.BytesIO();dictionary.to_excel(book,index_label='feature',engine='openpyxl')
     z.writestr('data_dictionary.xlsx',book.getvalue())
-    report=dict(total=len(t['specimen']),accepted=len(frame),patients=frame.patient_group.nunique(),
+    report=dict(processed=dict(audit or {}),after_coverage=float(100*filled.notna().mean().mean()),total=len(t['specimen']),accepted=len(frame),patients=frame.patient_group.nunique(),
                 coverage=coverage,passed=True,excluded=dict(Counter(x['reason'] for x in rejected)),
                 split=stats,ratios=ratios,filled=int(features.isna().sum().sum()),lab=labs,
                 patient_overlap=0,image_size=size,images=len(frame)*2,minimum=minimum)

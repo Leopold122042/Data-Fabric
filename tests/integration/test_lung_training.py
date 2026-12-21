@@ -58,3 +58,30 @@ class ColdStartTest(unittest.TestCase):
                     ensure_archive(path,{},inventory)
             self.assertFalse(path.exists())
             self.assertEqual(len(list(Path(root).glob('*.invalid-*'))),1)
+
+
+class TrainingAccessTest(unittest.TestCase):
+    def test_grant_is_limited_to_recipe_and_directory_version(self):
+        from types import SimpleNamespace
+        from platform_core.grant_scope import context, matches
+        from api.lung_training import training_scope
+        binding=dict(recipe='lung-classification-v1',sid='folder_demo',revision='r1')
+        grant=dict(id='req',owner='member',training=binding,status='已批准',
+                   scope='training',binding=binding,updated_at='2026-01-01')
+        self.assertEqual(context(None,grant),{'training':binding})
+        self.assertFalse(matches(grant,{}))
+        scope=SimpleNamespace(store=SimpleNamespace(list=lambda kind:[grant]),
+                              all_grants={'field':[grant]})
+        for revision,expected in [('r1',1),('r2',0)]:
+            scoped,audit=training_scope(scope,{'id':'member'},'folder_demo',revision)
+            self.assertEqual(len(scoped.grants['field']),expected)
+            self.assertEqual(len(audit['approvals']),expected)
+
+    def test_missing_authorization_stops_before_file_read(self):
+        from api.lung_training import run
+        from platform_core.storage import DomainError
+        plan=dict(sid='folder_demo',revision='r1',missing=['field'])
+        with patch('api.lung_training.resolve',return_value=(plan,{},None,{})),patch('execution.lung_product.read_tables') as read:
+            with self.assertRaisesRegex(DomainError,'权限'):
+                run(None,dict(role='requester'),dict(plan,confirmed=True,missing=[]),None)
+            read.assert_not_called()

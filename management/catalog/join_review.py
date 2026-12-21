@@ -86,19 +86,22 @@ class JoinReview:
                     continue
             except Exception:
                 LOG.exception('Catalogue relationship review worker failed')
-            self.wakeup.wait(2)
+            self.wakeup.wait(60)
             self.wakeup.clear()
 
     def run_once(self):
+        from platform_core.model_queue import role,queue
         with self.store.atomic():
-            queued=sorted((row for row in self.store.list(SCAN) if row['state']=='queued'),
+            queued=sorted((row for row in self.store.list(SCAN) if row['state']=='queued'
+                           and (queue.enabled(3) or row['trigger']=='manual')),
                           key=lambda row:row['updated_at'])
             if not queued:
                 return None
             row=queued[0]
             run=self.store.save(SCAN,row['id'],{**row,'state':'running'},row['version'],'system','开始检查字段关联')
         try:
-            count,checked,unavailable=self.discover(run['table_ids'],recheck=run['trigger']=='manual')
+            with role(1 if run['trigger']=='manual' else 3,'关联发现'):
+                count,checked,unavailable=self.discover(run['table_ids'],recheck=run['trigger']=='manual')
             result={'state':'queued' if self.stop.is_set() else 'complete','candidate_count':count,'pairs_checked':checked,
                     'unavailable_pairs':unavailable}
         except DomainError as exc:

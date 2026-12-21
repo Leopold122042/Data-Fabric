@@ -73,16 +73,16 @@ export async function renderProducts(d,mode="",goal="",source=""){
     const target=el.closest('article').querySelector('[data-graph]')
     target.replaceChildren()
     const item=catalog.items.find(x=>x.id===id)
-    if(job==='graph')(await import('./flow-view.js')).productGraph(target,item)
+    if(job==='graph')(await import('./flow-view.js?v=training-flow5')).productGraph(target,item)
     else{
-     const m=await import('./training.js?v=2')
+     const m=await import('./training.js?v=training-flow5')
      if(job==='watch')m.recover(target,id)
      else m.result(target,item)
     }
     msg.textContent='';target.scrollIntoView({block:'nearest'});return
    }
    if((job==='plan'||job==='run')&&/肺结节|肺部结节|肺腺癌/.test(goal)&&q('#mode').value==='training'){
-    const m=await import('./composer.js?v=weave1');
+    const m=await import('./composer.js?v=training-flow5');
     msg.textContent='';await m.openFlow(goal+'\n构建多模态训练数据集','',true);return
    }
    if(job==='preview'){

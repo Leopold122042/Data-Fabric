@@ -197,6 +197,40 @@ def create_router(runtime,identity):
         return {'semantic_worker':runtime.semantic_worker.thread.is_alive(),'items':[item for item in field_library.items()
                          if in_data_scope('field_definition',item,user)]}
 
+    def model_admin(request):
+        user=who(request,action='object.annotate')
+        if user.get('level')!=5:raise DomainError('仅管理员可管理后台模型任务',403)
+        return user
+
+    @router.get('/field-library/runtime')
+    def model_status(request:Request):
+        model_admin(request)
+        from management.catalog.semantic_worker import eligible
+        rows=field_library.items()
+        return dict(runtime.model_queue.status(),worker=runtime.semantic_worker.thread.is_alive(),
+                    remaining=sum(eligible(r) for r in rows),
+                    completed=sum(r.get('semantic_state')=='complete' and r['status']=='confirmed' for r in rows),
+                    retry=sum(r.get('semantic_state')=='retry' and eligible(r) for r in rows),
+                    failed=sum(r['status']=='review_required' and bool(r.get('semantic_error')) for r in rows))
+
+    @router.post('/field-library/runtime')
+    def configure_models(request:Request,body:dict):
+        from platform_core.model_queue import MODES
+        user=model_admin(request)
+        with m.store.atomic():
+            old=m.store.get('runtime_settings','models') or {}
+            mode=body.get('mode',old.get('mode','balanced'))
+            paused=body.get('paused',old.get('paused',False))
+            if mode not in MODES or type(paused)!=bool:raise DomainError('请选择有效运行模式及暂停状态')
+            m.store.save('runtime_settings','models',dict(mode=mode,paused=paused),
+                         old.get('version',0),user['id'],'调整后台模型调度')
+        runtime.model_queue.configure(mode,paused)
+        runtime.service_discovery.wake.set()
+        runtime.management.catalog.join_review.wakeup.set()
+        runtime.semantic_worker.pending_manual.set()
+        runtime.semantic_worker.wake.set()
+        return runtime.model_queue.status()
+
     @router.post('/field-library/sync')
     def fields_sync(request:Request):
         user=who(request,action='object.annotate')
@@ -207,14 +241,16 @@ def create_router(runtime,identity):
         user=who(request,action='object.annotate')
         if user.get('level')!=5:raise DomainError('仅管理员可重新生成定义',403)
         from management.catalog.semantic_worker import eligible
+        if runtime.model_queue.paused:raise DomainError('后台模型任务已暂停，请先恢复',409)
         queued=0
         with m.store.atomic():
             for row in field_library.items():
                 if not in_data_scope('field_definition',row,user):continue
                 if eligible(row) or (row.get('definition_origin')=='semantic_ai' and row['status']=='review_required' and not row.get('manual_semantics')):
-                    m.store.save('field_definition',row['id'],{**row,'retry_at':0,'semantic_state':'retry'},
+                    m.store.save('field_definition',row['id'],{**row,'retry_at':0,'semantic_state':'retry','attempts':0,'manual_retry':True,'retry_policy':1},
                                  row['version'],user['id'],'请求重新理解字段')
                     queued+=1
+        runtime.semantic_worker.pending_manual.set()
         runtime.semantic_worker.wake.set()
         return {'queued':queued}
 

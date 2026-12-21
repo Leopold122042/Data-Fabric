@@ -122,6 +122,24 @@ def create_router(runtime,identity):
             return {'ok':True}
         if action=='apply':
             if admin:raise DomainError('五级管理员无需申请')
+            training=None
+            if b.get('training') is not None:
+                from api.lung_training import resolve
+                plan=resolve(runtime,who,text(b,'sid',160))[0]
+                training=plan['access']['binding']
+                if training!=b['training'] or not plan['needs']:
+                    raise DomainError('授权或来源已变化，请刷新方案',409)
+                groups={s['key']:s for s in plan['sources'] if s.get('resources')}
+                selected=subset(b.get('groups',list(groups)),groups)
+                requested={k for group in selected for k in groups[group]['resources']}
+                fields={k:v for k,v in plan['needs'].items() if k in requested and k not in plan['access']['pending']}
+                if not fields:
+                    return {'id':plan['access']['pending'][next(iter(requested))],'pending':True}
+                datasets=[dict(name=groups[group]['request_name'],fields=keys)
+                          for group in selected if (keys:=[k for k in groups[group]['resources'] if k in fields])]
+                b=dict(resources=list(fields),requested_fields=fields,days=b.get('days',7),
+                       actions=sorted({a for ops in fields.values() for a in ops}),
+                       reason='肺结节良恶性分类训练 · '+plan['source_name']+' · 病理标本与报告仅用于核验和提取标签，交付训练包，不交付病理原文。')
             ids=subset(b.get('resources'),res,True)
             if not all(scope.discoverable(who,k) for k in ids):raise DomainError('请选择可发现资源或按用途申请',403)
             actions=subset(b.get('actions'),acl.ACTIONS)
@@ -150,14 +168,14 @@ def create_router(runtime,identity):
                         or not isinstance(candidate['id'],str) or not re.fullmatch(r'CAND-[a-fA-F0-9]{24}',candidate['id'])
                         or type(candidate['version']) is not int or candidate['version']<1):
                     raise DomainError('请返回服务列表重新选择查询')
-            if flow or candidate:
+            if flow or candidate or training:
                 for existing in store.list(acl.TEMP):
-                    if (existing['owner']==uid and existing.get('flow')==flow and existing.get('candidate')==candidate and existing['status']=='待审批'
+                    if (existing['owner']==uid and existing.get('training')==training and existing.get('flow')==flow and existing.get('candidate')==candidate and existing['status']=='待审批'
                             and existing.get('requested_fields')==requested_fields and set(existing['resources'])==set(ids) and set(existing['requested'])==set(actions)):
                         return {'id':existing['id'],'pending':True}
             obj=store.save(acl.TEMP,new_id('PERM'),dict(owner=uid,resources=ids,requested=actions,
                 days=days,reason=text(b,'reason'),flow=flow,candidate=candidate,draft=draft,sql=b.get('sql') is True,
-                status='待审批',baseline=scope.baseline(ids),**({'requested_fields':requested_fields} if requested_fields else {})),0,uid,'提交资源申请')
+                status='待审批',baseline=scope.baseline(ids),**({'training':training,'datasets':datasets} if training else {}),**({'requested_fields':requested_fields} if requested_fields else {})),0,uid,'提交资源申请')
             return {'id':obj['id']}
         if action=='withdraw':
             r=store.require(acl.TEMP,text(b,'id',120))
@@ -207,6 +225,11 @@ def create_router(runtime,identity):
                     ops=sorted({a for v in grants.values() for a in v})
                     extras={k:sorted(set(v)-set(r.get('requested_fields',{}).get(k,r['requested']))) for k,v in grants.items()}
                     extras={k:v for k,v in extras.items() if v}
+                    if r.get('training'):
+                        reg=store.require('source',r['training']['sid'])
+                        if reg.get('directory_revision')!=r['training']['revision']:
+                            raise DomainError('训练目录已更新，请拒绝旧申请并重新申请',409)
+                        if extras:raise DomainError('训练专项只能批准本次申请范围')
                     options=context(store,r)
                     kind=b.get('scope',next(iter(options)))
                     if kind=='resource' and not b.get('scope') and (r.get('flow') or r.get('candidate')):

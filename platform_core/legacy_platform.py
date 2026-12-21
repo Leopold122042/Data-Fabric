@@ -68,13 +68,21 @@ class PlatformHandlers:
                 print('[patrol] error:', exc, flush=True)
 
     def _monitor_loop(self):
-        while not self.stop_event.wait(self.SCAN_INTERVAL):
+        full_at=time.monotonic()+300
+        while not self.stop_event.wait(self.SCAN_INTERVAL if self.sim else 30):
             try:
                 if self.engine is not None:
                     if self.sim is not None:
                         self.sim.tick()
-                    self.publish(self.engine.scan_all())
-                    self.management.catalog.scan_engine(self.engine)
+                    stamps=self.engine.local_stamps()
+                    full=self.sim is not None or time.monotonic()>=full_at
+                    changed={sid for sid,stamp in stamps.items() if stamp!=self._scan_stamps.get(sid)}
+                    if full or changed:
+                        if full or changed.intersection(self.engine.adapters):
+                            self.publish(self.engine.scan_all(None if full else changed))
+                        self.management.catalog.scan_engine(self.engine,None if full else changed)
+                        self._scan_stamps=stamps
+                        if full:full_at=time.monotonic()+300
                     self._sample_metrics()
             except Exception as exc:
                 print('[monitor] error:', exc, flush=True)
@@ -104,6 +112,7 @@ class PlatformHandlers:
         self.vlayer = VirtualLayer(self.engine)
         self.sim = medsim.StreamingSim() if self.simulate else None
         self.orch_global_init()
+        self._scan_stamps=self.engine.local_stamps()
         self.publish(self.engine.scan_all())
         self.management.catalog.scan_engine(self.engine)
         self.management.semantic.import_legacy()

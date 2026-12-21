@@ -354,9 +354,42 @@ class DiscoveryEngine:
         st["last_scan"] = datetime.now().strftime("%H:%M:%S")
         return events
 
-    def scan_all(self):
+    def local_stamps(self):
+        # Include committed WAL changes and in-place document edits.
+        def stamp(path):
+            try:
+                st=os.stat(path)
+                return (st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            except OSError:
+                return None
+        result={}
+        for sid,adapter in self.adapters.items():
+            if hasattr(adapter,'dbname'):
+                path=os.path.join(medsim.DATA_DIR,adapter.dbname)
+                result[sid]=(stamp(path),stamp(path+'-wal'))
+            elif sid=='emr':
+                try:
+                    result[sid]=sorted((f.name,stamp(f.path)) for f in os.scandir(adapter.dir) if f.name.endswith('.json'))
+                except OSError:
+                    result[sid]=None
+        if self.catalog and self.catalog.sources:
+            for reg in self.catalog.store.list('source'):
+                if (reg['id'] in result or not reg.get('path') or reg.get('directory_job')
+                    or reg.get('managed_connector') or reg.get('origin') or reg.get('bundle_schema')
+                    or reg.get('connector') not in ('sqlite','csv','json')):
+                    continue
+                try:
+                    path=str(self.catalog.sources.resolve_path(reg['path']))
+                except (OSError,ValueError):
+                    result[reg['id']]=None
+                else:
+                    result[reg['id']]=(reg['version'],stamp(path),stamp(path+'-wal'))
+        return result
+
+    def scan_all(self,selected=None):
         events = []
         for src in medsim.SOURCE_DEFS:
+            if selected is not None and src['id'] not in selected:continue
             try:
                 events.extend(self.scan_source(src["id"]))
             except Exception as exc:   # 单源故障不影响整体（体现容错纳管）

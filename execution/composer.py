@@ -276,11 +276,15 @@ def read_source(rt,user,s,b):
             if sid=='emr':load_emr(conn,path.resolve(),t['name'],fields,time.monotonic()+120)
             else:attach_age_view(conn,t['name'],fields,quote)
             return pd.read_sql_query('SELECT '+','.join(map(quote,s['fields']))+' FROM '+quote(t['name']),conn)
-    adapter=catalog.sources.adapters().get(sid)
-    if b.get('directory_version') and adapter:
+    if t['name'] in hidden_tables(store,sid) or (reg.get('selected_tables') is not None and t['name'] not in reg['selected_tables']):
+        raise DomainError('该表已移出数据源的发布范围',403)
+    if reg['connector']=='sqlite' and not reg.get('managed_connector') and not reg.get('imaging_profile'):
         from management.catalog.sources import SQLiteSource
-        adapter=SQLiteSource(catalog.sources.resolve_path(b['directory_version']['path']))
-    if not adapter or not hasattr(adapter,'connection') or t['name'] in hidden_tables(store,sid):raise DomainError('该表请使用原查询入口')
+        version=b.get('directory_version') or reg
+        adapter=SQLiteSource(catalog.sources.resolve_path(version['path']))
+    else:
+        adapter=catalog.sources.adapters().get(sid)
+        if not hasattr(adapter,'connection'):raise DomainError('此来源暂不支持工作台读取，请使用源端操作')
     with closing(adapter.connection()) as conn:
         return pd.read_sql_query('SELECT '+','.join(map(quote,s['fields']))+' FROM '+quote(t['name']),conn)
 

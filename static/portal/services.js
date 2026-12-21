@@ -280,11 +280,11 @@ function renderCards(){
     host.querySelectorAll('[data-processing]').forEach(b=>b.onclick=async()=>{
       let area=host.querySelector('[data-operation]');
       if(!area){area=document.createElement('div');area.dataset.operation='';host.prepend(area)}
-      const m=await import('./materials.js?v=weave1');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
+      const m=await import('./materials.js?v=training-flow5');await m.renderProducts(area,b.dataset.processing);area.scrollIntoView()
     });
     host.querySelectorAll('[data-request-candidate]').forEach(b=>b.onclick=async()=>{
       const item=candidates.find(c=>c.id===b.dataset.requestCandidate);
-      const {permissions}=await import('./permissions.js?v=weave1');
+      const {permissions}=await import('./permissions.js?v=training-flow5');
       await permissions({apply:true,candidate:{id:item.id,version:item.version},...item.permission_request});
     });
     return;
@@ -320,16 +320,16 @@ function switchView(next,updateUrl=true){
     if(target==='tasks'){
       const running=document.createElement('div');
       panel.prepend(running);
-      import('./materials.js?v=weave1').then(m=>m.renderProducts(running,'tasks')).catch(()=>running.textContent='任务加载失败，请刷新。');
+      import('./materials.js?v=training-flow5').then(m=>m.renderProducts(running,'tasks')).catch(()=>running.textContent='任务加载失败，请刷新。');
     }
     if(target==='products'){
       const saved=document.createElement('div');
       saved.className='product-library';
       panel.prepend(saved);
       saved.innerHTML='<div class="library-links"><a class="button small" href="/user?page=ask&analysis=1">交付版本与科研项目</a><a class="button small" href="/static/portal/knowledge-graph.html?view=history">编织历史与血缘</a></div><div>正在读取产品…</div>';
-      import('./composer.js?v=weave1').then(m=>m.savedResults(saved.lastElementChild)).catch(()=>saved.lastElementChild.textContent='产品加载失败，请刷新。');
+      import('./composer.js?v=training-flow5').then(m=>m.savedResults(saved.lastElementChild)).catch(()=>saved.lastElementChild.textContent='产品加载失败，请刷新。');
     }
-    import('./weave.js?v=weave1').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
+    import('./weave.js?v=training-flow5').then(m=>m.mount(host,target)).catch(()=>host.textContent='产品中心加载失败，请刷新。');
     return;
   }
   panel.innerHTML=`

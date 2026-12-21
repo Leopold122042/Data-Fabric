@@ -18,6 +18,30 @@ def matches(goal):
                 and re.search('训练|数据集|分类模型|多模态|dataset',goal,re.I)
                 and re.search('良恶|病理|分类|多模态|恶性|影像',goal))
 
+def training_scope(scope,user,source,revision):
+    from platform_core.grant_scope import scoped
+    from platform_core.resource_acl import TEMP,expired
+    binding=dict(recipe='lung-classification-v1',sid=source,revision=revision)
+    history=[r for r in scope.store.list(TEMP) if r['owner']==user['id'] and r.get('training')==binding]
+    history.sort(key=lambda r:r['updated_at'],reverse=True)
+    request=next((r for r in history if r['status']=='待审批'),history[0] if history else {})
+    pending={key:r['id'] for r in history if r['status']=='待审批' for key in r['resources']}
+    audit=[dict(id=r['id'],approver=r.get('approver'),expires=r.get('expires'),approved_at=r['updated_at'])
+           for r in history if r['status']=='已批准' and r.get('binding')==binding and not expired(r)]
+    return scoped(scope,{'training':binding}),dict(binding=binding,approvals=audit,pending=pending,
+        status='已过期' if expired(request) else request.get('status'),id=request.get('id'),reply=request.get('reply'))
+
+def explicitly_allowed(scope,user,key,action):
+    from platform_core.resource_acl import lineage,expired
+    from platform_core.access import level_for
+    for rid in lineage(scope,key):
+        for entry in [*scope.grants.get((rid,user['id']),[]),
+                      scope.rules.get((rid,'user:'+user['id'])),scope.rules.get((rid,'level:'+str(level_for(user))))]:
+            if (entry and not entry.get('removed') and entry.get('mode','allow')=='allow'
+                    and not expired(entry) and scope.valid(entry,key) and action in entry['actions']):
+                return True
+    return False
+
 def resolve(rt,user,sid=None):
     catalog=rt.management.catalog
     d=Directory(rt,user)
@@ -29,25 +53,41 @@ def resolve(rt,user,sid=None):
         cfg=read(home(catalog,source)/'config')
         if cfg.get('kind')!='github' or cfg.get('path')!=product.CONFIG['source']['path']:continue
         tables={k:names[product.LABELS[k]] for k in product.USED}
-        sources=[];required={};missing=[]
+        from platform_core.resource_acl import verified_admin
+        admin=verified_admin(rt,user)
+        scope,access=training_scope(d.scope,user,source,reg['directory_revision'])
+        sources=[];required={};missing=[];needs={}
         for key,name in tables.items():
             spec=product.CONFIG['tables'][product.LABELS[key]]
             t=next((v for v in d.tables.values() if v['source']==source and v['name']==name),None)
             if not t or not set(spec['fields'])<=t['fields'].keys():
                 raise DomainError('缺少目录发现权限或字段已变更，请核对 '+spec['meaning'],403)
-            sources.append(dict(key=key,name=spec['meaning'],table=name,fields=list(spec['fields'])))
+            sources.append(dict(key=key,name=spec['meaning'],table=name,fields=list(spec['fields']),
+                                location=product.LABELS[key],rows=snap['tables'][name].get('rows')))
             for f in spec['fields']:
                 oid=t['fields'][f]['id']
-                actions=['view','compute','model','join','download']
+                actions=['compute','model','join']
+                if key != 'specimen':actions+=['view','download']
+                else:actions+=['product']
                 required[oid]=actions
-                if set(actions)-d.scope.rights(user,oid):missing.append(oid)
+                gap=set(actions)-scope.rights(user,oid)
+                if key in ('specimen','documents') and not admin and not explicitly_allowed(scope,user,oid,'model'):
+                    gap.add('model')
+                if gap:
+                    missing.append(oid)
+                    sources[-1].setdefault('resources',[]).append(oid)
+                    sources[-1].setdefault('gaps',{})[f]=sorted(gap)
+                    needs[oid]=sorted(gap|{'discover','overview'})
         if d.modes(required)&RESTRICTED:
             raise DomainError('来源仅允许受控计算，当前不能导出训练包。',403)
         terms=resident(rt,dict(op='dataset',source=source,table=' + '.join(tables.values())),user)
         if terms and not {'download','model'}<=set(terms['actions']):
             raise DomainError('来源授权不包含训练与下载',403)
+        for src in sources:
+            src['request_name']={'specimen':'病理标本表','documents':'病理诊断报告与病历索引'}.get(src['key'],src['name'])
         plan=dict(sid=source,revision=reg['directory_revision'],sources=sources,operations=product.STEPS,
-                  required=required,missing=missing,name=NAME)
+                  required=required,missing=missing,name=NAME,needs=needs,access=access,
+                  source_name=reg.get('name') or source,source_url=cfg['path'],updated=reg.get('updated_at'))
         return plan,tables,catalog.sources.resolve_path(reg['path']),cfg
     raise DomainError('未找到已发布的肺结节多模态目录，请在数据源管理中核对目录和版本。')
 
@@ -57,7 +97,9 @@ def interpret(goal,provider):
     messages=[dict(role='system',content=prompt),dict(role='user',content=goal)]
     try:
         if provider=='ollama':
-            r=httpx.post('http://127.0.0.1:11434/api/chat',json=dict(model=os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),
+            from platform_core.model_queue import slot
+            with slot():
+                r=httpx.post('http://127.0.0.1:11434/api/chat',json=dict(model=os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),
                 messages=messages,format='json',stream=False,think=False,options=dict(temperature=0,num_ctx=4096)),timeout=25,trust_env=False)
             r.raise_for_status()
             params=json.loads(r.json()['message']['content'])
@@ -103,9 +145,9 @@ def authorize(rt,user,ref):
     if plan['missing']:raise DomainError('仍缺少必要权限，请申请后重新核对',403)
     return current
 
-def run(rt,user,b,save,progress=lambda *args:None):
+def run(rt,user,b,save,progress=lambda *args,**kwargs:None):
     require_action(user,'demand.create')
-    require_action(user,'demand.confirm')
+    require_action(user,'demand.sandbox')
     if b.get('confirmed') is not True:raise DomainError('请确认加工方案')
     plan,tables,db,cfg=authorize(rt,user,b)
     ratios=b.get('ratios',[])
@@ -117,7 +159,9 @@ def run(rt,user,b,save,progress=lambda *args:None):
     root=home(rt.management.catalog,plan['sid']).parent.parent
     archive=root/('lung-'+product.CONFIG['manifest_sha256']+'.zip')
     with lock:
-        progress('source',0,0)
+        from api.composer import fresh
+        plan,tables,db,cfg=authorize(rt,fresh(rt,user),plan)
+        progress('source',0,0,plan={k:plan[k] for k in ('sources','sid','revision','source_name','source_url')})
         from execution.lung_reports import reader
         try:
             import pyarrow,openpyxl,sklearn
@@ -127,8 +171,7 @@ def run(rt,user,b,save,progress=lambda *args:None):
         expected=product.read_tables(db,tables)['index']
         ensure_archive(archive,cfg,dict(zip(expected.file,expected.sha256)))
         raw,report=product.build(db,tables,archive,root/'lung-ocr',ratios,minimum,size,progress)
-        from api.composer import fresh
-        authorize(rt,fresh(rt,user),plan)
+        plan=authorize(rt,fresh(rt,user),plan)[0]
         ref=dict(sid=plan['sid'],revision=plan['revision'])
         plan.pop('required');plan.pop('missing')
         plan['ratios']=ratios

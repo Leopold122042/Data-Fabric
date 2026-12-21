@@ -271,14 +271,15 @@ class Catalog:
                 'status':'pending' if breaking(remaining_changes) else 'superseded',
                 'baseline_version':scan.get('version')}, pending['version'], actor, reason)
 
-    def scan_engine(self, engine):
+    def scan_engine(self, engine, selected=None):
         changes=[]
         adapters = dict(engine.adapters)
         registered = {}
-        if self.sources is not None:
+        if self.sources is not None and (selected is None or selected-set(engine.adapters)):
             registered = self.sources.adapters()
             adapters.update(registered)
         for sid,adapter in adapters.items():
+            if selected is not None and sid not in selected:continue
             if self.source_removed(sid):
                 continue
             if sid in registered and (self.store.get('source',sid) or {}).get('directory_job'):
@@ -292,7 +293,7 @@ class Catalog:
             except Exception as exc:
                 self.record_scan(sid, {'status':'failed','error':str(exc)})
         from management.catalog.external import sync
-        changes.extend(sync(self))
+        if selected is None:changes.extend(sync(self))
         return changes
 
     def record_scan(self, source_id, data, *, observed=None, revision=None, origin=None, commit=None,

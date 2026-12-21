@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import logging
+from platform_core import model_queue
 import httpx
 from management.store import now
 from .field_library import signature
@@ -125,15 +126,28 @@ class SemanticWorker:
         self.stop=threading.Event()
         self.wake=threading.Event()
         self.model=os.getenv('MEDFABRIC_OLLAMA_MODEL') or 'cjl-model:latest'
-        self.retry_after={}
+        self.pending_manual=threading.Event()
         self.thread=threading.Thread(target=self.run,daemon=True,name='field-semantics')
 
     def run(self):
+        revision=None
+        due=0
         while not self.stop.is_set():
             self.wake.clear()
-            try:self.process()
-            except Exception:logging.exception('字段语义后台任务失败')
-            self.wake.wait(45)
+            try:
+                current=self.store.revision('object','field_definition')
+                if current!=revision or time.time()>=due or self.pending_manual.is_set():
+                    self.pending_manual.clear()
+                    revision=current
+                    due=self.process(single=True)
+                    if due==0:
+                        continue
+            except model_queue.Deferred:
+                due=0
+            except Exception:
+                due=0
+                logging.exception('字段语义后台任务失败')
+            self.wake.wait(30)
 
     def close(self):
         self.stop.set()
@@ -160,20 +174,46 @@ class SemanticWorker:
                     self.store.save('field_definition',oid,previous,row['version'],'semantic-worker',
                                     '恢复来源结构未变且仅因模型失败被撤回的已确认定义')
 
-    def process(self,generate=infer,source=None):
+    def retire_old_retries(self):
+        # Old versions did not persist the retry count for repeated identical errors.
+        with self.store.atomic():
+            for row in self.store.list('field_definition'):
+                if (row.get('semantic_state')=='retry' and eligible(row) and row.get('definition_origin')=='semantic_ai'
+                        and row.get('source_signature')==row.get('semantic_signature')
+                        and row.get('semantic_error')=='模型未返回有效的字段解释'
+                        and not row.get('retry_policy') and row.get('updated_by')=='semantic-worker'):
+                    self.store.save('field_definition',row['id'],dict(row,status='review_required',
+                        retry_at=0,semantic_state='review',retry_policy=1),row['version'],
+                        'semantic-worker','旧版未通过语义校验，暂停自动重试，保留原定义')
+
+    def process(self,generate=infer,source=None,*,single=False):
         tables,fields,groups=metadata(self.store)
         rows={r['id']:r for r in self.store.list('field_definition') if eligible(r)}
+        due=float('inf')
+        manual=any(r.get('manual_retry') for r in rows.values())
+        if single and (model_queue.queue.paused or (model_queue.queue.mode=='eco' and not manual)):
+            return due
         for key,group in groups.items():
             if source and key[0]!=source:continue
             todo=[f for f in group if f['id'] in rows and signature(f)==rows[f['id']]['source_signature']
-                  and rows[f['id']].get('retry_at',0)<=time.time()
-                  and self.retry_after.get((f['id'],rows[f['id']]['version']),0)<=time.time()]
+                  and (not manual or rows[f['id']].get('manual_retry'))]
+            for f in todo:
+                retry=rows[f['id']].get('retry_at',0)
+                if retry>time.time():due=min(due,retry)
+            todo=[f for f in todo if rows[f['id']].get('retry_at',0)<=time.time()]
             for i in range(0,len(todo),12):
                 if self.stop.is_set():return
                 batch=todo[i:i+12]
                 context=context_for(key,tables,groups,batch)
                 try:
-                    result=generate(context,self.model)
+                    if single:
+                        with model_queue.role(1 if manual else 2,'手动字段补全' if manual else '字段定义'),model_queue.slot():
+                            if self.stop.is_set() or model_queue.queue.paused:return 0
+                            if any(self.store.require('field_definition',f['id'])['version']!=rows[f['id']]['version'] for f in batch):
+                                return 0
+                            result=generate(context,self.model)
+                    else:
+                        result=generate(context,self.model)
                     if not isinstance(result,dict):raise ValueError()
                     error='模型未返回有效的字段解释'
                 except (httpx.HTTPError,ValueError,KeyError,TypeError) as exc:
@@ -190,14 +230,12 @@ class SemanticWorker:
                             update.update(retry_at=0,semantic_error='',attempts=0)
                             update['aliases']=list(dict.fromkeys(update['aliases']+[a for a in old.get('aliases',[]) if a!=old['name']]))[:50]
                         except (ValueError,TypeError):
-                            if (old.get('semantic_state')=='retry' and old.get('semantic_error')==error
-                                    and old.get('semantic_signature')==signature(f)):
-                                self.retry_after[oid,old['version']]=time.time()+3600
-                                continue
-                            logging.warning('字段语义任务将重试 %s %s',oid,error)
                             attempts=old.get('attempts',0)+1
-                            update=dict(status=old['status'],semantic_state='retry',semantic_error=error,
-                                attempts=attempts,retry_at=time.time()+min(3600,60*2**min(6,attempts-1)),
+                            review=attempts>=2 or old.get('manual_retry',False)
+                            logging.warning('字段语义%s %s %s','待复核' if review else '延后重试',oid,error)
+                            update=dict(status='review_required' if review else old['status'],
+                                semantic_state='review' if review else 'retry',semantic_error=error,
+                                attempts=attempts,retry_at=0 if review else time.time()+300,
                                 confirmed_by=None,confirmed_at=None,confirmation_note=None)
                             if str(old.get('definition','')).startswith('来源字段 '):update['definition']=''
                         related=[]
@@ -205,6 +243,8 @@ class SemanticWorker:
                             for other,cols in groups.items():
                                 if other!=key and other[0]==key[0] and any(c['name']==f['name'] and c['structure'].get('type')==f['structure'].get('type') for c in cols):
                                     related.append((tables.get(other,{}).get('structure',{}).get('physical_name') or other[1])+'.'+f['name'])
-                        update.update(definition_origin='semantic_ai',semantic_signature=signature(f),
+                        update.update(manual_retry=False,retry_policy=1,definition_origin='semantic_ai',semantic_signature=signature(f),
                             semantic_table=context['表'],relation_candidates=related[:12])
                         self.store.save('field_definition',oid,{**old,**update},old['version'],'semantic-worker','自动理解字段语义')
+                if single:return 0
+        return due

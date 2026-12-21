@@ -206,3 +206,56 @@ class ComposerTest(unittest.TestCase):
             s.save('residency_rule','source:demo_source',dict(mode='deny',source='demo_source'),0)
             self.assertEqual(post('preview',id=j['id'],key='0').status_code,403)
 
+
+class ResumePermissionsTest(unittest.TestCase):
+    def test_only_newly_authorized_branch_runs(self):
+        from execution.composer import Directory
+        tmp=self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        app=create_app(tmp,start_runtime=False)
+        rt=app.state.runtime
+        rt.management.store.save('source','demo_source',dict(connector='sqlite',name='测试'),0)
+        rt.management.catalog.ingest('demo_source',{'tables':{'t':{'columns':['x','y']}}})
+        accounts=app.state.accounts
+        credentials=dict(username='resume_user',password='Example-test-12345')
+        accounts.register_account(*credentials.values(),'tester')
+        accounts.update_account('resume_user',level=5)
+        client=self.enterContext(TestClient(app,client=('127.0.0.1',4050)))
+        client.post('/api/auth/login',json=credentials)
+        def post(action,**b):
+            r=client.post('/api/portal/resident/flow-'+action,json=b)
+            self.assertEqual(r.status_code,200,r.text[:240])
+            return r.json()
+        tid=next(iter(post('catalog')['tables']))
+        steps=[dict(id=k,op='read',fields=[k],table=tid,deliver=True) for k in ['x','y']]
+        original=Directory.bind
+        def limited(directory,step,parents):
+            if step['id']=='y':raise DomainError('缺少授权',403)
+            return original(directory,step,parents)
+        def fetch(rt,user,s,b):
+            return pd.DataFrame({s['id']:[1]})
+        with patch('execution.composer.fetch_frame',side_effect=fetch) as read:
+            with patch.object(Directory,'bind',limited):
+                j=post('save',steps=steps,goal='双分支')
+                partial=post('execute',id=j['id'],version=j['version'],confirmed=True)
+                ref=dict(id=j['id'],version=partial['version'])
+                self.assertTrue(post('continue',**ref)['waiting'])
+                self.assertEqual(read.call_count,1)
+            result=post('continue',**ref)
+            self.assertEqual(result['status'],'done')
+            self.assertEqual(result['records']['x']['reused'],j['id'])
+            self.assertEqual(read.call_count,2)
+
+    def test_requester_can_confirm_own_workflow_only(self):
+        from types import SimpleNamespace
+        from api.composer import execute
+        user=dict(id='member',level=4,role='requester')
+        job=dict(id='FLOW-test',owner='member',steps=[],version=1)
+        class Started(Exception): pass
+        class Store:
+            def save(self,*args):
+                raise Started()
+        rt=SimpleNamespace(management=SimpleNamespace(store=Store()))
+        with self.assertRaises(Started):
+            execute(rt,user,job)
+        with self.assertRaises(DomainError):
+            execute(rt,dict(user,id='other'),job)

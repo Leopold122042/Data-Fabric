@@ -136,7 +136,7 @@ export async function mount(root,mode='products',goal='',modal=false,skill=''){
   const history=document.createElement('div');
   root.insertBefore(history,root.querySelector('[role=status]'));
   const plans=document.createElement('section'),saved=document.createElement('section');history.before(plans,saved);
-  import('./composer.js?v=weave1').then(m=>{
+  import('./composer.js?v=training-flow5').then(m=>{
    m.history(plans).catch(()=>plans.textContent='编织历史加载失败，请刷新。');
    m.savedResults(saved);
   });

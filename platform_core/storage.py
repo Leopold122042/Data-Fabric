@@ -95,17 +95,25 @@ class Store:
         return item
 
     def list(self, kind, at=None):
-        sql = 'SELECT * FROM versions WHERE environment=? AND kind=?'
+        # SQLite resolves the maximum on the covering primary key before
+        # loading any payload. Apply historical cutoffs inside the grouping.
+        where = 'environment=? AND kind=?'
         args = [self.environment, kind]
         if at:
-            sql += ' AND created_at<=?'; args.append(at)
+            where += ' AND created_at<=?'
+            args.append(at)
+        sql = f"""SELECT v.* FROM (
+            SELECT environment,kind,id,max(version) AS version FROM versions
+            WHERE {where} GROUP BY environment,kind,id
+        ) latest JOIN versions v USING(environment,kind,id,version) ORDER BY v.id"""
         with self.connection() as con:
-            rows = con.execute(sql+' ORDER BY id, version DESC', args).fetchall()
-        result = {}
-        for row in rows:
-            if row['id'] not in result:
-                result[row['id']] = self.decode(row)
-        return list(result.values())
+            return [self.decode(row) for row in con.execute(sql,args)]
+
+    def revision(self, *kinds):
+        marks=','.join('?' for _ in kinds)
+        with self.connection() as con:
+            return con.execute(f'SELECT coalesce(max(rowid),0) FROM versions WHERE environment=? AND kind IN ({marks})',
+                               (self.environment,*kinds)).fetchone()[0]
 
     def history(self, kind, oid):
         with self.connection() as con:

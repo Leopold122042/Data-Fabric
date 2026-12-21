@@ -71,7 +71,7 @@ export function fields(root,j,catalog){
 }
 export function productGraph(root,item){
  const p=item.plan,src=p.sources||[]
- const inputs=src.map((s,i)=>node('s'+i,s.name,[],s.fields?.length?s.fields.length+' 个字段':'来源',s.fields?.join('、')||s.table))
+ const inputs=src.map((s,i)=>node('s'+i,s.name,[],s.fields?.length?s.fields.length+' 个字段':'来源',[s.location||s.table,s.fields?.join('、')].filter(Boolean).join('\n')))
  if(!item.lung){
   const nodes=[...inputs]
   for(const [i,title] of p.operations.entries())nodes.push(node('op'+i,String(title),i?['op'+(i-1)]:inputs.map(n=>n.id),'加工操作'))
@@ -79,7 +79,7 @@ export function productGraph(root,item){
  }
  const keys=['index','documents','images','lab','markers','tracking','encounter','exam','identity_map','patient','specimen','checkup','lab_dictionary','sex_dictionary']
  const ids=Object.fromEntries(src.map((s,i)=>[s.key||keys[i],inputs[i].id]))
- const group=(id,title,list,note)=>node(id,title,list.map(k=>ids[k]).filter(Boolean),'来源数据',note)
+ const group=(id,title,list,note)=>node(id,title,list.map(k=>ids[k]).filter(Boolean),list.join(' + '),[note,...list.map(k=>src.find(s=>s.key===k)?.location||k)].join('\n'))
  const groups=[group('person','临床与身份',['patient','identity_map','encounter','checkup','sex_dictionary'],'机构 + 本地编号 → 统一患者编号'),group('labs','检验指标',['lab','markers','lab_dictionary'],'机构 + 编码 → 标准单位'),group('docs','病历与影像报告',['documents','index'],'就诊及检查编号 → PDF / DOCX'),group('img','影像文件',['images','exam','index'],'检查编号 → 双幅投影'),group('labels','病理与病灶',['specimen','tracking','documents'],'标本号、检查号及结节号 → 病理标签')]
  const end=[node('features','临床特征',['person','labs'],'18 项特征','检查前 90 天及当日最近有效检验'),node('text','病历文本',['docs'],'目标结节描述','排除病理及随访资料'),node('pixels','双幅影像',['img'],'解码与去重',(p.size||item.report?.image_size||224)+' px'),node('target','病理标签',['labels'],'PDF / OCR','排除不确定结论'),node('merge','病灶级融合',['features','text','pixels','target'],'质量核验'),node('split','按患者划分',['merge'],'训练集拟合参数',(p.ratios||item.report?.ratios||[]).join(' / ')),node('zip','训练数据集',['split'],item.report?item.report.accepted+' 个样本':'ZIP 交付')]
  tabs(root,['产品级','表级','字段级'],(body,i)=>{

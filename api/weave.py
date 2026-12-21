@@ -35,7 +35,8 @@ def suggest(goal,available):
     schema={'type':'object','properties':{'op':{'type':'string','enum':[*available,'question']}},'required':['op'],'additionalProperties':False}
     prompt='选择与研究目标匹配的一个产品。用户指定的质量阈值和更新频率由平台另行校验。筛选条件、数据范围或多个目标无法满足时返回question。'
     try:
-        with httpx.Client(timeout=90,trust_env=False) as client:
+        from platform_core.model_queue import slot as model_slot
+        with model_slot(), httpx.Client(timeout=90,trust_env=False) as client:
             r=client.post('http://127.0.0.1:11434/api/chat',json={'model':os.getenv('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),
                 'think':False,'stream':False,'format':schema,'options':{'temperature':0,'num_ctx':4096,'num_predict':40},
                 'messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps({'可用产品':available,'需求':goal},ensure_ascii=False)}]})

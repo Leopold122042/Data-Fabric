@@ -1,5 +1,5 @@
 import {inline} from './inline.js';
-import {panels,editor,searchable} from './flow-panels.js?v=weave1';
+import {panels,editor,searchable} from './flow-panels.js?v=training-flow5';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const opt=(v,n,x)=>`<option value="${esc(v)}" ${String(v)===String(x)?'selected':''}>${esc(n)}</option>`;
 const btn=(a,n,i='',p=false)=>`<button type="button" class="button small ${p?'primary':''}" data-do="${a}" data-i="${i}">${n}</button>`;
@@ -31,6 +31,17 @@ export function permissionContext(job,catalog,index){
     const names=op==='local_count'?Object.keys(table?.fields||{}):op==='local_forecast'?(catalog.forecast||['row_id','business_id','observed_at','diagnosis']):s.fields;
     keys=b.keys.length?b.keys:names.map(n=>table?.fields[n]?.id);
     if(op==='read')actions=b.protected||names.some(n=>table?.fields[n]?.access==='沙箱')?['compute','sandbox']:['view'];
+    if(op==='read'&&index!==undefined&&job.bindings[s.id].blocked){
+     // Include the operations that use these same fields, not unrelated inputs.
+     const branch=new Set([s.id])
+     for(const next of job.steps){
+      if(!next.deps.some(k=>branch.has(k)))continue
+      branch.add(next.id)
+      actions.push('compute')
+      if(next.op==='join')actions.push('join')
+      if(catalog.models?.includes(next.op))actions.push('model')
+     }
+    }
     if(op==='local_forecast')actions.push('model');
     if(op==='local_dataset')actions.push('sandbox');
    }
@@ -86,7 +97,7 @@ export async function savedResults(root){
   const {items}=await call('saved');
   root.innerHTML=style+'<h3>已保存的编织成果</h3>'+(items.map((j,i)=>`<article class="fr"><strong>${esc(j.goal)}</strong><small>${j.outputs} 张结果表 · ${esc(new Date(j.saved_at).toLocaleString())}</small>${btn('view','查看结果与血缘',i)}${btn('delete','删除结果',i)}</article>`).join('')||'<p>编织完成后可在方案中保存整套结果。</p>');
   const results=document.createElement('div');root.append(results);
-  import('./materials.js?v=weave1').then(m=>m.renderProducts(results));
+  import('./materials.js?v=training-flow5').then(m=>m.renderProducts(results));
   root.onclick=async e=>{
    const b=e.target.closest('[data-do]');if(!b)return;
    const id=items[b.dataset.i].id;
@@ -147,12 +158,12 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
  if(input&&auto&&!failure){input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))}
  if(trainingTask){
   d.querySelector('[data-do="close"]').onclick=()=>d.close()
-  const m=await import('./training.js?v=2')
+  const m=await import('./training.js?v=training-flow5')
   m.recover(box,trainingTask)
   return true
  }
  async function renderTraining(plan){
-  const m=await import('./training.js?v=2');
+  const m=await import('./training.js?v=training-flow5');
   m.training(box,msg,plan,esc,d)
  }
  if(trainingPlan){
@@ -246,7 +257,9 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
   editor(box,steps,catalog,selected,i=>selected=i)
  }
  let signature='',checking=false;
+ let continuing=''
  function needsCheck(j){
+  if(j?.id===continuing&&j.status==='partial')return true
   return j?.status==='pending'&&j.steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released));
  }
  async function recheck(force=false){
@@ -270,6 +283,16 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
    const next=JSON.stringify([special.map(r=>[r.id,r.status]),resources.filter(r=>required.has(r.id)).map(r=>[r.id,r.rights]).sort(),grants.map(r=>r.id).sort()]);
    const signatureBefore=signature,changed=signature&&next!==signature;
    signature=next;
+   if(current.status==='partial'){
+    if(!changed&&!approved&&!force)return
+    const result=await call('continue',{id:current.id,version:current.version})
+    if(!result.waiting&&current===job&&d.open){
+     continuing=result.status==='partial'?result.id:''
+     show(result)
+     msg.textContent=result.status==='done'?'已完成授权分支。':'等待其余数据授权。'
+    }
+    return
+   }
    const projected=projectInputs(current.steps,catalog);
    const reduced=projected.some((s,i)=>s!==current.steps[i]);
    const approved=!signatureBefore&&[...grants,...special].some(r=>r.updated_at>current.updated_at);
@@ -282,7 +305,7 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
     show({...updated,grants:special});
     msg.textContent=needsCheck(updated)?'已按最新授权核对，仍有步骤需要处理。':'权限已更新，请核对方案后确认执行。';
    }finally{box.inert=false}
-  }catch(e){if(current===job)msg.textContent=e.message;signature=''}
+  }catch(e){if(current===job)msg.textContent=e.message;signature='';continuing=''}
   finally{checking=false}
  }
  const refresh=()=>{if(!document.hidden)recheck()};
@@ -304,16 +327,17 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
  function show(j){
   if(!d.open||!d.isConnected)return
   remember(j.id);parent=j.id;job=j;goal=j.goal;steps=j.steps;resume=j.status==='partial'?j.id:j.resume;
-  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3>${steps.some(s=>j.bindings[s.id].blocked||s.deliver&&!j.bindings[s.id].visible&&(!j.bindings[s.id].protected||j.bindings[s.id].released))?btn('rights','申请本方案全部所需权限','',true)+(needsCheck(j)?btn('refresh','刷新权限'):''):''}</div><div data-flow-summary></div>${steps.map((s,i)=>{
+  box.innerHTML=`<div class="fr"><h3>${esc(goal)}</h3></div><div data-flow-summary></div>${steps.map((s,i)=>{
    const b=j.bindings[s.id],r=j.records[s.id],t=catalog.tables[s.table];
    const fields=catalog.roots.includes(s.op)&&s.op!=='read'?b.fields:s.fields.length?s.fields:b.fields;
    return `<article><div class="fr"><strong>${esc(s.id)} · ${esc(catalog.methods[s.op])}</strong><span class="tag">${esc(b.location)}</span>${s.deliver?esc(b.protected&&!b.visible&&!b.released?'仅可计算':!b.visible?'需申请查看':b.download?'可查看和下载':'仅查看'):''}</div>
     <p>${esc(t?t.source+' / '+t.name:'来自步骤 '+s.deps.join('、'))} → ${esc(fields.join('、'))} ${esc([s.method,s.value,s.name].filter(Boolean).join(' '))}</p>
-    ${b.blocked?'<p>'+esc(s.op==='read'&&b.blocked.includes('缺少脱敏查看')?'当前读取字段缺少明细查看权限，请申请后刷新。':b.blocked)+'</p>'+btn('rights','查看与申请权限',i):s.deliver&&b.protected&&!b.visible&&!b.released?protectedPanel(j,s,b,i,r):s.deliver&&!b.visible?btn('rights','查看与申请权限',i):s.op.startsWith('product_')?'<p>'+esc(b.plans[0].table+' · '+b.plans[0].recipe)+'</p>':''}
+    ${b.blocked?b.blocked==='上游权限不足'?'<small>等待上游授权</small>':'<small>🔒 权限不足</small> '+btn('rights','申请权限',i):s.deliver&&b.protected&&!b.visible&&!b.released?protectedPanel(j,s,b,i,r):s.deliver&&!b.visible?btn('rights','查看与申请权限',i):s.op.startsWith('product_')?'<p>'+esc(b.plans[0].table+' · '+b.plans[0].recipe)+'</p>':''}
     ${b.protected&&b.released&&b.visible?'<small>使用已通过分组检查的数据 · 每组至少 '+b.minimum+' 个独立主体</small>':''}
     ${s.op==='impute'||s.op==='partition'?'<p>'+esc(({auto:'数值列使用中位数，其他列使用众数，无缺失则跳过',valid:'只保留完整行',missing:'只保留含缺失的行',mean:'均值填补',median:'中位数填补',mode:'众数填补',constant:'常数填补'})[s.method])+'</p>':''}
     ${s.aliases?'<p>'+esc(Object.entries(s.aliases).map(([k,v])=>k+' → '+v).join('、'))+'</p>':''}
     ${s.metrics?'<p>'+s.metrics.map(m=>esc(m.name+' = '+catalog.metrics[m.op]+'('+m.fields.join('、')+')'+(m.percent!=null?' P'+m.percent:'')+(m.digits!=null?' · '+m.digits+' 位小数':''))).join(' · ')+'</p>':''}
+    ${r?.directory_mode?'<small>'+esc(r.directory_mode)+'</small>':''}
     ${r?.imputation?'<small>'+esc(Object.entries(r.imputation).map(([k,v])=>k+' · '+v.method+' 填补 '+v.rows+' 行').join('、')||'无需填补')+'</small>':''}
     ${j.issues?.[s.id]?'<p role="alert">'+esc(j.issues[s.id])+'</p>':r?.error?'<p>'+esc(r.error)+'</p>':r?.status==='running'?'<small>正在执行…</small>':r?`<small>${r.reused?'复用已完成步骤':'完成'} · ${r.rows==null?'':r.rows+' 行 · '}${r.ms==null?'受控计算':r.ms+' ms'}</small>`:''}
     ${r?.status==='done'&&s.deliver&&b.visible?`<div class="fr">${btn('preview','查看结果',i)}${b.download?btn('download','下载 CSV',i):''}</div><div data-preview="${i}"></div>`:''}</article>`
@@ -402,17 +426,17 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
   if(a==='process'){
    let panel=box.querySelector('[data-processing]');
    if(!panel){panel=document.createElement('div');panel.dataset.processing='';box.append(panel)}
-   return import('./materials.js?v=weave1').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
+   return import('./materials.js?v=training-flow5').then(m=>m.renderProducts(panel,/训练/.test(goal)?'training':'table',goal,job.id))
   }
   if(a==='refresh')return recheck(true);
-  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=weave1');
+  if(a==='rights'){return busy(async()=>{const m=await import('./permissions.js?v=training-flow5');
    const index=el.dataset.i===''?undefined:i,ctx=permissionContext(job,catalog,index);
    if(job.status==='pending'&&ctx.notes.some(n=>n.includes('专项')))ctx.applySpecial=async purpose=>{
     const r=await call('request',{id:job.id,version:job.version,key:index===undefined?'*':steps[index].id,channel:'plan',purpose});
     show(await call('get',{id:job.id}));
     msg.textContent=r.status==='已批准'?'已批准，请刷新权限。':'专项申请待审批，批准后自动刷新。';
    };
-   await m.permissions(ctx)})}
+   await m.permissions({...ctx,compact:true,onSubmitted:()=>{msg.textContent='已提交，等待审批。';refresh()}})})}
   busy(async()=>{
    if(a==='edit'){selected=0;edit();return}
    if(a==='adapt'){
@@ -459,10 +483,19 @@ export async function openFlow(goal='',id='',auto=false,provider='ollama',traini
    else if(a==='persist'){
     await call('persist',{id:job.id});show({...job,saved:true});
    }else if(a==='execute'){
+    if(Object.values(job.bindings).some(b=>b.blocked?.includes('专项'))){
+     msg.textContent='请先在对应节点完成专项审批。';return
+    }
     const ref={id:job.id,version:job.version,confirmed:true};
     const timer=setInterval(async()=>{try{const j=await call('get',ref);if(j.status==='running'&&job?.id===j.id&&job.version<j.version)show(j)}catch{}},1600);
     d.addEventListener('close',()=>clearInterval(timer),{once:true})
-    try{return show(await call('execute',ref))}finally{clearInterval(timer)}
+    try{
+     const completed=await call('execute',ref)
+     if(completed.status==='partial'&&Object.values(completed.bindings).some(b=>b.blocked)){
+      continuing=completed.id;signature='';setTimeout(refresh,0)
+     }
+     return show(completed)
+    }finally{clearInterval(timer)}
    }else if(['preview','download'].includes(a)){
     const offset=Number(el.dataset.offset||0),key=steps[i].id;
     const data=await call(a,{id:job.id,key,offset});

@@ -26,7 +26,8 @@ def propose(goal,resources):
     if forecast_idx is not None:
         task+=f' 呼吸系统就诊量预测对应 forecast，表编号 {forecast_idx}，已内置呼吸系统筛选。'
     try:
-        with httpx.Client(timeout=90,trust_env=False) as client:
+        from platform_core.model_queue import slot as model_slot
+        with model_slot(), httpx.Client(timeout=90,trust_env=False) as client:
             r=client.post('http://127.0.0.1:11434/api/chat',json={'model':os.environ.get('MEDFABRIC_OLLAMA_MODEL','gemma4:12b'),
                 'think':False,'format':{'type':'object','properties':{'op':{'type':'string','enum':[*OPS,'question']},'index':{'type':'integer'}},'required':['op','index']},'stream':False,'options':{'temperature':0,'num_ctx':8192},
                 'messages':[{'role':'system','content':task},{'role':'user','content':json.dumps(dict(算法=OPS,目录=options,用户需求=goal),ensure_ascii=False)}]})

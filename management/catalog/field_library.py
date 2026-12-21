@@ -89,7 +89,7 @@ class FieldLibrary:
                     data={**old,'manual_semantics':bool(old.get('manual_semantics') or old.get('change_reason') in ('人工确认字段定义','编辑字段定义，等待确认','更新已发布定义') and old.get('confirmation_note')!='通过来源扫描核对并登记字段定义'),'status':'retired' if field.get('status')!='active' else 'review_required',
                           'confirmed_by':None,'confirmed_at':None,'confirmation_note':None}
                 if old and old.get('definition_origin')=='semantic_ai':
-                    data.update(retry_at=0,semantic_state='pending',semantic_error='')
+                    data.update(attempts=0,manual_retry=False,retry_at=0,semantic_state='pending',semantic_error='')
                 data.update(source_signature=sig,source_id=field.get('source_id'),table=field.get('table'),name=field['name'],data_type=field.get('structure',{}).get('type'))
                 changed.append(self.store.save('field_definition',field['id'],data,old['version'] if old else 0,actor,'发现字段或源结构变更，等待定义确认'))
         return changed

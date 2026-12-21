@@ -191,7 +191,7 @@ export function overview({host,delivery,flow,api,esc,research,analyze,save,resum
  const names={view:'申请查看明细',mask:'申请脱敏预览',compute:'申请统计计算',sandbox:'申请受控分析',summary:'申请查看汇总',product:'申请下载汇总产品'};
  const product=o.access?.choices?.find(c=>c.action==='product');
  const options=[...(o.access?.choices||[])].filter(c=>c.action!=='product').sort((a,b)=>Number(b.action===g.decision?.action)-Number(a.action===g.decision?.action));
- const progress=async()=> (await import('./permissions.js?v=weave1')).permissions({requests:true});
+ const progress=async()=> (await import('./permissions.js?v=training-flow5')).permissions({requests:true});
  const display=name=>esc(o.schema.find(c=>c.name===name)?.label||name);
  const partial=o.partial;
  const visible=partial?`<section aria-label="已授权结果">

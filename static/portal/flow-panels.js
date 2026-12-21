@@ -1,4 +1,4 @@
-﻿import {graph,workflow,tabs,fields,metrics,bars} from './flow-view.js'
+﻿import {graph,workflow,tabs,fields,metrics,bars} from './flow-view.js?v=training-flow5'
 function area(cls=''){const div=document.createElement('div');div.className=cls;return div}
 export function editor(box,steps,catalog,current,onselect){
  const cards=[...box.querySelectorAll('[data-step]')]
@@ -37,7 +37,17 @@ export function panels(box,j,catalog,edit,open){
   const mode=names[k]
   cards.forEach((c,i)=>c.hidden=mode==='步骤明细'?false:mode==='编织成果'?!steps[i].deliver&&nodes[i].state==='done':!['partial','failed'].includes(nodes[i].state))
   if(mode==='加工流程'){
-   if(j.status==='pending')body.append('选择节点可修改字段和参数。')
+   for(const [i,n] of nodes.entries()){
+    const blocked=j.bindings[n.id]?.blocked
+    if(blocked&&blocked!=='上游权限不足'){
+     const line=area('fr')
+     line.textContent='🔒 '+n.name+' · 权限不足'
+     const b=document.createElement('button')
+     b.type='button';b.className='button small';b.textContent='申请权限'
+     b.onclick=()=>cards[i].querySelector('[data-do=rights]')?.click()
+     line.append(b);body.append(line);cards[i].hidden=true
+    }
+   }
    graph(body,nodes,node=>{
     if(j.status==='pending')edit(node.i)
     else{cards.forEach((c,i)=>c.hidden=i!==node.i);cards[node.i]?.scrollIntoView({block:'nearest'})}

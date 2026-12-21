@@ -53,11 +53,13 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     from management.catalog.field_changes import FieldChangeMonitor
     runtime.field_changes=FieldChangeMonitor(runtime)
     from management.catalog.semantic_worker import SemanticWorker
+    from platform_core import model_queue
+    runtime.model_queue=model_queue.ModelQueue(management.store.get("runtime_settings","models"))
     runtime.semantic_worker=SemanticWorker(management.store)
     import threading
     from api.resident import refresh as refresh_products
     stop_products=threading.Event()
-    product_worker=threading.Thread(target=refresh_products,args=(runtime,stop_products),daemon=True)
+    product_worker=threading.Thread(name="product-refresh",target=refresh_products,args=(runtime,stop_products),daemon=True)
     from management.catalog.imaging import ImagingSources
     runtime.imaging=ImagingSources(runtime,root)
     management.services.plan_reader=runtime.execution
@@ -67,6 +69,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
     async def lifespan(app):
         try:
             if start_runtime:
+                runtime.model_queue=model_queue.start(management.store)
                 runtime.startup(start_background=False)
                 from platform_core.field_confirmation import confirm_current_demo_fields
                 field_migration=confirm_current_demo_fields(runtime,root/'security'/'field-confirmation-v1.json')
@@ -89,6 +92,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                 from management.catalog.grading import start as start_grading
                 start_grading(runtime)
                 runtime.semantic_worker.restore_confirmations()
+                runtime.semantic_worker.retire_old_retries()
                 from management.services.discovery import DiscoveryCatalog
                 DiscoveryCatalog(runtime).migrate_candidates()
                 runtime.start_background()
@@ -106,6 +110,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
             yield
         finally:
             stop_products.set()
+            runtime.model_queue.close()
             runtime.semantic_worker.close()
             runtime.imaging.close()
             runtime.field_changes.close()
@@ -118,6 +123,7 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
             runtime.external_governance.close()
             runtime.execution.close()
             runtime.shutdown()
+            if model_queue.queue is runtime.model_queue:model_queue.queue=model_queue.ModelQueue()
     app=FastAPI(title='灵织 · 数据编织平台',lifespan=lifespan)
     app.state.runtime=runtime
     app.state.accounts=AccountStore(root/'security'/'accounts.sqlite3')
@@ -168,7 +174,13 @@ def create_app(control_root=None,start_runtime=True,simulate=None,identity=None)
                                         status_code=303,headers={'Cache-Control':'no-store'})
             if user and user.get('must_change_password') and path.startswith('/api/'):
                 return JSONResponse({'error':'首次登录后请先修改临时密码'},status_code=403,headers={'Cache-Control':'no-store'})
-        return await call_next(request)
+        response=await call_next(request)
+        # Revalidate the workspace shell and its module graph, including dynamic imports.
+        if request.method in ('GET','HEAD') and (
+                path.rstrip('/') in platform_routes.WORKSPACE_ENTRIES or
+                (path.startswith('/static/') and path.endswith(('.html','.js','.css')))):
+            response.headers['Cache-Control']='private, no-cache'
+        return response
     from execution.security.legacy_guard import install
     install(app)
     @app.exception_handler(DomainError)

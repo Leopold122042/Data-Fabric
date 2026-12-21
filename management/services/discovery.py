@@ -602,6 +602,8 @@ class ServiceDiscovery:
     def _claim(self,now):
         with self.store.atomic():
             state=self._state()
+            from platform_core.model_queue import queue
+            if not state.get('queued') and not queue.enabled(4):return None
             instant=now.astimezone(timezone.utc)
             if state.get('lease_until','')>instant.isoformat():
                 return None
@@ -771,7 +773,9 @@ class ServiceDiscovery:
                 scope=snapshot.context(batch,level)
                 allowed=[tool for tool in tools if set(tool['source_objects'])<=scope]
                 try:
-                    proposals=self._propose(batch,snapshot,scope,allowed,claim.get('checked_fields',{}))
+                    from platform_core.model_queue import role
+                    with role(1 if claim.get('manual_check') else 4,'服务发现'):
+                        proposals=self._propose(batch,snapshot,scope,allowed,claim.get('checked_fields',{}))
                     self._record_batch(claim,batch,snapshot,checks,scope,allowed,proposals)
                     completed+=1
                 except DomainError as exc:
@@ -810,7 +814,7 @@ class ServiceDiscovery:
                     self.run_due()
                 except Exception:
                     LOG.exception('Service discovery scheduler could not check the catalog')
-                self.wake.wait(20)
+                self.wake.wait(60)
                 self.wake.clear()
         self.thread=Thread(target=loop,name='service-discovery',daemon=True)
         self.thread.start()

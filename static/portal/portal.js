@@ -405,13 +405,13 @@ function ask(initial='',initialService='',datasetDraft={}){
  $('#question').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#ask-form').requestSubmit();}};
  const savedFlow=new URLSearchParams(location.search).get('workflow');
  const taskId=new URLSearchParams(location.search).get('training')
- if(taskId)import('./composer.js?v=weave1').then(m=>m.openFlow('','',false,'ollama',taskId)).catch(e=>toast(e.message,true))
- if(savedFlow&&!taskId)import('./composer.js?v=weave1').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
+ if(taskId)import('./composer.js?v=training-flow5').then(m=>m.openFlow('','',false,'ollama',taskId)).catch(e=>toast(e.message,true))
+ if(savedFlow&&!taskId)import('./composer.js?v=training-flow5').then(m=>m.openFlow('',savedFlow)).catch(e=>toast(e.message,true));
  button('save-query',()=>{
   if(recommendation&&!$('#ask-form').reportValidity())return;
   editQuery({description:question.value.trim()},()=>toast('已保存到我的服务'));
  });
- $('#compose-flow').onclick=async()=>{if(recommendation&&!$('#ask-form').reportValidity())return;const m=await import('./composer.js?v=weave1');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
+ $('#compose-flow').onclick=async()=>{if(recommendation&&!$('#ask-form').reportValidity())return;const m=await import('./composer.js?v=training-flow5');await m.openFlow(question.value.trim(),'',false,providerSelect.value||'ollama')};
  $('#ask-form').onsubmit=event=>{
   event.preventDefault();
   if(voiceInput&&!voiceInput.readyToSubmit())return;
@@ -435,7 +435,7 @@ function ask(initial='',initialService='',datasetDraft={}){
   task($('#ask-submit'),async()=>{
    $('#ask-error').innerHTML=loading('正在解析需求与编排数据服务…');
    try{
-    const m=await import('./composer.js?v=weave1');
+    const m=await import('./composer.js?v=training-flow5');
     if(generation!==routeGeneration)return;
     const extra=[candidate?.name,currentTool()?.name,skill?.name,
       useFullResult()?'交付完整数据集':'',
@@ -897,7 +897,7 @@ function renderFlow(){
   const authorization=f.authorization_request;
   if(retrying&&f.request_text){
    host.innerHTML=errorBox(f.query_error||'上次编织未完成')+'<button class="button primary" id="compose-again">用原需求重新规划</button>';
-   button('compose-again',async()=>{const m=await import('./composer.js?v=weave1');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
+   button('compose-again',async()=>{const m=await import('./composer.js?v=training-flow5');await m.openFlow(f.request_text,'',true,f.provider||'ollama')});
    return;
   }
   if(retrying&&f.candidate_query){
@@ -1029,7 +1029,7 @@ async function readResult(gen,expectedDelivery=null){
   $('#results').innerHTML=errorBox(error)+(canApply?'<button class="button primary" id="scope-apply">申请'+esc(needed)+'</button>':'')+
    '<button class="button" id="revise-result">调整原方案</button>'+
    '<button class="button" id="read-again">重新读取结果</button>';
-  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=weave1')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
+  if(canApply)button('scope-apply',async()=> (await import('./permissions.js?v=training-flow5')).permissions({apply:true,flow:flow.id,resources:error.resources,actions:[...new Set(['discover','overview',...error.operations])]}));
   button('revise-result',()=>reviseResult());
   button('read-again',()=>readResult(gen,expectedDelivery));
  }
@@ -1630,7 +1630,7 @@ async function professional(gen) {
   </div>`;
  renderTableList();
  $('#table-search').oninput = renderTableList;
- button('apply-table',async()=> (await import('./permissions.js?v=weave1')).permissions({apply:true,
+ button('apply-table',async()=> (await import('./permissions.js?v=training-flow5')).permissions({apply:true,
    resources:builder.fields.length?builder.fields:builderTables().map(t=>t.id),sql:true,draft:$('#sql-editor')?.value||''}));
  renderBuilder();
  if(builder.previewRecovery){

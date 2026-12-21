@@ -19,7 +19,7 @@ class Execution:
         self.runtime=runtime;self.management=runtime.management
         self.evidence=self.management.evidence;self.store=self.evidence.store
         self.security=Security(self.store,catalog_store=self.management.store);self.delivery=Delivery(self.store,self.security);self.delivery.runtime=runtime;self.queries=Queries(self.management,self.store)
-        self.lock=threading.RLock();self.security.lock=self.lock;self.stop=threading.Event();self.workers=[]
+        self.lock=threading.RLock();self.security.lock=self.lock;self.stop=threading.Event();self.workers=[];self.ready=threading.Event()
         self.security.plan_validator=self.current
         self.security.protection_runtime=runtime
     def start(self):
@@ -33,7 +33,7 @@ class Execution:
         sites.start()
         monitor=threading.Thread(target=self.monitor,daemon=True,name='execution-control-monitor');self.workers.append(monitor);monitor.start()
     def close(self):
-        self.stop.set()
+        self.stop.set();self.ready.set()
         for t in self.workers:t.join(timeout=6)
     def update(self,kind,obj,changes,actor='execution'):
         return self.store.save(kind,obj['id'],{**obj,**changes},obj['version'],actor,'执行状态更新')
@@ -239,8 +239,10 @@ class Execution:
         if retry_of:
             prior=self.store.require('job',retry_of)
             if (prior['actor'],prior['plan_id'],prior['plan_version'])!=(actor,oid,version) or prior['state'] not in ('failed','interrupted','cancelled'):raise DomainError('仅能重试本人同版本失败任务')
-        return self.store.save('job',new_id('JOB'),{'plan_id':oid,'plan_version':version,'grant_id':grant_id,'actor':actor,'purpose':plan['purpose'],
+        result=self.store.save('job',new_id('JOB'),{'plan_id':oid,'plan_version':version,'grant_id':grant_id,'actor':actor,'purpose':plan['purpose'],
             'state':'queued','priority':min(9,max(0,int(priority))),'retry_of':retry_of,'nodes':{},'timeline':[{'stage':'submitted','time':now()}]},0,actor,'任务入队')
+        self.ready.set()
+        return result
     def cancel(self,oid,actor):
         with self.lock:
             job=self.store.require('job',oid)
@@ -445,14 +447,18 @@ class Execution:
             return self.update('job',active,{'state':state,'error':error,'error_kind':error_kind,'nodes':node_states,'timeline':timeline,'delivery_id':evidence['delivery_id']})
     def get_view(self,plan,node):return self.store.require('view',node['view_id'],plan['view_versions'][node['view_id']])
     def loop(self):
-        while not self.stop.wait(.25):
+        while not self.stop.is_set():
+            self.ready.clear()
             try:
                 with self.lock:
                     queued=sorted((j for j in self.store.list('job') if j['state']=='queued'),key=lambda j:(-j['priority'],j['updated_at']))
                     job=self.update('job',queued[0],{'state':'running'}) if queued else None
-                if job:self.run(job)
-
-            except Exception:pass  # Stored jobs stay inspectable; a restart marks interrupted work.
+                if job:
+                    if len(queued)>1:self.ready.set()
+                    self.run(job)
+                else:
+                    self.ready.wait(5)
+            except Exception:self.stop.wait(1)  # Stored jobs stay inspectable; a restart marks interrupted work.
     def consume_events(self):
         with self.lock:
             cursor=self.store.get('cursor','management')
@@ -536,11 +542,17 @@ class Execution:
                     self.delivery.destroy(d['id'],'demo-platform')
 
     def monitor(self):
-        last_check=0
+        last_check=last_cleanup=0
+        revision=None
+        running=[]
         while not self.stop.wait(.25):
             try:
                 with self.lock:
-                    for job in self.store.list('job'):
+                    current=self.store.revision('job')
+                    if current!=revision:
+                        running=[j for j in self.store.list('job') if j['state']=='running' and not j.get('cancel_requested')]
+                        revision=current
+                    for job in running:
                         if job['state']=='running' and not job.get('cancel_requested'):
                             grant=self.store.get('grant',job['grant_id'])
                             if not grant or grant['status']!='active' or timestamp(grant['expires_at'])<=datetime.now(timezone.utc):
@@ -549,7 +561,10 @@ class Execution:
                     from platform_core.safeguards import reconcile
                     last_check=time.monotonic()
                     reconcile(self.runtime)
-                self.consume_events();self.tick_triggers();self.cleanup()
+                self.consume_events();self.tick_triggers()
+                if time.monotonic()-last_cleanup>=60:
+                    self.cleanup()
+                    last_cleanup=time.monotonic()
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("执行监控检查失败")

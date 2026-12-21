@@ -8,7 +8,7 @@ const connection=document.querySelector('#connection');
 const refresh=document.querySelector('#refresh');
 
 refresh?.querySelector('[data-icon]')?.replaceChildren(icon('refresh'));
-document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=weave1');await m.openProducts('','graph')});
+document.querySelector('#wp-trace')?.addEventListener('click',async()=>{const m=await import('./weave.js?v=training-flow5');await m.openProducts('','graph')});
 refresh?.addEventListener('click',()=>renderKnowledgeGraph(host));
 
 try{

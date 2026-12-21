@@ -158,13 +158,18 @@ def classify_batch(store,rows):
 def start(runtime):
     def loop():
         store=runtime.management.store
+        revision=None
         while not runtime.stop_event.is_set():
             wait=45
             try:
-                pending=[r for r in refresh(store) if not r['model'] and not r['manual']]
-                if pending:
-                    classify_batch(store,pending[:8])
-                    wait=8 if len(pending)>8 else 45
+                stamp=store.revision('object','source','field_definition',KIND)
+                if stamp!=revision:
+                    pending=[r for r in refresh(store) if not r['model'] and not r['manual']]
+                    if not pending:
+                        revision=stamp
+                    elif runtime.model_queue.enabled(4):
+                        classify_batch(store,pending[:8])
+                        wait=8 if len(pending)>8 else 45
             except Exception:
                 logging.getLogger(__name__).warning('自动分级模型或目录暂不可用，保留规则分级，稍后重试')
                 wait=180

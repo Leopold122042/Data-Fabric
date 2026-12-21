@@ -252,7 +252,9 @@ class IntakeLLM:
             headers={'Content-Type':'application/json'}
         request=urllib.request.Request(self._endpoint(),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
         try:
-            raw = self._read_response(request)
+            from platform_core.model_queue import slot
+            with slot():
+                raw = self._read_response(request)
         except urllib.error.HTTPError as exc:
             try:
                 body=json.loads(exc.read())

@@ -25,6 +25,8 @@ def flow_service(store,flow):
 
 
 def context(store, request):
+    if request.get('training'):
+        return {'training':request['training']}
     flow=store.get('intake_flow',request['flow']) if request.get('flow') else None
     if flow and flow.get('created_by')!=request['owner']:
         raise DomainError('查询归属已变化',409)
@@ -40,7 +42,7 @@ def context(store, request):
 
 def matches(grant, binding):
     kind=grant.get('scope','resource')
-    return kind=='resource' or (kind in ('query','service') and bool(grant.get('binding'))
+    return kind=='resource' or (kind in ('query','service','training') and bool(grant.get('binding'))
                                  and grant['binding']==binding.get(kind))
 
 
