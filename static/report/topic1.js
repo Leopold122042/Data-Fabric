@@ -195,7 +195,15 @@ function mountGraph(host, session, tables, relations, changes = []) {
   let expiryTimer = 0;
   let activeByTable = new Map();
 
-  session.readView = () => ({...state, tableId: state.table?.id, search: search.value, selection: network.selection()});
+  const recent = mountRecent(network.stage, tables, view, signal, () => state.paused, (event, table) => {
+    const field = event.fields.find(item => table.fieldsById.has(item.field_id));
+    selectTable(table, field?.field_id);
+    state.details = true;
+    state.changeId = event.id;
+    draw(0);
+    panel.querySelector('[data-graph-mode="network"]').focus({preventScroll:true});
+  });
+  session.readView = () => ({...state, recent: recent.snapshot(), tableId: state.table?.id, search: search.value, selection: network.selection()});
 
   function updateHighlights(redraw = true) {
     clearTimeout(expiryTimer);
@@ -212,6 +220,7 @@ function mountGraph(host, session, tables, relations, changes = []) {
       activeByTable.get(event.table_id).push(event);
       boundaries.push(expiry);
     }
+    recent.update(changes);
     if (boundaries.length) expiryTimer = setTimeout(updateHighlights, Math.max(1, Math.min(...boundaries) - now));
     if (redraw) draw();
   }
@@ -462,4 +471,69 @@ function inspector(table, relations, fieldId, changedFields, history, active, ev
     ${(field||table).permissions?.includes('overview')?'':'<small>🔒 需申请权限</small>'}<button type="button" data-permission-resource="${esc((field||table).id)}">查看或申请权限</button>
     <h4 class="kg-relationship-heading">${field ? esc(field.label) : '本表'}的关联</h4>
     ${details || '<p class="kg-empty">当前筛选下没有关联字段。</p>'}`;
+}
+
+function mountRecent(stage, tables, view, signal, paused, locate) {
+  const lookup = new Map(tables.map(table => [table.id, table]));
+  const box = document.createElement('section');
+  box.className = 'mn-recent';
+  box.setAttribute('aria-label', '最近变化');
+  box.innerHTML = `<header><strong>最近变化</strong><button type="button" hidden>查看全部</button>
+    <button type="button" aria-label="收起最近变化">−</button></header>
+    <div class="mn-window"><div></div></div>`;
+  stage.append(box);
+  const [more, toggle] = box.querySelectorAll('button');
+  const frame = box.querySelector('.mn-window');
+  const list = frame.firstElementChild;
+  let folded = view?.recent?.folded ?? matchMedia('(max-width: 700px)').matches;
+  let expanded = view?.recent?.expanded ?? false;
+  let ids = view?.recent?.ids, events = [], timer, motion;
+  function layout() {
+    clearInterval(timer);
+    motion?.cancel();
+    frame.hidden = folded;
+    more.hidden = folded || events.length <= 4;
+    more.textContent = expanded ? '轮播' : '查看全部';
+    toggle.textContent = folded ? '+' : '−';
+    toggle.setAttribute('aria-label', (folded ? '展开' : '收起') + '最近变化');
+    toggle.setAttribute('aria-expanded', String(!folded));
+    frame.classList.toggle('is-all', expanded);
+    frame.scrollTop = 0;
+    if (more.hidden || expanded) return;
+    timer = setInterval(() => {
+      if (document.hidden || paused() || !box.offsetWidth || box.matches(':hover') || list.matches(':focus-within')
+          || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      list.append(list.firstElementChild);
+      motion = list.animate([{transform:'translateY(52px)'}, {transform:'translateY(0)'}],
+        {duration:360, easing:'ease-in-out'});
+    }, 4000);
+  }
+  toggle.onclick = () => { folded = !folded; layout(); };
+  more.onclick = () => { expanded = !expanded; update(events); };
+  list.onclick = e => {
+    const button = e.target.closest('[data-event]');
+    if (!button) return;
+    const event = events[button.dataset.event];
+    locate(event, lookup.get(event.table_id));
+  };
+  signal.addEventListener('abort', () => {clearInterval(timer); motion?.cancel();}, {once:true});
+  function update(changes) {
+    events = changes.filter(event => lookup.has(event.table_id));
+    list.innerHTML = events.map((event, index) => {
+      const table = lookup.get(event.table_id);
+      const field = event.fields[0];
+      const name = event.table_renamed || (field?.kind === 'renamed' && {before:field.before_name, after:field.after_name});
+      const summary = name ? name.before + ' → ' + name.after :
+        [changeLabels[field?.kind] || '表更新', field?.name].filter(Boolean).join(' ');
+      const detail = (event.pending_review ? '待发布 · ' : '') + summary +
+        (event.fields.length > 1 ? ' 等' + event.fields.length + '项' : '');
+      return `<button type="button" data-event="${index}" class="${ids && !ids.has(event.id) ? 'is-new' : ''}"
+        title="${esc(sourceLabel(table) + ' / ' + table.display + ' · ' + detail)}">
+        <b>${esc(table.display)}</b><time>${changeDate.format(new Date(event.detected_at))}</time>
+        <span>${esc(detail)}</span></button>`;
+    }).join('') || '<p>近 7 天暂无表或字段变化</p>';
+    ids = new Set(events.map(event => event.id));
+    layout();
+  }
+  return {update, snapshot: () => ({folded, expanded, ids})};
 }

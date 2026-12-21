@@ -130,3 +130,29 @@
   .mn-labels .mn-source {font-size:12px}
   .mn-labels .mn-table {font-size:11px}
 }
+
+.mn-recent {
+  position:absolute; top:16px; right:16px; z-index:2; width:min(286px,calc(100% - 32px));
+  border:1px solid var(--qj-border); border-radius:10px; background:#fffffff5;
+  box-shadow:0 4px 18px #18164c0d; overflow:hidden;
+}
+.mn-info:not([hidden]) ~ .mn-recent {display:none}
+.mn-recent:has(.mn-window[hidden]) {width:auto}
+.mn-recent header {display:flex; align-items:center; gap:8px; padding:8px 10px 8px 14px}
+.mn-recent strong {margin-right:auto; font-size:14px}
+.mn-recent header button {padding:3px 6px; border-radius:5px}
+.mn-recent header button:last-child {font-size:18px; line-height:20px}
+.mn-window {max-height:208px; overflow:hidden; overscroll-behavior:contain}
+.mn-window.is-all {max-height:300px; overflow:auto}
+.mn-stage .mn-recent [data-event] {
+  width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; align-content:center;
+  height:52px; box-sizing:border-box; padding:4px 14px; text-align:left; gap:1px 8px;
+  border-top:1px solid #ececf4; color:inherit; border-radius:0;
+}
+.mn-recent :is(b,span) {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.mn-recent time,.mn-recent span,.mn-recent p {font-size:12px; color:var(--qj-muted)}
+.mn-recent span {grid-column:1/-1}
+.mn-recent p {margin:4px 14px 14px}
+.mn-recent .is-new {animation:mn-change 2.5s ease-out}
+@keyframes mn-change {from {background:var(--qj-brand-soft)}}
+@media (prefers-reduced-motion:reduce) {.mn-window {overflow:auto}.mn-recent .is-new {animation:none}}
